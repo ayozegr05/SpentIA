@@ -57,7 +57,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [ ] Material You / color dinámico y modo oscuro
 - [ ] Onboarding de permisos y configuración inicial guiada
 - [ ] Icono y splash screen definitivos
-- [ ] Respaldo/restauración local cifrada de la base de datos
+- [x] Respaldo/restauración local de la base de datos en JSON (SAF: exportar/importar archivo)
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
 ## Fase 5 — Ideas futuras (backlog)

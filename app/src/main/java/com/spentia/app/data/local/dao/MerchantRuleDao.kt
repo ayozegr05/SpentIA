@@ -3,6 +3,7 @@ package com.spentia.app.data.local.dao
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.spentia.app.data.local.entity.MerchantRuleEntity
@@ -19,6 +20,15 @@ interface MerchantRuleDao {
 
     @Delete
     suspend fun delete(rule: MerchantRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(rules: List<MerchantRuleEntity>)
+
+    @Query("SELECT * FROM merchant_rules ORDER BY merchantName")
+    suspend fun getAll(): List<MerchantRuleEntity>
+
+    @Query("DELETE FROM merchant_rules")
+    suspend fun deleteAll()
 
     @Query("SELECT * FROM merchant_rules ORDER BY merchantName")
     fun observeAll(): Flow<List<MerchantRuleEntity>>

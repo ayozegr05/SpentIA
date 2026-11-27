@@ -3,6 +3,7 @@ package com.spentia.app.data.local.dao
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.spentia.app.data.local.entity.ExpenseEntity
@@ -22,6 +23,15 @@ interface ExpenseDao {
 
     @Query("DELETE FROM expenses WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(expenses: List<ExpenseEntity>)
+
+    @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
+    suspend fun getAll(): List<ExpenseEntity>
+
+    @Query("DELETE FROM expenses")
+    suspend fun deleteAll()
 
     @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
     fun observeAll(): Flow<List<ExpenseEntity>>

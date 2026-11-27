@@ -1,5 +1,8 @@
 package com.spentia.app.ui.settings
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,27 +14,33 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.repository.SettingsRepository
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,6 +50,44 @@ fun AjustesScreen(
 ) {
     val packages by viewModel.packages.collectAsState()
     var customPackage by remember { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val json = pendingExport
+        pendingExport = null
+        if (uri != null && json != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(json.toByteArray())
+                } ?: error("sin stream")
+            }.onSuccess { toast("Backup exportado") }
+                .onFailure { toast("Error al exportar") }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    String(it.readBytes())
+                } ?: error("sin stream")
+            }.onSuccess {
+                pendingImport = it
+                showRestoreConfirm = true
+            }.onFailure { toast("No se pudo leer el archivo") }
+        }
+    }
 
     val known = SettingsRepository.KNOWN_PAYMENT_APPS
     val knownIds = known.map { it.first }.toSet()
@@ -125,7 +172,75 @@ fun AjustesScreen(
                     }
                 }
             }
+
+            item {
+                Text("Copia de seguridad", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Exporta todos tus datos (gastos, categorías y reglas) a un archivo JSON " +
+                        "que puedes guardar donde quieras y restaurar después.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                pendingExport = viewModel.exportBackup()
+                                exportLauncher.launch("spentia_backup.json")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Exportar")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importLauncher.launch(
+                                arrayOf("application/json", "text/plain", "application/octet-stream")
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Restaurar")
+                    }
+                }
+            }
         }
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = {
+                showRestoreConfirm = false
+                pendingImport = null
+            },
+            title = { Text("Restaurar backup") },
+            text = {
+                Text("Esto reemplazará TODOS los datos actuales por los del archivo. ¿Continuar?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val json = pendingImport
+                    pendingImport = null
+                    showRestoreConfirm = false
+                    if (json != null) {
+                        scope.launch {
+                            if (viewModel.restoreBackup(json)) toast("Backup restaurado")
+                            else toast("Archivo de backup no válido")
+                        }
+                    }
+                }) { Text("Restaurar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
+                    pendingImport = null
+                }) { Text("Cancelar") }
+            }
+        )
     }
 }
 
