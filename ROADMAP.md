@@ -10,25 +10,25 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 ---
 
-## Fase 1 — MVP (captura + base) `[en progreso]`
+## Fase 1 — MVP (captura + base) `[completado]`
 
-- [ ] Estructura del proyecto con Gradle (Kotlin DSL) y git inicializado
-- [ ] Arquitectura MVVM + Clean Architecture ligera (UI → ViewModel/StateFlow → Repository → Room / API)
-- [ ] Room: `ExpenseEntity`, `MerchantRuleEntity`, `CategoryEntity`, DAOs y Database con Flow
-- [ ] Categorías precargadas + gestión básica (Café, Gasolina, Ocio, Crossfit, Supermercado, Otros)
-- [ ] `PaymentNotificationListener` (`NotificationListenerService`):
-  - [ ] Filtrado por paquetes de pago configurables (`com.traderepublic.app`, `com.google.android.apps.walletnfcrel`)
-  - [ ] Coincidencia case-insensitive con reglas de comercio del usuario
-  - [ ] Extracción de importe con regex robusta (`2,40 €`, `2.40 EUR`, multi-divisa futura)
-  - [ ] Modo "Simulador/Test" para desarrollo
-- [ ] Tests unitarios del parser regex
-- [ ] Dashboard principal (Compose): gasto total del mes, nº de movimientos, desglose por
+- [x] Estructura del proyecto con Gradle (Kotlin DSL) y git inicializado
+- [x] Arquitectura MVVM + Clean Architecture ligera (UI → ViewModel/StateFlow → Repository → Room / API)
+- [x] Room: `ExpenseEntity`, `MerchantRuleEntity`, `CategoryEntity`, DAOs y Database con Flow
+- [x] Categorías precargadas + gestión básica (Café, Gasolina, Ocio, Crossfit, Supermercado, Restaurantes, Transporte, Suscripciones, Otros)
+- [x] `PaymentNotificationListener` (`NotificationListenerService`):
+  - [x] Filtrado por paquetes de pago (`com.traderepublic.app`, `com.google.android.apps.walletnfcrel`, `com.spentia.app` para tests)
+  - [x] Coincidencia case-insensitive con reglas de comercio del usuario
+  - [x] Extracción de importe con regex robusta (`2,40 €`, `2.40 EUR`, `1.234,56 €`, `€12,50`…)
+  - [x] Modo "Simulador/Test" (inserción directa + notificación real end-to-end)
+- [x] Tests unitarios del parser regex (`NotificationParserTest`)
+- [x] Dashboard principal (Compose): gasto total del mes, nº de movimientos, desglose por
   categoría y por comercio, lista cronológica con edición/borrado manual
-- [ ] Banner/botón para abrir ajustes si falta el permiso de acceso a notificaciones
-- [ ] Botón "Simular notificación de pago" para probar en emulador
-- [ ] Pestaña Asistente IA (Gemini `gemini-2.5-flash`): chat que consulta Room, formatea contexto
+- [x] Banner/botón para abrir ajustes si falta el permiso de acceso a notificaciones
+- [x] Botón "Simular notificación de pago" para probar en emulador
+- [x] Pestaña Asistente IA (Gemini `gemini-2.5-flash`): chat que consulta Room, formatea contexto
   y responde en español. API key en `local.properties`/`BuildConfig` (nunca en código ni en git)
-- [ ] `README.md` con arquitectura, privacidad (100% local) y setup de `GEMINI_API_KEY`
+- [x] `README.md` con arquitectura, privacidad (100% local) y setup de `GEMINI_API_KEY`
 
 ## Fase 2 — Analítica y exportación
 
@@ -38,6 +38,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [ ] Filtros en el historial: por categoría, comercio, rango de fechas e importe
 - [ ] Presupuestos mensuales por categoría
 - [ ] Exportación de movimientos filtrados a CSV
+- [ ] Paquetes de pago configurables desde ajustes (hoy es lista fija en código)
 
 ## Fase 3 — Automatización inteligente y alertas
 
@@ -51,13 +52,13 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 - [ ] Material You / color dinámico y modo oscuro
 - [ ] Onboarding de permisos y configuración inicial guiada
+- [ ] Icono y splash screen definitivos
 - [ ] Respaldo/restauración local cifrada de la base de datos
 - [ ] GitHub Actions: tests unitarios + lint en cada push
-- [ ] Icono y splash screen definitivos
 
 ## Fase 5 — Ideas futuras (backlog)
 
 - [ ] Multi-divisa ($, £) en el parser
 - [ ] Soporte para más apps de pago/banca (Bizum, Revolut, bancos tradicionales)
 - [ ] Escaneo de tickets con foto + Gemini Vision
-- [ ] Sincronización opcional en la nube (cifrada)
+- [ ] Sincronización opcional en la nube (cifrada) — Supabase/Firebase como candidatos

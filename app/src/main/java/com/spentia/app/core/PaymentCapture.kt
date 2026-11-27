@@ -1,6 +1,5 @@
 package com.spentia.app.core
 
-import android.content.Context
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.parser.NotificationParser
@@ -15,7 +14,7 @@ import com.spentia.app.data.parser.NotificationParser
 object PaymentCapture {
 
     suspend fun process(
-        context: Context,
+        db: SpentIADatabase,
         packageName: String,
         title: String?,
         text: String?
@@ -23,7 +22,6 @@ object PaymentCapture {
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return false
 
-        val db = SpentIADatabase.get(context)
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
             ?: return false

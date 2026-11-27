@@ -1,0 +1,7 @@
+package com.spentia.app.ui.navigation
+
+sealed class Screen(val route: String, val label: String) {
+    data object Dashboard : Screen("dashboard", "Inicio")
+    data object Rules : Screen("rules", "Reglas")
+    data object Chat : Screen("chat", "Asistente")
+}

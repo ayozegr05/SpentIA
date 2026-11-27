@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.spentia.app.R
 import com.spentia.app.core.PaymentCapture
+import com.spentia.app.data.local.SpentIADatabase
 
 /**
  * Dos modos de prueba:
@@ -40,6 +41,10 @@ object NotificationSimulator {
         manager.notify((System.currentTimeMillis() % 10_000).toInt(), notification)
     }
 
-    suspend fun insertDirect(context: Context, packageName: String, title: String, text: String): Boolean =
-        PaymentCapture.process(context, packageName, title, text)
+    suspend fun insertDirect(
+        db: SpentIADatabase,
+        packageName: String,
+        title: String,
+        text: String
+    ): Boolean = PaymentCapture.process(db, packageName, title, text)
 }

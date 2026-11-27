@@ -4,6 +4,7 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.spentia.app.core.PaymentCapture
+import com.spentia.app.data.local.SpentIADatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +38,12 @@ class PaymentNotificationListener : NotificationListenerService() {
             )?.toString()
 
         scope.launch {
-            PaymentCapture.process(applicationContext, sbn.packageName, title, text)
+            PaymentCapture.process(
+                SpentIADatabase.get(applicationContext),
+                sbn.packageName,
+                title,
+                text
+            )
         }
     }
 
