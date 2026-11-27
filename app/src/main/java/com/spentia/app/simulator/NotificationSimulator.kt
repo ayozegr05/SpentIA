@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.spentia.app.R
+import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
 
@@ -42,9 +43,13 @@ object NotificationSimulator {
     }
 
     suspend fun insertDirect(
-        db: SpentIADatabase,
+        context: Context,
         packageName: String,
         title: String,
         text: String
-    ): Boolean = PaymentCapture.process(db, packageName, title, text)
+    ): Boolean {
+        val db = SpentIADatabase.get(context)
+        return PaymentCapture.process(db, packageName, title, text)
+            ?.also { BudgetAlerts.checkAndNotify(context, db, it) } != null
+    }
 }

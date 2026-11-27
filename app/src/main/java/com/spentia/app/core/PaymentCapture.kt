@@ -10,6 +10,9 @@ import com.spentia.app.data.parser.NotificationParser
  *
  * La usan tanto el NotificationListenerService (notificaciones reales)
  * como el simulador (modo test sin permiso de notificaciones).
+ *
+ * Devuelve el gasto insertado (o null si no se capturó) para que el
+ * llamador pueda disparar efectos como las alertas de presupuesto.
  */
 object PaymentCapture {
 
@@ -18,25 +21,24 @@ object PaymentCapture {
         packageName: String,
         title: String?,
         text: String?
-    ): Boolean {
+    ): ExpenseEntity? {
         val content = listOfNotNull(title, text).joinToString(" ").trim()
-        if (content.isBlank()) return false
+        if (content.isBlank()) return null
 
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
-            ?: return false
+            ?: return null
 
-        val amountCents = NotificationParser.extractAmountCents(content) ?: return false
+        val amountCents = NotificationParser.extractAmountCents(content) ?: return null
 
-        db.expenseDao().insert(
-            ExpenseEntity(
-                amountCents = amountCents,
-                merchant = rule.merchantName,
-                categoryId = rule.categoryId,
-                sourcePackage = packageName,
-                rawText = content
-            )
+        val expense = ExpenseEntity(
+            amountCents = amountCents,
+            merchant = rule.merchantName,
+            categoryId = rule.categoryId,
+            sourcePackage = packageName,
+            rawText = content
         )
-        return true
+        val id = db.expenseDao().insert(expense)
+        return expense.copy(id = id)
     }
 }

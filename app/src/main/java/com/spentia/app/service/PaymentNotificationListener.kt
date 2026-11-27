@@ -4,6 +4,7 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.spentia.app.SpentIAApp
+import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
 import kotlinx.coroutines.CoroutineScope
@@ -28,12 +29,9 @@ class PaymentNotificationListener : NotificationListenerService() {
             )?.toString()
 
         scope.launch {
-            PaymentCapture.process(
-                SpentIADatabase.get(applicationContext),
-                sbn.packageName,
-                title,
-                text
-            )
+            val db = SpentIADatabase.get(applicationContext)
+            PaymentCapture.process(db, sbn.packageName, title, text)
+                ?.let { BudgetAlerts.checkAndNotify(applicationContext, db, it) }
         }
     }
 

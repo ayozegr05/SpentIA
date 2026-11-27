@@ -45,10 +45,11 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 ## Fase 3 — Automatización inteligente y alertas
 
-- [ ] Notificaciones locales al superar presupuesto de una categoría
-- [ ] Detección de gastos recurrentes / suscripciones (cuota Crossfit, Netflix, gimnasio…)
-- [ ] Detección de patrones horarios (gasto en horario laboral, findes, noches)
-- [ ] Sugerencias de ahorro generadas con IA a partir de los patrones detectados
+- [x] Notificaciones locales al cruzar el 80% y el 100% del presupuesto de una categoría
+- [x] Detección de gastos recurrentes / suscripciones (comercio repetido ~mensual, importe ±20%)
+- [x] Detección de patrones horarios (entre semana, mañanas laborales, findes, noches)
+- [x] Insights/sugerencias locales generados sin IA (variaciones, presupuestos, ticket medio)
+- [ ] Sugerencias de ahorro generadas con IA (el chat Gemini ya permite preguntarlo; falta generación proactiva)
 - [ ] Widget de pantalla de inicio con resumen del mes
 
 ## Fase 4 — Pulido UI/UX y CI/CD

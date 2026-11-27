@@ -6,18 +6,19 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.spentia.app.SpentIAApp
+import com.spentia.app.data.analysis.PatternAnalyzer
+import com.spentia.app.data.analysis.RecurringCandidate
+import com.spentia.app.data.analysis.RecurringDetector
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.simulator.NotificationSimulator
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -54,11 +55,12 @@ data class DashboardUiState(
     val byMerchant: List<MerchantTotal> = emptyList(),
     val weeklyTotals: List<Long> = emptyList(),
     val weeklyLabels: List<String> = emptyList(),
+    val recurring: List<RecurringCandidate> = emptyList(),
+    val insights: List<PatternAnalyzer.Insight> = emptyList(),
     val filterCategoryId: Long? = null,
     val filterQuery: String = ""
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(
     private val app: SpentIAApp,
     private val expenseRepository: ExpenseRepository,
@@ -69,26 +71,21 @@ class DashboardViewModel(
     private val filterCategoryId = MutableStateFlow<Long?>(null)
     private val filterQuery = MutableStateFlow("")
 
-    private val expensesFlow = monthOffset.flatMapLatest { offset ->
-        val (from, to) = MonthStats.range(offset)
-        expenseRepository.observeBetween(from, to)
-    }
-
-    private val prevExpensesFlow = monthOffset.flatMapLatest { offset ->
-        val (from, to) = MonthStats.range(offset - 1)
-        expenseRepository.observeBetween(from, to)
-    }
-
     val uiState: StateFlow<DashboardUiState> = combine(
-        expensesFlow,
-        prevExpensesFlow,
+        expenseRepository.observeAll(),
         categoryRepository.observeAll(),
+        monthOffset,
         filterCategoryId,
         filterQuery
-    ) { expenses, prevExpenses, categories, filterCat, query ->
+    ) { allExpenses, categories, offset, filterCat, query ->
         val catMap = categories.associateBy { it.id }
+        val (from, to) = MonthStats.range(offset)
+        val (prevFrom, prevTo) = MonthStats.range(offset - 1)
+        val expenses = allExpenses.filter { it.timestamp in from..to }
+        val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo }
         val prevTotal = prevExpenses.sumOf { it.amountCents }
         val total = expenses.sumOf { it.amountCents }
+        val monthLabel = MonthStats.label(offset)
 
         val filtered = expenses
             .filter { filterCat == null || it.categoryId == filterCat }
@@ -99,8 +96,8 @@ class DashboardViewModel(
             }
 
         DashboardUiState(
-            monthOffset = monthOffset.value,
-            monthLabel = MonthStats.label(monthOffset.value),
+            monthOffset = offset,
+            monthLabel = monthLabel,
             totalCents = total,
             prevMonthTotalCents = prevTotal,
             deltaPercent = MonthStats.deltaPercent(total, prevTotal),
@@ -127,8 +124,15 @@ class DashboardViewModel(
                     MerchantTotal(merchant, list.sumOf { it.amountCents }, list.size)
                 }
                 .sortedByDescending { it.totalCents },
-            weeklyTotals = MonthStats.weeklyTotals(expenses, monthOffset.value),
-            weeklyLabels = MonthStats.weeklyLabels(monthOffset.value),
+            weeklyTotals = MonthStats.weeklyTotals(expenses, offset),
+            weeklyLabels = MonthStats.weeklyLabels(offset),
+            recurring = RecurringDetector.detect(allExpenses),
+            insights = PatternAnalyzer.analyze(
+                expenses,
+                prevExpenses,
+                catMap,
+                monthLabel
+            ),
             filterCategoryId = filterCat,
             filterQuery = query
         )
@@ -169,7 +173,7 @@ class DashboardViewModel(
 
     fun simulateDirect(title: String, text: String, packageName: String) =
         viewModelScope.launch {
-            NotificationSimulator.insertDirect(app.database, packageName, title, text)
+            NotificationSimulator.insertDirect(app, packageName, title, text)
         }
 
     companion object {

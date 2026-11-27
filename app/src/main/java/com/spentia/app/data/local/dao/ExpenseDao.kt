@@ -40,4 +40,7 @@ interface ExpenseDao {
 
     @Query("UPDATE expenses SET categoryId = NULL WHERE categoryId = :categoryId")
     suspend fun clearCategory(categoryId: Long)
+
+    @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE categoryId = :categoryId AND timestamp BETWEEN :from AND :to")
+    suspend fun sumCategoryBetween(categoryId: Long, from: Long, to: Long): Long
 }

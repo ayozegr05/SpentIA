@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -208,6 +209,59 @@ fun DashboardScreen(
                 item { Text("Presupuestos", style = MaterialTheme.typography.titleMedium) }
                 items(state.byCategory.filter { it.budgetCents != null }) { cat ->
                     BudgetRow(cat)
+                }
+            }
+
+            if (state.insights.isNotEmpty()) {
+                item {
+                    ChartCard(title = "Insights") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.insights.forEach { insight ->
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Lightbulb,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                    Text(
+                                        insight.text,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.recurring.isNotEmpty()) {
+                item {
+                    ChartCard(title = "Suscripciones detectadas") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.recurring.forEach { rec ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(rec.merchant, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "cada ~${rec.avgIntervalDays} días · ${rec.monthsCovered} meses",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        "${formatCents(rec.avgAmountCents)}/mes",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
