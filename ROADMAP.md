@@ -41,7 +41,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Exportación a CSV de la vista filtrada (FileProvider + share sheet, formato Excel ES)
 - [x] Paquetes de pago configurables desde Ajustes (apps conocidas + personalizadas)
 - [x] Gráficas de evolución mensual (últimos 6 meses, barras clicables para navegar al mes)
-- [ ] Filtros por rango de fechas e importe
+- [x] Filtros por rango de fechas e importe (diálogo de filtros avanzados con DatePicker)
 
 ## Fase 3 — Automatización inteligente y alertas
 

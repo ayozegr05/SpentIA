@@ -24,8 +24,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -35,12 +39,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -52,13 +58,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
@@ -75,6 +83,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private fun shareCsv(
@@ -295,7 +305,10 @@ fun DashboardScreen(
                 FilterRow(
                     state = state,
                     onCategorySelected = { viewModel.setFilterCategory(it) },
-                    onQueryChanged = { viewModel.setFilterQuery(it) }
+                    onQueryChanged = { viewModel.setFilterQuery(it) },
+                    onAdvancedFilters = { from, to, min, max ->
+                        viewModel.setAdvancedFilters(from, to, min, max)
+                    }
                 )
             }
 
@@ -457,10 +470,12 @@ private fun BudgetRow(cat: CategoryTotal) {
 private fun FilterRow(
     state: DashboardUiState,
     onCategorySelected: (Long?) -> Unit,
-    onQueryChanged: (String) -> Unit
+    onQueryChanged: (String) -> Unit,
+    onAdvancedFilters: (Long?, Long?, Long?, Long?) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val selectedName = state.filterCategoryId
+    var showAdvanced by remember { mutableStateOf(false) }
+    val selectedName = state.filters.categoryId
         ?.let { state.categories[it]?.name }
         ?: "Todas las categorías"
 
@@ -481,12 +496,13 @@ private fun FilterRow(
                 singleLine = true,
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
                 modifier = Modifier
-                    .menuAnchor()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     .fillMaxWidth()
             )
-            ExposedDropdownMenu(
+            DropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false }
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.exposedDropdownSize()
             ) {
                 DropdownMenuItem(
                     text = { Text("Todas las categorías") },
@@ -507,19 +523,161 @@ private fun FilterRow(
             }
         }
         OutlinedTextField(
-            value = state.filterQuery,
+            value = state.filters.query,
             onValueChange = onQueryChanged,
             modifier = Modifier.weight(1f),
             placeholder = { Text("Buscar comercio…") },
             singleLine = true,
             trailingIcon = {
-                if (state.filterQuery.isNotEmpty()) {
+                if (state.filters.query.isNotEmpty()) {
                     IconButton(onClick = { onQueryChanged("") }) {
                         Icon(Icons.Default.Clear, contentDescription = "Limpiar")
                     }
                 }
             }
         )
+        IconButton(onClick = { showAdvanced = true }) {
+            Icon(
+                Icons.Default.Tune,
+                contentDescription = "Filtros avanzados",
+                tint = if (state.filters.hasAdvanced)
+                    MaterialTheme.colorScheme.primary
+                else
+                    MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    if (showAdvanced) {
+        AdvancedFiltersDialog(
+            current = state.filters,
+            onDismiss = { showAdvanced = false },
+            onApply = { from, to, min, max ->
+                onAdvancedFilters(from, to, min, max)
+                showAdvanced = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdvancedFiltersDialog(
+    current: ExpenseFilters,
+    onDismiss: () -> Unit,
+    onApply: (fromTs: Long?, toTs: Long?, minCents: Long?, maxCents: Long?) -> Unit
+) {
+    var fromTs by remember { mutableStateOf(current.fromTs) }
+    var toTs by remember { mutableStateOf(current.toTs) }
+    var minText by remember {
+        mutableStateOf(current.minCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+    }
+    var maxText by remember {
+        mutableStateOf(current.maxCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+    }
+    var pickingFrom by remember { mutableStateOf(false) }
+    var pickingTo by remember { mutableStateOf(false) }
+
+    val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy", Locale("es", "ES")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filtros avanzados") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Rango de fechas", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pickingFrom = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(fromTs?.let { dateFormat.format(Date(it)) } ?: "Desde")
+                    }
+                    OutlinedButton(
+                        onClick = { pickingTo = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(toTs?.let { dateFormat.format(Date(it)) } ?: "Hasta")
+                    }
+                }
+                Text("Importe (€)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = minText,
+                        onValueChange = { minText = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Mín") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                    OutlinedTextField(
+                        value = maxText,
+                        onValueChange = { maxText = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Máx") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onApply(
+                    fromTs,
+                    toTs,
+                    minText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() },
+                    maxText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() }
+                )
+            }) { Text("Aplicar") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                onApply(null, null, null, null)
+            }) { Text("Limpiar") }
+        }
+    )
+
+    if (pickingFrom) {
+        SingleDatePickerDialog(
+            initialMillis = fromTs,
+            onDismiss = { pickingFrom = false },
+            onSelected = { fromTs = it; pickingFrom = false }
+        )
+    }
+    if (pickingTo) {
+        SingleDatePickerDialog(
+            initialMillis = toTs,
+            onDismiss = { pickingTo = false },
+            onSelected = { millis ->
+                // Incluye todo el día seleccionado
+                toTs = millis?.plus(86_399_999L)
+                pickingTo = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SingleDatePickerDialog(
+    initialMillis: Long?,
+    onDismiss: () -> Unit,
+    onSelected: (Long?) -> Unit
+) {
+    val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = { onSelected(pickerState.selectedDateMillis) }) {
+                Text("Aceptar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    ) {
+        DatePicker(state = pickerState)
     }
 }
 

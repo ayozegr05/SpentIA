@@ -41,6 +41,18 @@ data class MerchantTotal(
     val count: Int
 )
 
+data class ExpenseFilters(
+    val categoryId: Long? = null,
+    val query: String = "",
+    val fromTs: Long? = null,
+    val toTs: Long? = null,
+    val minCents: Long? = null,
+    val maxCents: Long? = null
+) {
+    val hasAdvanced: Boolean
+        get() = fromTs != null || toTs != null || minCents != null || maxCents != null
+}
+
 data class DashboardUiState(
     val monthOffset: Long = 0,
     val monthLabel: String = "",
@@ -58,8 +70,7 @@ data class DashboardUiState(
     val recurring: List<RecurringCandidate> = emptyList(),
     val insights: List<PatternAnalyzer.Insight> = emptyList(),
     val monthlyTotals: List<MonthTotal> = emptyList(),
-    val filterCategoryId: Long? = null,
-    val filterQuery: String = ""
+    val filters: ExpenseFilters = ExpenseFilters()
 )
 
 class DashboardViewModel(
@@ -69,16 +80,14 @@ class DashboardViewModel(
 ) : ViewModel() {
 
     private val monthOffset = MutableStateFlow(0L)
-    private val filterCategoryId = MutableStateFlow<Long?>(null)
-    private val filterQuery = MutableStateFlow("")
+    private val filters = MutableStateFlow(ExpenseFilters())
 
     val uiState: StateFlow<DashboardUiState> = combine(
         expenseRepository.observeAll(),
         categoryRepository.observeAll(),
         monthOffset,
-        filterCategoryId,
-        filterQuery
-    ) { allExpenses, categories, offset, filterCat, query ->
+        filters
+    ) { allExpenses, categories, offset, f ->
         val catMap = categories.associateBy { it.id }
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
@@ -89,12 +98,16 @@ class DashboardViewModel(
         val monthLabel = MonthStats.label(offset)
 
         val filtered = expenses
-            .filter { filterCat == null || it.categoryId == filterCat }
+            .filter { f.categoryId == null || it.categoryId == f.categoryId }
             .filter {
-                query.isBlank() ||
-                    (it.merchant ?: "").contains(query, ignoreCase = true) ||
-                    (it.rawText ?: "").contains(query, ignoreCase = true)
+                f.query.isBlank() ||
+                    (it.merchant ?: "").contains(f.query, ignoreCase = true) ||
+                    (it.rawText ?: "").contains(f.query, ignoreCase = true)
             }
+            .filter { f.fromTs == null || it.timestamp >= f.fromTs }
+            .filter { f.toTs == null || it.timestamp <= f.toTs }
+            .filter { f.minCents == null || it.amountCents >= f.minCents }
+            .filter { f.maxCents == null || it.amountCents <= f.maxCents }
 
         DashboardUiState(
             monthOffset = offset,
@@ -135,8 +148,7 @@ class DashboardViewModel(
                 catMap,
                 monthLabel
             ),
-            filterCategoryId = filterCat,
-            filterQuery = query
+            filters = f
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardUiState())
 
@@ -153,11 +165,17 @@ class DashboardViewModel(
     }
 
     fun setFilterCategory(categoryId: Long?) {
-        filterCategoryId.value = categoryId
+        filters.value = filters.value.copy(categoryId = categoryId)
     }
 
     fun setFilterQuery(query: String) {
-        filterQuery.value = query
+        filters.value = filters.value.copy(query = query)
+    }
+
+    fun setAdvancedFilters(fromTs: Long?, toTs: Long?, minCents: Long?, maxCents: Long?) {
+        filters.value = filters.value.copy(
+            fromTs = fromTs, toTs = toTs, minCents = minCents, maxCents = maxCents
+        )
     }
 
     fun deleteExpense(id: Long) = viewModelScope.launch {
