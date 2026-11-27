@@ -11,5 +11,5 @@ class SpentIAApp : Application() {
     val database by lazy { SpentIADatabase.get(this) }
     val expenseRepository by lazy { ExpenseRepository(database.expenseDao()) }
     val merchantRuleRepository by lazy { MerchantRuleRepository(database.merchantRuleDao()) }
-    val categoryRepository by lazy { CategoryRepository(database.categoryDao()) }
+    val categoryRepository by lazy { CategoryRepository(database, database.categoryDao()) }
 }

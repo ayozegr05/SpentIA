@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -43,13 +44,23 @@ import com.spentia.app.data.local.entity.MerchantRuleEntity
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RulesScreen(
+    onManageCategories: () -> Unit = {},
     viewModel: RulesViewModel = viewModel(factory = RulesViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Reglas de comercio") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Reglas de comercio") },
+                actions = {
+                    IconButton(onClick = onManageCategories) {
+                        Icon(Icons.Default.Category, contentDescription = "Gestionar categorías")
+                    }
+                }
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(onClick = { showAddDialog = true }) {
                 Icon(Icons.Default.Add, contentDescription = "Añadir regla")

@@ -9,6 +9,9 @@ class ExpenseRepository(private val dao: ExpenseDao) {
 
     fun observeAll(): Flow<List<ExpenseEntity>> = dao.observeAll()
 
+    fun observeBetween(from: Long, to: Long): Flow<List<ExpenseEntity>> =
+        dao.observeBetween(from, to)
+
     fun observeCurrentMonth(): Flow<List<ExpenseEntity>> {
         val (from, to) = currentMonthRange()
         return dao.observeBetween(from, to)

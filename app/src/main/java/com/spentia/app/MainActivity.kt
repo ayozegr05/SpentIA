@@ -21,6 +21,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.spentia.app.ui.categories.CategoriesScreen
 import com.spentia.app.ui.chat.ChatScreen
 import com.spentia.app.ui.dashboard.DashboardScreen
 import com.spentia.app.ui.navigation.Screen
@@ -77,8 +78,15 @@ fun SpentIARoot() {
             modifier = Modifier.padding(padding)
         ) {
             composable(Screen.Dashboard.route) { DashboardScreen() }
-            composable(Screen.Rules.route) { RulesScreen() }
+            composable(Screen.Rules.route) {
+                RulesScreen(
+                    onManageCategories = { navController.navigate(Screen.Categories.route) }
+                )
+            }
             composable(Screen.Chat.route) { ChatScreen() }
+            composable(Screen.Categories.route) {
+                CategoriesScreen(onBack = { navController.popBackStack() })
+            }
         }
     }
 }

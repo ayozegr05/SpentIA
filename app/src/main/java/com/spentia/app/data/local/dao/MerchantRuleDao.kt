@@ -25,4 +25,10 @@ interface MerchantRuleDao {
 
     @Query("SELECT * FROM merchant_rules WHERE enabled = 1")
     suspend fun getEnabled(): List<MerchantRuleEntity>
+
+    @Query("SELECT COUNT(*) FROM merchant_rules WHERE categoryId = :categoryId")
+    suspend fun countByCategory(categoryId: Long): Int
+
+    @Query("DELETE FROM merchant_rules WHERE categoryId = :categoryId")
+    suspend fun deleteByCategory(categoryId: Long)
 }

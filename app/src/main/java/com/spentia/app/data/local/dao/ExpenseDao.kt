@@ -37,4 +37,7 @@ interface ExpenseDao {
 
     @Query("SELECT COUNT(*) FROM expenses WHERE timestamp BETWEEN :from AND :to")
     fun observeCountBetween(from: Long, to: Long): Flow<Int>
+
+    @Query("UPDATE expenses SET categoryId = NULL WHERE categoryId = :categoryId")
+    suspend fun clearCategory(categoryId: Long)
 }

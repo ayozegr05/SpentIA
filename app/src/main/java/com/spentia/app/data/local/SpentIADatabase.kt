@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.dao.ExpenseDao
@@ -19,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -32,6 +33,12 @@ abstract class SpentIADatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: SpentIADatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN budgetCents INTEGER")
+            }
+        }
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -39,6 +46,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                     SpentIADatabase::class.java,
                     "spentia.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

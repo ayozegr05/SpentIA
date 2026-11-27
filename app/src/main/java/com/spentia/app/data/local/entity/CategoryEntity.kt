@@ -8,5 +8,6 @@ data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val icon: String,
-    val colorHex: String
+    val colorHex: String,
+    val budgetCents: Long? = null
 )

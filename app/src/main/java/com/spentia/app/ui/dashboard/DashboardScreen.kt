@@ -16,11 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +47,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -51,8 +56,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.simulator.NotificationSimulator
+import com.spentia.app.ui.components.CategoryDonut
+import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.PermissionBanner
+import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
+import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.formatCents
 import com.spentia.app.ui.util.formatTimestamp
 import java.util.Locale
@@ -103,11 +112,50 @@ fun DashboardScreen(
                 item { PermissionBanner(context) }
             }
 
-            item { SummaryCard(state.totalCents, state.count) }
+            item {
+                MonthNavigator(
+                    label = state.monthLabel,
+                    canGoForward = state.monthOffset < 0,
+                    onPrev = { viewModel.previousMonth() },
+                    onNext = { viewModel.nextMonth() }
+                )
+            }
+
+            item { SummaryCard(state.totalCents, state.count, state.deltaPercent) }
+
+            if (state.weeklyTotals.any { it > 0 }) {
+                item {
+                    ChartCard(title = "Gasto por semana") {
+                        WeeklyBarChart(
+                            totalsCents = state.weeklyTotals,
+                            labels = state.weeklyLabels
+                        )
+                    }
+                }
+            }
 
             if (state.byCategory.isNotEmpty()) {
-                item { Text("Por categoría", style = MaterialTheme.typography.titleMedium) }
-                items(state.byCategory) { cat -> CategoryRow(cat) }
+                item {
+                    ChartCard(title = "Por categoría") {
+                        CategoryDonut(
+                            slices = state.byCategory.map {
+                                DonutSlice(
+                                    color = CategoryColors.parse(it.colorHex),
+                                    valueCents = it.totalCents,
+                                    label = it.name
+                                )
+                            },
+                            centerLabel = formatCents(state.totalCents)
+                        )
+                    }
+                }
+            }
+
+            if (state.byCategory.any { it.budgetCents != null }) {
+                item { Text("Presupuestos", style = MaterialTheme.typography.titleMedium) }
+                items(state.byCategory.filter { it.budgetCents != null }) { cat ->
+                    BudgetRow(cat)
+                }
             }
 
             if (state.byMerchant.isNotEmpty()) {
@@ -123,7 +171,15 @@ fun DashboardScreen(
                 }
             }
 
-            item { Text("Movimientos", style = MaterialTheme.typography.titleMedium) }
+            item {
+                FilterRow(
+                    state = state,
+                    onCategorySelected = { viewModel.setFilterCategory(it) },
+                    onQueryChanged = { viewModel.setFilterQuery(it) }
+                )
+            }
+
+            item { Text("Movimientos (${state.count})", style = MaterialTheme.typography.titleMedium) }
 
             if (state.expenses.isEmpty()) {
                 item {
@@ -182,7 +238,29 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun SummaryCard(totalCents: Long, count: Int) {
+private fun MonthNavigator(
+    label: String,
+    canGoForward: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onPrev) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Mes anterior")
+        }
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        IconButton(onClick = onNext, enabled = canGoForward) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
+        }
+    }
+}
+
+@Composable
+private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -190,33 +268,137 @@ private fun SummaryCard(totalCents: Long, count: Int) {
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Gasto este mes", style = MaterialTheme.typography.titleMedium)
+            Text("Gasto del mes", style = MaterialTheme.typography.titleMedium)
             Text(
                 formatCents(totalCents),
                 style = MaterialTheme.typography.displayMedium,
                 color = MaterialTheme.colorScheme.primary
             )
             Text("$count movimientos", style = MaterialTheme.typography.bodyMedium)
+            deltaPercent?.let { delta ->
+                val sign = if (delta >= 0) "+" else ""
+                val color = if (delta > 0)
+                    MaterialTheme.colorScheme.error
+                else
+                    MaterialTheme.colorScheme.tertiary
+                Text(
+                    String.format(Locale("es", "ES"), "%s%.0f%% vs mes anterior", sign, delta),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = color
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun CategoryRow(cat: CategoryTotal) {
+private fun ChartCard(title: String, content: @Composable () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun BudgetRow(cat: CategoryTotal) {
+    val ratio = cat.spentRatio ?: return
+    val overBudget = ratio > 1f
+    val color = if (overBudget)
+        MaterialTheme.colorScheme.error
+    else
+        CategoryColors.parse(cat.colorHex)
+
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("${cat.name} (${cat.count})")
-            Text(formatCents(cat.totalCents), style = MaterialTheme.typography.titleSmall)
+            Text(cat.name)
+            Text(
+                "${formatCents(cat.totalCents)} / ${formatCents(cat.budgetCents!!)}",
+                style = MaterialTheme.typography.titleSmall,
+                color = if (overBudget) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurface
+            )
         }
-        val color = runCatching { Color(android.graphics.Color.parseColor(cat.colorHex)) }
-            .getOrDefault(MaterialTheme.colorScheme.primary)
         LinearProgressIndicator(
-            progress = { 1f },
+            progress = { ratio.coerceAtMost(1f) },
             modifier = Modifier.fillMaxWidth(),
             color = color
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilterRow(
+    state: DashboardUiState,
+    onCategorySelected: (Long?) -> Unit,
+    onQueryChanged: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedName = state.filterCategoryId
+        ?.let { state.categories[it]?.name }
+        ?: "Todas las categorías"
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            modifier = Modifier.weight(1f)
+        ) {
+            OutlinedTextField(
+                value = selectedName,
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                modifier = Modifier
+                    .menuAnchor()
+                    .fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Todas las categorías") },
+                    onClick = {
+                        onCategorySelected(null)
+                        expanded = false
+                    }
+                )
+                state.categoryList.forEach { category ->
+                    DropdownMenuItem(
+                        text = { Text(category.name) },
+                        onClick = {
+                            onCategorySelected(category.id)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = state.filterQuery,
+            onValueChange = onQueryChanged,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text("Buscar comercio…") },
+            singleLine = true,
+            trailingIcon = {
+                if (state.filterQuery.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChanged("") }) {
+                        Icon(Icons.Default.Clear, contentDescription = "Limpiar")
+                    }
+                }
+            }
         )
     }
 }
@@ -243,6 +425,13 @@ private fun ExpenseRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                expense.note?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Text(formatCents(expense.amountCents), style = MaterialTheme.typography.titleMedium)
             IconButton(onClick = onDelete) {
