@@ -27,7 +27,7 @@ object PatternAnalyzer {
         val insights = mutableListOf<Insight>()
 
         // % de gasto entre semana (lunes-viernes)
-        val workdayShare = shareOf(monthExpenses) { z ->
+        val workdayShare = shareOf(monthExpenses, zone) { z ->
             z.dayOfWeek in DayOfWeek.MONDAY..DayOfWeek.FRIDAY
         }
         if (workdayShare >= 0.6) {
@@ -37,7 +37,7 @@ object PatternAnalyzer {
         }
 
         // % de gasto en fin de semana
-        val weekendShare = shareOf(monthExpenses) { z ->
+        val weekendShare = shareOf(monthExpenses, zone) { z ->
             z.dayOfWeek in listOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
         }
         if (weekendShare >= 0.5) {
@@ -47,7 +47,7 @@ object PatternAnalyzer {
         }
 
         // % en horario de mañana laboral (6h-12h entre semana)
-        val workMorningShare = shareOf(monthExpenses) { z ->
+        val workMorningShare = shareOf(monthExpenses, zone) { z ->
             z.dayOfWeek in DayOfWeek.MONDAY..DayOfWeek.FRIDAY && z.hour in 6..11
         }
         if (workMorningShare >= 0.4) {
@@ -57,7 +57,7 @@ object PatternAnalyzer {
         }
 
         // % nocturno (22h-6h)
-        val nightShare = shareOf(monthExpenses) { z -> z.hour >= 22 || z.hour < 6 }
+        val nightShare = shareOf(monthExpenses, zone) { z -> z.hour >= 22 || z.hour < 6 }
         if (nightShare >= 0.3) {
             insights += Insight(
                 "Un ${(nightShare * 100).toInt()}% de tu gasto es nocturno (22h-6h)."
@@ -112,8 +112,8 @@ object PatternAnalyzer {
 
     private fun shareOf(
         expenses: List<ExpenseEntity>,
-        predicate: (java.time.ZonedDateTime) -> Boolean,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId,
+        predicate: (java.time.ZonedDateTime) -> Boolean
     ): Float {
         if (expenses.isEmpty()) return 0f
         val matching = expenses.count {

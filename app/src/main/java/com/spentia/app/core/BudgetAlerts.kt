@@ -27,7 +27,7 @@ object BudgetAlerts {
         val total = db.expenseDao().sumCategoryBetween(categoryId, from, to)
         val previous = total - expense.amountCents
 
-        val alert: String? = when {
+        val alert = when {
             previous < budget && total >= budget ->
                 "Has superado el presupuesto de ${category.name}: " +
                     "${euros(total)} de ${euros(budget)} este mes."
