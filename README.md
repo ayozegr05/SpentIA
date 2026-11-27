@@ -1,5 +1,7 @@
 # SpentIA
 
+[![Android CI](https://github.com/ayozegr05/SpentIA/actions/workflows/android-ci.yml/badge.svg)](https://github.com/ayozegr05/SpentIA/actions/workflows/android-ci.yml)
+
 App Android nativa que **registra tus gastos automáticamente** leyendo las notificaciones de pago
 (Trade Republic, Google Wallet…) y te deja analizarlos en lenguaje natural con un asistente IA
 (Google Gemini). Sin introducir datos a mano.
