@@ -1,0 +1,62 @@
+package com.spentia.app.data.repository
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Ajustes de la app en SharedPreferences:
+ * qué paquetes de pago escucha el NotificationListenerService.
+ */
+class SettingsRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _paymentPackages = MutableStateFlow(loadPackages())
+    val paymentPackages: StateFlow<Set<String>> = _paymentPackages.asStateFlow()
+
+    fun isPackageEnabled(packageName: String): Boolean =
+        _paymentPackages.value.contains(packageName)
+
+    fun setPackageEnabled(packageName: String, enabled: Boolean) {
+        val updated = _paymentPackages.value.toMutableSet().apply {
+            if (enabled) add(packageName) else remove(packageName)
+        }
+        prefs.edit().putStringSet(KEY_PACKAGES, updated).apply()
+        _paymentPackages.value = updated
+    }
+
+    fun addCustomPackage(packageName: String) {
+        if (packageName.isNotBlank()) setPackageEnabled(packageName.trim(), true)
+    }
+
+    private fun loadPackages(): Set<String> =
+        prefs.getStringSet(KEY_PACKAGES, null) ?: DEFAULT_PACKAGES
+
+    companion object {
+        private const val PREFS_NAME = "spentia_settings"
+        private const val KEY_PACKAGES = "payment_packages"
+
+        val DEFAULT_PACKAGES = setOf(
+            "com.traderepublic.app",
+            "com.google.android.apps.walletnfcrel",
+            "com.spentia.app" // notificaciones del simulador
+        )
+
+        /** Apps de pago conocidas para mostrar en el selector de ajustes. */
+        val KNOWN_PAYMENT_APPS = listOf(
+            "com.traderepublic.app" to "Trade Republic",
+            "com.google.android.apps.walletnfcrel" to "Google Wallet",
+            "com.spentia.app" to "SpentIA (simulador)",
+            "com.revolut.revolut" to "Revolut",
+            "de.number26.android" to "N26",
+            "com.paypal.android.p2pmobile" to "PayPal",
+            "es.cm.android" to "CaixaBank",
+            "com.bbva.bbvacontigo" to "BBVA",
+            "es.bancosantander.apps" to "Santander",
+            "com.ingdirect.ing" to "ING",
+            "com.openbank.mobile" to "Openbank"
+        )
+    }
+}

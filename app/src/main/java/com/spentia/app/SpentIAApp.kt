@@ -5,6 +5,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.MerchantRuleRepository
+import com.spentia.app.data.repository.SettingsRepository
 
 class SpentIAApp : Application() {
 
@@ -12,4 +13,5 @@ class SpentIAApp : Application() {
     val expenseRepository by lazy { ExpenseRepository(database.expenseDao()) }
     val merchantRuleRepository by lazy { MerchantRuleRepository(database.merchantRuleDao()) }
     val categoryRepository by lazy { CategoryRepository(database, database.categoryDao()) }
+    val settingsRepository by lazy { SettingsRepository(this) }
 }

@@ -38,10 +38,10 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Navegación por meses en el dashboard (‹ Noviembre 2026 ›)
 - [x] Filtros en el historial: por categoría y búsqueda de comercio
 - [x] Presupuestos mensuales por categoría (campo + barra de progreso, rojo si se supera)
+- [x] Exportación a CSV de la vista filtrada (FileProvider + share sheet, formato Excel ES)
+- [x] Paquetes de pago configurables desde Ajustes (apps conocidas + personalizadas)
 - [ ] Gráficas de evolución mensual (varios meses)
 - [ ] Filtros por rango de fechas e importe
-- [ ] Exportación de movimientos filtrados a CSV
-- [ ] Paquetes de pago configurables desde ajustes (hoy es lista fija en código)
 
 ## Fase 3 — Automatización inteligente y alertas
 

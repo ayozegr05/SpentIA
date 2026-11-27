@@ -26,6 +26,7 @@ import com.spentia.app.ui.chat.ChatScreen
 import com.spentia.app.ui.dashboard.DashboardScreen
 import com.spentia.app.ui.navigation.Screen
 import com.spentia.app.ui.rules.RulesScreen
+import com.spentia.app.ui.settings.AjustesScreen
 import com.spentia.app.ui.theme.SpentIATheme
 
 class MainActivity : ComponentActivity() {
@@ -77,7 +78,11 @@ fun SpentIARoot() {
             startDestination = Screen.Dashboard.route,
             modifier = Modifier.padding(padding)
         ) {
-            composable(Screen.Dashboard.route) { DashboardScreen() }
+            composable(Screen.Dashboard.route) {
+                DashboardScreen(
+                    onOpenSettings = { navController.navigate(Screen.Ajustes.route) }
+                )
+            }
             composable(Screen.Rules.route) {
                 RulesScreen(
                     onManageCategories = { navController.navigate(Screen.Categories.route) }
@@ -86,6 +91,9 @@ fun SpentIARoot() {
             composable(Screen.Chat.route) { ChatScreen() }
             composable(Screen.Categories.route) {
                 CategoriesScreen(onBack = { navController.popBackStack() })
+            }
+            composable(Screen.Ajustes.route) {
+                AjustesScreen(onBack = { navController.popBackStack() })
             }
         }
     }

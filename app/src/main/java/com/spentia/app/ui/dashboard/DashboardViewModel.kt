@@ -9,6 +9,7 @@ import com.spentia.app.SpentIAApp
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.repository.CategoryRepository
+import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.simulator.NotificationSimulator
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -155,6 +156,15 @@ class DashboardViewModel(
 
     fun updateExpense(expense: ExpenseEntity) = viewModelScope.launch {
         expenseRepository.update(expense)
+    }
+
+    /**
+     * Exporta a CSV exactamente lo que se ve ahora mismo
+     * (mes seleccionado + filtros activos).
+     */
+    fun exportCsv(): String {
+        val state = uiState.value
+        return CsvExporter.buildCsv(state.expenses, state.categories)
     }
 
     fun simulateDirect(title: String, text: String, packageName: String) =
