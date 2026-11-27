@@ -32,14 +32,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             SpentIATheme {
-                SpentIAApp()
+                SpentIARoot()
             }
         }
     }
 }
 
 @Composable
-fun SpentIAApp() {
+fun SpentIARoot() {
     val navController = rememberNavController()
     val items = listOf(
         Screen.Dashboard to Icons.Default.Home,
