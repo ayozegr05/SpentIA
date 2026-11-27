@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Rule
+import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -45,7 +45,7 @@ fun SpentIARoot() {
     val navController = rememberNavController()
     val items = listOf(
         Screen.Dashboard to Icons.Default.Home,
-        Screen.Rules to Icons.Default.Rule,
+        Screen.Rules to Icons.AutoMirrored.Filled.Rule,
         Screen.Chat to Icons.AutoMirrored.Filled.Chat
     )
 

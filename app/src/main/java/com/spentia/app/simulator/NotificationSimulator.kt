@@ -8,6 +8,7 @@ import com.spentia.app.R
 import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.widget.SpentIAWidget
 
 /**
  * Dos modos de prueba:
@@ -50,6 +51,9 @@ object NotificationSimulator {
     ): Boolean {
         val db = SpentIADatabase.get(context)
         return PaymentCapture.process(db, packageName, title, text)
-            ?.also { BudgetAlerts.checkAndNotify(context, db, it) } != null
+            ?.also {
+                BudgetAlerts.checkAndNotify(context, db, it)
+                SpentIAWidget.updateAll(context)
+            } != null
     }
 }

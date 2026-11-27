@@ -50,7 +50,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Detección de patrones horarios (entre semana, mañanas laborales, findes, noches)
 - [x] Insights/sugerencias locales generados sin IA (variaciones, presupuestos, ticket medio)
 - [ ] Sugerencias de ahorro generadas con IA (el chat Gemini ya permite preguntarlo; falta generación proactiva)
-- [ ] Widget de pantalla de inicio con resumen del mes
+- [x] Widget de pantalla de inicio con resumen del mes (Jetpack Glance, se refresca tras cada captura)
 
 ## Fase 4 — Pulido UI/UX y CI/CD
 

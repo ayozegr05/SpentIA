@@ -1,0 +1,146 @@
+package com.spentia.app.widget
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
+import androidx.glance.LocalContext
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.provideContent
+import androidx.glance.background
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import com.spentia.app.MainActivity
+import com.spentia.app.SpentIAApp
+import com.spentia.app.ui.dashboard.MonthStats
+import com.spentia.app.ui.util.formatCents
+
+class SpentIAWidget : GlanceAppWidget() {
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val app = context.applicationContext as SpentIAApp
+        val expenses = app.expenseRepository.getCurrentMonth()
+        val categories = app.categoryRepository.getAll().associateBy { it.id }
+
+        val total = expenses.sumOf { it.amountCents }
+        val topCategories = expenses.groupBy { it.categoryId }
+            .map { (catId, list) -> Triple(catId, list.sumOf { it.amountCents }, list.size) }
+            .sortedByDescending { it.second }
+            .take(3)
+
+        provideContent {
+            GlanceTheme {
+                WidgetContent(
+                    monthLabel = MonthStats.label(0),
+                    totalCents = total,
+                    count = expenses.size,
+                    topCategories = topCategories.map { (catId, cents, _) ->
+                        (categories[catId]?.name ?: "Sin categoría") to cents
+                    }
+                )
+            }
+        }
+    }
+
+    companion object {
+        /** Relee la BD y repinta todos los widgets colocados en la home. */
+        suspend fun updateAll(context: Context) {
+            val ids = GlanceAppWidgetManager(context)
+                .getGlanceIds(SpentIAWidget::class.java)
+            val widget = SpentIAWidget()
+            ids.forEach { widget.update(context, it) }
+        }
+    }
+}
+
+@Composable
+private fun WidgetContent(
+    monthLabel: String,
+    totalCents: Long,
+    count: Int,
+    topCategories: List<Pair<String, Long>>
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(GlanceTheme.colors.widgetBackground)
+            .clickable(actionStartActivity(Intent(context, MainActivity::class.java)))
+            .padding(14.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalAlignment = Alignment.Start
+    ) {
+        Text(
+            "SpentIA · $monthLabel",
+            style = TextStyle(
+                fontSize = 12.sp,
+                color = GlanceTheme.colors.onSurfaceVariant
+            )
+        )
+        Spacer(GlanceModifier.height(4.dp))
+        Text(
+            formatCents(totalCents),
+            style = TextStyle(
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                color = GlanceTheme.colors.primary
+            )
+        )
+        Text(
+            "$count movimientos",
+            style = TextStyle(
+                fontSize = 12.sp,
+                color = GlanceTheme.colors.onSurface
+            )
+        )
+        if (topCategories.isNotEmpty()) {
+            Spacer(GlanceModifier.height(8.dp))
+            topCategories.forEach { (name, cents) ->
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        name,
+                        modifier = GlanceModifier.defaultWeight(),
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontSize = 12.sp,
+                            color = GlanceTheme.colors.onSurface
+                        )
+                    )
+                    Text(
+                        formatCents(cents),
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = GlanceTheme.colors.onSurfaceVariant
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+class SpentIAWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = SpentIAWidget()
+}

@@ -7,6 +7,7 @@ import com.spentia.app.SpentIAApp
 import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +32,10 @@ class PaymentNotificationListener : NotificationListenerService() {
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
             PaymentCapture.process(db, sbn.packageName, title, text)
-                ?.let { BudgetAlerts.checkAndNotify(applicationContext, db, it) }
+                ?.let {
+                    BudgetAlerts.checkAndNotify(applicationContext, db, it)
+                    SpentIAWidget.updateAll(applicationContext)
+                }
         }
     }
 
