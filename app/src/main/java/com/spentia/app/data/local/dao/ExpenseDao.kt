@@ -1,0 +1,40 @@
+package com.spentia.app.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import com.spentia.app.data.local.entity.ExpenseEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ExpenseDao {
+
+    @Insert
+    suspend fun insert(expense: ExpenseEntity): Long
+
+    @Update
+    suspend fun update(expense: ExpenseEntity)
+
+    @Delete
+    suspend fun delete(expense: ExpenseEntity)
+
+    @Query("DELETE FROM expenses WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<ExpenseEntity>>
+
+    @Query("SELECT * FROM expenses WHERE timestamp BETWEEN :from AND :to ORDER BY timestamp DESC")
+    fun observeBetween(from: Long, to: Long): Flow<List<ExpenseEntity>>
+
+    @Query("SELECT * FROM expenses WHERE timestamp BETWEEN :from AND :to ORDER BY timestamp DESC")
+    suspend fun getBetween(from: Long, to: Long): List<ExpenseEntity>
+
+    @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE timestamp BETWEEN :from AND :to")
+    fun observeTotalCentsBetween(from: Long, to: Long): Flow<Long>
+
+    @Query("SELECT COUNT(*) FROM expenses WHERE timestamp BETWEEN :from AND :to")
+    fun observeCountBetween(from: Long, to: Long): Flow<Int>
+}

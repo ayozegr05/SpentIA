@@ -1,0 +1,60 @@
+package com.spentia.app.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.spentia.app.data.local.dao.CategoryDao
+import com.spentia.app.data.local.dao.ExpenseDao
+import com.spentia.app.data.local.dao.MerchantRuleDao
+import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.seed.DefaultCategories
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+@Database(
+    entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class SpentIADatabase : RoomDatabase() {
+
+    abstract fun expenseDao(): ExpenseDao
+    abstract fun merchantRuleDao(): MerchantRuleDao
+    abstract fun categoryDao(): CategoryDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: SpentIADatabase? = null
+
+        fun get(context: Context): SpentIADatabase =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    SpentIADatabase::class.java,
+                    "spentia.db"
+                )
+                    .addCallback(SeedCallback(context.applicationContext))
+                    .build()
+                    .also { INSTANCE = it }
+            }
+    }
+
+    private class SeedCallback(
+        private val appContext: Context
+    ) : Callback() {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        override fun onCreate(db: SupportSQLiteDatabase) {
+            super.onCreate(db)
+            scope.launch {
+                get(appContext).categoryDao().insertAll(DefaultCategories.list)
+            }
+        }
+    }
+}

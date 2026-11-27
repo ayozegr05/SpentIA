@@ -1,0 +1,49 @@
+package com.spentia.app.data.repository
+
+import com.spentia.app.data.local.dao.ExpenseDao
+import com.spentia.app.data.local.entity.ExpenseEntity
+import kotlinx.coroutines.flow.Flow
+import java.util.Calendar
+
+class ExpenseRepository(private val dao: ExpenseDao) {
+
+    fun observeAll(): Flow<List<ExpenseEntity>> = dao.observeAll()
+
+    fun observeCurrentMonth(): Flow<List<ExpenseEntity>> {
+        val (from, to) = currentMonthRange()
+        return dao.observeBetween(from, to)
+    }
+
+    fun observeCurrentMonthTotalCents(): Flow<Long> {
+        val (from, to) = currentMonthRange()
+        return dao.observeTotalCentsBetween(from, to)
+    }
+
+    fun observeCurrentMonthCount(): Flow<Int> {
+        val (from, to) = currentMonthRange()
+        return dao.observeCountBetween(from, to)
+    }
+
+    suspend fun getCurrentMonth(): List<ExpenseEntity> {
+        val (from, to) = currentMonthRange()
+        return dao.getBetween(from, to)
+    }
+
+    suspend fun add(expense: ExpenseEntity): Long = dao.insert(expense)
+
+    suspend fun update(expense: ExpenseEntity) = dao.update(expense)
+
+    suspend fun deleteById(id: Long) = dao.deleteById(id)
+
+    private fun currentMonthRange(): Pair<Long, Long> {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val from = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        return from to cal.timeInMillis - 1
+    }
+}
