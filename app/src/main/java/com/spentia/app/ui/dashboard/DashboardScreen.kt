@@ -63,6 +63,7 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
+import com.spentia.app.ui.components.MonthlyBarChart
 import com.spentia.app.ui.components.PermissionBanner
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
@@ -176,6 +177,18 @@ fun DashboardScreen(
             }
 
             item { SummaryCard(state.totalCents, state.count, state.deltaPercent) }
+
+            if (state.monthlyTotals.any { it.totalCents > 0 }) {
+                item {
+                    ChartCard(title = "Últimos 6 meses") {
+                        MonthlyBarChart(
+                            months = state.monthlyTotals,
+                            selectedOffset = state.monthOffset,
+                            onSelect = { viewModel.setMonthOffset(it) }
+                        )
+                    }
+                }
+            }
 
             if (state.weeklyTotals.any { it > 0 }) {
                 item {

@@ -61,4 +61,20 @@ class MonthStatsTest {
     fun `deltaPercent sin base devuelve null`() {
         assertNull(MonthStats.deltaPercent(10000, 0))
     }
+
+    @Test
+    fun `monthlyTotals devuelve N meses terminando en el actual`() {
+        val result = MonthStats.monthlyTotals(emptyList(), 6, zone)
+        assertEquals(6, result.size)
+        assertEquals(0L, result.last().offset)
+        assertEquals(-5L, result.first().offset)
+    }
+
+    @Test
+    fun `monthlyTotals suma en el mes correcto`() {
+        val expenses = listOf(expense(5, 700))
+        val result = MonthStats.monthlyTotals(expenses, 6, zone)
+        assertEquals(700L, result.last().totalCents)
+        assertEquals(0L, result.first().totalCents)
+    }
 }

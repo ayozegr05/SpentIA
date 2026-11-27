@@ -57,6 +57,7 @@ data class DashboardUiState(
     val weeklyLabels: List<String> = emptyList(),
     val recurring: List<RecurringCandidate> = emptyList(),
     val insights: List<PatternAnalyzer.Insight> = emptyList(),
+    val monthlyTotals: List<MonthTotal> = emptyList(),
     val filterCategoryId: Long? = null,
     val filterQuery: String = ""
 )
@@ -127,6 +128,7 @@ class DashboardViewModel(
             weeklyTotals = MonthStats.weeklyTotals(expenses, offset),
             weeklyLabels = MonthStats.weeklyLabels(offset),
             recurring = RecurringDetector.detect(allExpenses),
+            monthlyTotals = MonthStats.monthlyTotals(allExpenses, 6),
             insights = PatternAnalyzer.analyze(
                 expenses,
                 prevExpenses,
@@ -144,6 +146,10 @@ class DashboardViewModel(
 
     fun nextMonth() {
         if (monthOffset.value < 0) monthOffset.value = monthOffset.value + 1
+    }
+
+    fun setMonthOffset(offset: Long) {
+        monthOffset.value = offset.coerceAtMost(0)
     }
 
     fun setFilterCategory(categoryId: Long?) {

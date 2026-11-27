@@ -69,4 +69,34 @@ object MonthStats {
         } else {
             null
         }
+
+    /**
+     * Totales de los últimos [numMonths] meses (el último es el mes actual),
+     * con su offset relativo (0 = actual, -5 = hace 5 meses).
+     */
+    fun monthlyTotals(
+        expenses: List<ExpenseEntity>,
+        numMonths: Int = 6,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<MonthTotal> =
+        ((1 - numMonths)..0L).map { offset ->
+            val (from, to) = range(offset, zone)
+            MonthTotal(
+                label = month(offset, zone).month
+                    .getDisplayName(
+                        java.time.format.TextStyle.SHORT,
+                        Locale("es", "ES")
+                    ),
+                offset = offset,
+                totalCents = expenses
+                    .filter { it.timestamp in from..to }
+                    .sumOf { it.amountCents }
+            )
+        }
 }
+
+data class MonthTotal(
+    val label: String,
+    val offset: Long,
+    val totalCents: Long
+)

@@ -40,7 +40,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Presupuestos mensuales por categoría (campo + barra de progreso, rojo si se supera)
 - [x] Exportación a CSV de la vista filtrada (FileProvider + share sheet, formato Excel ES)
 - [x] Paquetes de pago configurables desde Ajustes (apps conocidas + personalizadas)
-- [ ] Gráficas de evolución mensual (varios meses)
+- [x] Gráficas de evolución mensual (últimos 6 meses, barras clicables para navegar al mes)
 - [ ] Filtros por rango de fechas e importe
 
 ## Fase 3 — Automatización inteligente y alertas
@@ -58,7 +58,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [ ] Onboarding de permisos y configuración inicial guiada
 - [ ] Icono y splash screen definitivos
 - [ ] Respaldo/restauración local cifrada de la base de datos
-- [ ] GitHub Actions: tests unitarios + lint en cada push
+- [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
 ## Fase 5 — Ideas futuras (backlog)
 
