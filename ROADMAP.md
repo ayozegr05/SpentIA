@@ -32,11 +32,14 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 ## Fase 2 — Analítica y exportación
 
-- [ ] Gráficas en Compose: evolución semanal/mensual y distribución por categoría
-- [ ] Comparativa con el mes anterior (% de variación por categoría)
-- [ ] Editor completo de categorías: crear/editar/borrar con icono y color
-- [ ] Filtros en el historial: por categoría, comercio, rango de fechas e importe
-- [ ] Presupuestos mensuales por categoría
+- [x] Gráficas en Compose: barras semanales + donut por categoría (Canvas, sin libs externas)
+- [x] Comparativa con el mes anterior (% de variación en la tarjeta resumen)
+- [x] Editor completo de categorías: crear/editar/borrar con icono, color y borrado en cascada
+- [x] Navegación por meses en el dashboard (‹ Noviembre 2026 ›)
+- [x] Filtros en el historial: por categoría y búsqueda de comercio
+- [x] Presupuestos mensuales por categoría (campo + barra de progreso, rojo si se supera)
+- [ ] Gráficas de evolución mensual (varios meses)
+- [ ] Filtros por rango de fechas e importe
 - [ ] Exportación de movimientos filtrados a CSV
 - [ ] Paquetes de pago configurables desde ajustes (hoy es lista fija en código)
 
