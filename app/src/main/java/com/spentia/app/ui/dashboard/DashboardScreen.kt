@@ -77,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
@@ -95,8 +96,12 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
 
@@ -474,6 +479,12 @@ fun DashboardScreen(
                     note = "Escaneado de ticket"
                 )
                 scannedAnalysis = null
+                val monthDiff = ChronoUnit.MONTHS.between(
+                    YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
+                    YearMonth.now()
+                )
+                if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
+                Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -958,6 +969,7 @@ private fun TicketConfirmDialog(
     onDismiss: () -> Unit,
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long) -> Unit
 ) {
+    val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
     var amountText by remember {
         mutableStateOf(
@@ -968,6 +980,11 @@ private fun TicketConfirmDialog(
         mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
     }
     var expanded by remember { mutableStateOf(false) }
+    val dateLabel = analysis.date?.let {
+        runCatching {
+            LocalDate.parse(it).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        }.getOrNull()
+    } ?: "hoy"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1024,12 +1041,19 @@ private fun TicketConfirmDialog(
                         }
                     }
                 }
+                Text(
+                    "Fecha: $dateLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val euros = amountText.replace(',', '.').toDoubleOrNull()
-                if (euros != null && euros > 0) {
+                val cents = NotificationParser.toCents(amountText.replace("€", "").trim())
+                if (cents == null || cents <= 0) {
+                    Toast.makeText(context, "Importe no válido", Toast.LENGTH_SHORT).show()
+                } else {
                     val timestamp = analysis.date
                         ?.let {
                             runCatching {
@@ -1046,7 +1070,7 @@ private fun TicketConfirmDialog(
                     }
                     onSave(
                         merchant,
-                        (euros * 100).toLong(),
+                        cents,
                         currency,
                         selectedCategory?.id,
                         timestamp
