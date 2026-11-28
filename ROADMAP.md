@@ -56,7 +56,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 - [x] Material You / color dinámico y modo oscuro (dynamicColorScheme en Android 12+, fallback a paleta propia)
 - [x] Onboarding de permisos y configuración inicial guiada (pantalla de bienvenida + acceso directo al ajuste del listener)
-- [x] Icono definitivo (adaptive icon robot+moneda+campana, generado con IA) — splash pendiente
+- [x] Icono y splash definitivos (adaptive icon robot+moneda+campana generado con IA; splash con el mismo robot sobre el color del icono)
 - [x] Respaldo/restauración local de la base de datos en JSON (SAF: exportar/importar archivo)
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
