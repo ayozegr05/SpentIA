@@ -33,7 +33,7 @@ data class GenerateContentResponse(val candidates: List<Candidate>? = null)
 
 interface GeminiApi {
 
-    @POST("v1beta/models/gemini-2.5-flash:generateContent")
+    @POST("v1beta/models/gemini-3.1-flash-lite:generateContent")
     suspend fun generateContent(
         @Query("key") apiKey: String,
         @Body request: GenerateContentRequest
