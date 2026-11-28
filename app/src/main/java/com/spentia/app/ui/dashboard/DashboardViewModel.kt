@@ -24,6 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.util.Calendar
 
 data class CategoryTotal(
     val categoryId: Long?,
@@ -73,7 +78,8 @@ data class DashboardUiState(
     val recurring: List<RecurringCandidate> = emptyList(),
     val insights: List<PatternAnalyzer.Insight> = emptyList(),
     val monthlyTotals: List<MonthTotal> = emptyList(),
-    val filters: ExpenseFilters = ExpenseFilters()
+    val filters: ExpenseFilters = ExpenseFilters(),
+    val maxForwardOffset: Long = 0
 )
 
 class DashboardViewModel(
@@ -100,6 +106,14 @@ class DashboardViewModel(
         val prevTotal = prevExpenses.sumOf { it.amountCents }
         val total = expenses.sumOf { it.amountCents }
         val monthLabel = MonthStats.label(offset)
+
+        val maxForward = allExpenses
+            .maxOfOrNull {
+                ChronoUnit.MONTHS.between(
+                    YearMonth.now(),
+                    YearMonth.from(Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()))
+                )
+            }?.coerceAtLeast(0) ?: 0
 
         val filtered = expenses
             .filter { f.categoryId == null || it.categoryId == f.categoryId }
@@ -152,7 +166,8 @@ class DashboardViewModel(
                 catMap,
                 monthLabel
             ),
-            filters = f
+            filters = f,
+            maxForwardOffset = maxForward
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardUiState())
 
@@ -161,11 +176,13 @@ class DashboardViewModel(
     }
 
     fun nextMonth() {
-        if (monthOffset.value < 0) monthOffset.value = monthOffset.value + 1
+        if (monthOffset.value < uiState.value.maxForwardOffset) {
+            monthOffset.value = monthOffset.value + 1
+        }
     }
 
     fun setMonthOffset(offset: Long) {
-        monthOffset.value = offset.coerceAtMost(0)
+        monthOffset.value = offset.coerceAtMost(uiState.value.maxForwardOffset)
     }
 
     fun setFilterCategory(categoryId: Long?) {
@@ -202,6 +219,21 @@ class DashboardViewModel(
     /** Analiza un ticket escaneado con Gemini Vision. */
     suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketAnalysis> =
         geminiRepository.analyzeTicket(imageBase64, mimeType, categoryRepository.getAll())
+
+    /** True si ya existe un gasto igual: mismo comercio, importe y día. */
+    suspend fun isDuplicateExpense(merchant: String, amountCents: Long, timestamp: Long): Boolean {
+        val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val dayStart = cal.timeInMillis
+        return expenseRepository.getAll().any {
+            it.amountCents == amountCents &&
+                it.timestamp in dayStart..(dayStart + 86_399_999L) &&
+                (it.merchant ?: "").equals(merchant, ignoreCase = true)
+        }
+    }
 
     /** Guarda el gasto confirmado desde el diálogo de ticket escaneado. */
     fun saveTicketExpense(

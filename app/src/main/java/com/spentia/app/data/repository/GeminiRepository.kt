@@ -11,6 +11,7 @@ import com.spentia.app.data.remote.GeminiClient
 import com.spentia.app.data.remote.InlineData
 import com.spentia.app.data.remote.Part
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -75,7 +76,9 @@ class GeminiRepository(
                 "{\"merchant\": \"nombre del comercio\", \"total\": número decimal con " +
                 "el importe TOTAL pagado, \"currency\": \"EUR|USD|GBP\", " +
                 "\"date\": \"YYYY-MM-DD o null\", \"category\": \"una de estas: " +
-                "$categoryNames o null\"}. Si un campo no es legible, usa null."
+                "$categoryNames o null\"}. Si un campo no es legible, usa null. " +
+                "Para date: si el ticket no muestra el año impreso, usa el año " +
+                "${LocalDate.now().year} (el actual); nunca inventes un año distinto."
 
         return try {
             val request = GenerateContentRequest(

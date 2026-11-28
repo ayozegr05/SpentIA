@@ -32,6 +32,8 @@ class ExpenseRepository(private val dao: ExpenseDao) {
         return dao.getBetween(from, to)
     }
 
+    suspend fun getAll(): List<ExpenseEntity> = dao.getAll()
+
     suspend fun add(expense: ExpenseEntity): Long = dao.insert(expense)
 
     suspend fun update(expense: ExpenseEntity) = dao.update(expense)

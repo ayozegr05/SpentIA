@@ -236,7 +236,7 @@ fun DashboardScreen(
             item {
                 MonthNavigator(
                     label = state.monthLabel,
-                    canGoForward = state.monthOffset < 0,
+                    canGoForward = state.monthOffset < state.maxForwardOffset,
                     onPrev = { viewModel.previousMonth() },
                     onNext = { viewModel.nextMonth() }
                 )
@@ -468,23 +468,52 @@ fun DashboardScreen(
         )
     }
 
+    var pendingDupSave by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun performTicketSave(merchant: String, cents: Long, currency: String, categoryId: Long?, timestamp: Long) {
+        viewModel.saveTicketExpense(
+            merchant, cents, currency, categoryId, timestamp,
+            note = "Escaneado de ticket"
+        )
+        val monthDiff = ChronoUnit.MONTHS.between(
+            YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
+            YearMonth.now()
+        )
+        if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
+        Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+    }
+
     scannedAnalysis?.let { analysis ->
         TicketConfirmDialog(
             analysis = analysis,
             categories = state.categoryList,
             onDismiss = { scannedAnalysis = null },
             onSave = { merchant, cents, currency, categoryId, timestamp ->
-                viewModel.saveTicketExpense(
-                    merchant, cents, currency, categoryId, timestamp,
-                    note = "Escaneado de ticket"
-                )
                 scannedAnalysis = null
-                val monthDiff = ChronoUnit.MONTHS.between(
-                    YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
-                    YearMonth.now()
-                )
-                if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
-                Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    if (viewModel.isDuplicateExpense(merchant, cents, timestamp)) {
+                        pendingDupSave = { performTicketSave(merchant, cents, currency, categoryId, timestamp) }
+                    } else {
+                        performTicketSave(merchant, cents, currency, categoryId, timestamp)
+                    }
+                }
+            }
+        )
+    }
+
+    pendingDupSave?.let { save ->
+        AlertDialog(
+            onDismissRequest = { pendingDupSave = null },
+            title = { Text("Posible duplicado") },
+            text = { Text("Ya existe un gasto igual ese día (mismo comercio e importe). ¿Guardar de todas formas?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    save()
+                    pendingDupSave = null
+                }) { Text("Guardar igualmente") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDupSave = null }) { Text("Cancelar") }
             }
         )
     }
@@ -980,11 +1009,22 @@ private fun TicketConfirmDialog(
         mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
     }
     var expanded by remember { mutableStateOf(false) }
-    val dateLabel = analysis.date?.let {
-        runCatching {
-            LocalDate.parse(it).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-        }.getOrNull()
-    } ?: "hoy"
+    var selectedDateMillis by remember {
+        mutableStateOf(
+            (analysis.date?.let {
+                runCatching {
+                    LocalDate.parse(it)
+                        .atStartOfDay(ZoneId.systemDefault())
+                        .toInstant().toEpochMilli()
+                }.getOrNull()
+            } ?: System.currentTimeMillis())
+                .coerceAtMost(System.currentTimeMillis())
+        )
+    }
+    var pickingDate by remember { mutableStateOf(false) }
+    val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1041,11 +1081,9 @@ private fun TicketConfirmDialog(
                         }
                     }
                 }
-                Text(
-                    "Fecha: $dateLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                TextButton(onClick = { pickingDate = true }) {
+                    Text("Fecha: $dateLabel")
+                }
             }
         },
         confirmButton = {
@@ -1054,15 +1092,7 @@ private fun TicketConfirmDialog(
                 if (cents == null || cents <= 0) {
                     Toast.makeText(context, "Importe no válido", Toast.LENGTH_SHORT).show()
                 } else {
-                    val timestamp = analysis.date
-                        ?.let {
-                            runCatching {
-                                LocalDate.parse(it)
-                                    .atStartOfDay(ZoneId.systemDefault())
-                                    .toInstant().toEpochMilli()
-                            }.getOrNull()
-                        }
-                        ?: System.currentTimeMillis()
+                    val timestamp = selectedDateMillis
                     val currency = when (analysis.currency?.uppercase()?.trim()) {
                         "USD", "$" -> "USD"
                         "GBP", "£" -> "GBP"
@@ -1082,4 +1112,15 @@ private fun TicketConfirmDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
     )
+
+    if (pickingDate) {
+        SingleDatePickerDialog(
+            initialMillis = selectedDateMillis,
+            onDismiss = { pickingDate = false },
+            onSelected = {
+                it?.let { millis -> selectedDateMillis = millis }
+                pickingDate = false
+            }
+        )
+    }
 }
