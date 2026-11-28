@@ -14,8 +14,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -25,6 +27,7 @@ import com.spentia.app.ui.categories.CategoriesScreen
 import com.spentia.app.ui.chat.ChatScreen
 import com.spentia.app.ui.dashboard.DashboardScreen
 import com.spentia.app.ui.navigation.Screen
+import com.spentia.app.ui.onboarding.OnboardingScreen
 import com.spentia.app.ui.rules.RulesScreen
 import com.spentia.app.ui.settings.AjustesScreen
 import com.spentia.app.ui.theme.SpentIATheme
@@ -34,7 +37,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             SpentIATheme {
-                SpentIARoot()
+                val app = LocalContext.current.applicationContext as SpentIAApp
+                val onboardingDone by app.settingsRepository.onboardingDone.collectAsState()
+                if (onboardingDone) {
+                    SpentIARoot()
+                } else {
+                    OnboardingScreen(onFinish = { app.settingsRepository.setOnboardingDone() })
+                }
             }
         }
     }

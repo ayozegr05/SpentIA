@@ -16,6 +16,16 @@ class SettingsRepository(context: Context) {
     private val _paymentPackages = MutableStateFlow(loadPackages())
     val paymentPackages: StateFlow<Set<String>> = _paymentPackages.asStateFlow()
 
+    private val _onboardingDone = MutableStateFlow(
+        prefs.getBoolean(KEY_ONBOARDING, false)
+    )
+    val onboardingDone: StateFlow<Boolean> = _onboardingDone.asStateFlow()
+
+    fun setOnboardingDone() {
+        prefs.edit().putBoolean(KEY_ONBOARDING, true).apply()
+        _onboardingDone.value = true
+    }
+
     fun isPackageEnabled(packageName: String): Boolean =
         _paymentPackages.value.contains(packageName)
 
@@ -37,6 +47,7 @@ class SettingsRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "spentia_settings"
         private const val KEY_PACKAGES = "payment_packages"
+        private const val KEY_ONBOARDING = "onboarding_done"
 
         val DEFAULT_PACKAGES = setOf(
             "com.traderepublic.app",

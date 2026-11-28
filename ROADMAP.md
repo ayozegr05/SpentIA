@@ -54,8 +54,8 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 ## Fase 4 — Pulido UI/UX y CI/CD
 
-- [ ] Material You / color dinámico y modo oscuro
-- [ ] Onboarding de permisos y configuración inicial guiada
+- [x] Material You / color dinámico y modo oscuro (dynamicColorScheme en Android 12+, fallback a paleta propia)
+- [x] Onboarding de permisos y configuración inicial guiada (pantalla de bienvenida + acceso directo al ajuste del listener)
 - [ ] Icono y splash screen definitivos
 - [x] Respaldo/restauración local de la base de datos en JSON (SAF: exportar/importar archivo)
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
