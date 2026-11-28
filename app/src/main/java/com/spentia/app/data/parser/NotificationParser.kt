@@ -3,31 +3,70 @@ package com.spentia.app.data.parser
 import kotlin.math.roundToLong
 
 /**
- * Extrae importes de notificaciones de pago en formatos habituales:
- *   "2,40 €", "2.40 EUR", "€ 12,50", "1.234,56 €", "15€", "8,75 euros"
+ * Extrae importes de notificaciones de pago en formatos habituales
+ * y detecta la moneda: EUR, USD y GBP.
+ *   "2,40 €", "2.40 EUR", "€ 12,50", "$50.00", "45 USD", "£12.99",
+ *   "10 libras", "30 dólares", "Compra en MERCADONA por 23,50€"
  */
 object NotificationParser {
 
-    private const val CURRENCY_GROUP = "(?:€|EUR|euros?|euro)"
+    data class ParsedAmount(val cents: Long, val currency: String)
+
+    // '\\$' en el string produce \$ en el regex = dólar literal
+    private const val CURR =
+        "€|EUR|euros?|euro|\\\$|USD|dólares?|dolares|dollars?|£|GBP|libras?|pounds?"
+
+    private data class AmountPattern(
+        val regex: Regex,
+        val amountGroup: Int,
+        val currencyGroup: Int
+    )
 
     private val amountPatterns = listOf(
         // 1.234,56 €  (miles con punto, decimales con coma — formato ES)
-        Regex("""(\d{1,3}(?:\.\d{3})+,\d{1,2})\s*$CURRENCY_GROUP""", RegexOption.IGNORE_CASE),
+        AmountPattern(
+            Regex("""(\d{1,3}(?:\.\d{3})+,\d{1,2})\s*($CURR)""", RegexOption.IGNORE_CASE), 1, 2
+        ),
         // 1.234 €  (solo miles)
-        Regex("""(\d{1,3}(?:\.\d{3})+)\s*$CURRENCY_GROUP""", RegexOption.IGNORE_CASE),
-        // € 2,40 | EUR 2.40 | €1.234,56
-        Regex("""$CURRENCY_GROUP\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?)""", RegexOption.IGNORE_CASE),
-        // 2,40 € | 2.40 EUR | 15 €
-        Regex("""(\d+(?:[.,]\d{1,2})?)\s*$CURRENCY_GROUP""", RegexOption.IGNORE_CASE)
+        AmountPattern(
+            Regex("""(\d{1,3}(?:\.\d{3})+)\s*($CURR)""", RegexOption.IGNORE_CASE), 1, 2
+        ),
+        // € 2,40 | $50.00 | USD 45,20 | £12.99  (moneda delante)
+        AmountPattern(
+            Regex("""($CURR)\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?)""", RegexOption.IGNORE_CASE), 2, 1
+        ),
+        // 2,40 € | 50 USD | 15€  (moneda detrás)
+        AmountPattern(
+            Regex("""(\d+(?:[.,]\d{1,2})?)\s*($CURR)""", RegexOption.IGNORE_CASE), 1, 2
+        )
     )
 
-    fun extractAmountCents(text: String): Long? {
-        for (pattern in amountPatterns) {
-            val match = pattern.find(text) ?: continue
-            val cents = toCents(match.groupValues[1])
-            if (cents != null && cents > 0) return cents
+    /** Devuelve importe en céntimos + código de moneda ISO, o null. */
+    fun extractAmount(text: String): ParsedAmount? {
+        for (p in amountPatterns) {
+            val match = p.regex.find(text) ?: continue
+            val cents = toCents(match.groupValues[p.amountGroup])
+            if (cents != null && cents > 0) {
+                return ParsedAmount(
+                    cents,
+                    normalizeCurrency(match.groupValues[p.currencyGroup])
+                )
+            }
         }
         return null
+    }
+
+    /** Compatibilidad: solo los céntimos (la moneda se ignora). */
+    fun extractAmountCents(text: String): Long? = extractAmount(text)?.cents
+
+    private fun normalizeCurrency(raw: String): String = when {
+        raw.startsWith("€") || raw.startsWith("EUR", ignoreCase = true) ||
+            raw.startsWith("euro", ignoreCase = true) -> "EUR"
+        raw == "$" || raw.startsWith("USD", ignoreCase = true) ||
+            raw.startsWith("dólar", ignoreCase = true) ||
+            raw.startsWith("dolar", ignoreCase = true) ||
+            raw.startsWith("dollar", ignoreCase = true) -> "USD"
+        else -> "GBP"
     }
 
     /**

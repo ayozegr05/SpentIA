@@ -1,11 +1,14 @@
 package com.spentia.app.data.repository
 
+import com.google.gson.Gson
+import com.google.gson.JsonSyntaxException
 import com.spentia.app.BuildConfig
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.remote.Content
 import com.spentia.app.data.remote.GenerateContentRequest
 import com.spentia.app.data.remote.GeminiClient
+import com.spentia.app.data.remote.InlineData
 import com.spentia.app.data.remote.Part
 import java.time.Instant
 import java.time.ZoneId
@@ -48,6 +51,76 @@ class GeminiRepository(
             "Error al consultar Gemini: ${e.localizedMessage ?: e.javaClass.simpleName}"
         }
     }
+
+    /**
+     * Analiza un ticket escaneado con Gemini Vision y devuelve los datos
+     * estructurados del ticket (comercio, total, moneda, fecha, categoría
+     * sugerida entre las categorías del usuario).
+     */
+    suspend fun analyzeTicket(
+        imageBase64: String,
+        mimeType: String,
+        categories: List<CategoryEntity>
+    ): Result<TicketAnalysis> {
+        if (BuildConfig.GEMINI_API_KEY.isBlank()) {
+            return Result.failure(
+                IllegalStateException("Falta la GEMINI_API_KEY en local.properties")
+            )
+        }
+
+        val categoryNames = categories.joinToString(", ") { it.name }
+        val prompt =
+            "Analiza esta imagen de un ticket de compra y responde SOLO con un JSON " +
+                "válido, sin markdown ni texto extra, con esta estructura exacta: " +
+                "{\"merchant\": \"nombre del comercio\", \"total\": número decimal con " +
+                "el importe TOTAL pagado, \"currency\": \"EUR|USD|GBP\", " +
+                "\"date\": \"YYYY-MM-DD o null\", \"category\": \"una de estas: " +
+                "$categoryNames o null\"}. Si un campo no es legible, usa null."
+
+        return try {
+            val request = GenerateContentRequest(
+                contents = listOf(
+                    Content(
+                        role = "user",
+                        parts = listOf(
+                            Part(inlineData = InlineData(mimeType, imageBase64)),
+                            Part(text = prompt)
+                        )
+                    )
+                )
+            )
+            val response = GeminiClient.api.generateContent(BuildConfig.GEMINI_API_KEY, request)
+            val text = response.candidates
+                ?.firstOrNull()?.content?.parts
+                ?.firstOrNull { it.text != null }?.text
+                ?: return Result.failure(IllegalStateException("El modelo no devolvió respuesta"))
+
+            val analysis = parseTicketJson(text)
+                ?: return Result.failure(IllegalStateException("No se pudo interpretar el ticket"))
+            Result.success(analysis)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseTicketJson(raw: String): TicketAnalysis? {
+        val cleaned = raw.trim()
+            .removePrefix("```json").removePrefix("```")
+            .removeSuffix("```").trim()
+        return try {
+            Gson().fromJson(cleaned, TicketAnalysis::class.java)
+        } catch (e: JsonSyntaxException) {
+            null
+        }
+    }
+
+    data class TicketAnalysis(
+        val merchant: String? = null,
+        val total: Double? = null,
+        val currency: String? = "EUR",
+        val date: String? = null,
+        val category: String? = null
+    )
 
     private fun buildContext(
         expenses: List<ExpenseEntity>,

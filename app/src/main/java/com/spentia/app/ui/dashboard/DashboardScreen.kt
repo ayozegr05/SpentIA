@@ -2,8 +2,14 @@ package com.spentia.app.ui.dashboard
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
+import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,11 +28,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -67,7 +75,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.text.KeyboardOptions
+import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
@@ -82,8 +92,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -137,20 +150,58 @@ fun DashboardScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val scope = rememberCoroutineScope()
+
     var showSimulator by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
+
+    var showTicketChooser by remember { mutableStateOf(false) }
+    var scanningTicket by remember { mutableStateOf(false) }
+    var scannedAnalysis by remember { mutableStateOf<TicketAnalysis?>(null) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun processTicketImage(uri: Uri) {
+        scope.launch {
+            scanningTicket = true
+            val base64 = encodeTicketImage(context, uri)
+            val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
+            scanningTicket = false
+            result?.onSuccess { scannedAnalysis = it }
+                ?.onFailure {
+                    Toast.makeText(
+                        context,
+                        "No se pudo analizar el ticket: ${it.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } ?: Toast.makeText(context, "No se pudo leer la imagen", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        if (ok) cameraUri?.let { processTicketImage(it) }
+        cameraUri = null
+    }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.let { processTicketImage(it) }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
-
-    val scope = rememberCoroutineScope()
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("SpentIA") },
                 actions = {
+                    IconButton(onClick = { showTicketChooser = true }) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
+                    }
                     IconButton(onClick = { shareCsv(context, scope, viewModel.exportCsv(), state.monthLabel) }) {
                         Icon(Icons.Default.Share, contentDescription = "Exportar CSV")
                     }
@@ -365,6 +416,64 @@ fun DashboardScreen(
             onSave = { updated ->
                 viewModel.updateExpense(updated)
                 editingExpense = null
+            }
+        )
+    }
+
+    if (showTicketChooser) {
+        AlertDialog(
+            onDismissRequest = { showTicketChooser = false },
+            title = { Text("Escanear ticket") },
+            text = {
+                Text("Haz una foto del ticket o elígela de la galería y la IA extraerá el gasto automáticamente.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showTicketChooser = false
+                    val uri = createTicketImageUri(context)
+                    cameraUri = uri
+                    takePictureLauncher.launch(uri)
+                }) { Text("Hacer foto") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showTicketChooser = false
+                    pickImageLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }) { Text("Galería") }
+            }
+        )
+    }
+
+    if (scanningTicket) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Analizando ticket…") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text("Gemini está leyendo el ticket")
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    scannedAnalysis?.let { analysis ->
+        TicketConfirmDialog(
+            analysis = analysis,
+            categories = state.categoryList,
+            onDismiss = { scannedAnalysis = null },
+            onSave = { merchant, cents, currency, categoryId, timestamp ->
+                viewModel.saveTicketExpense(
+                    merchant, cents, currency, categoryId, timestamp,
+                    note = "Escaneado de ticket"
+                )
+                scannedAnalysis = null
             }
         )
     }
@@ -711,7 +820,10 @@ private fun ExpenseRow(
                     )
                 }
             }
-            Text(formatCents(expense.amountCents), style = MaterialTheme.typography.titleMedium)
+            Text(
+                formatCents(expense.amountCents, expense.currency),
+                style = MaterialTheme.typography.titleMedium
+            )
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Borrar")
             }
@@ -797,6 +909,147 @@ private fun EditExpenseDialog(
                             amountCents = (euros * 100).toLong(),
                             note = noteText.ifBlank { null }
                         )
+                    )
+                }
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+private fun createTicketImageUri(context: android.content.Context): Uri {
+    val dir = File(context.cacheDir, "tickets").apply { mkdirs() }
+    val file = File(dir, "ticket_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(
+        context, "${context.packageName}.fileprovider", file
+    )
+}
+
+/** Decodifica la imagen, la reduce a máx. 1280px y la pasa a JPEG+Base64. */
+private fun encodeTicketImage(context: android.content.Context, uri: Uri): String? {
+    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it)
+    } ?: return null
+
+    val maxDim = 1280
+    val biggest = maxOf(bitmap.width, bitmap.height)
+    val scaled = if (biggest > maxDim) {
+        val ratio = maxDim.toFloat() / biggest
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt(),
+            (bitmap.height * ratio).toInt(),
+            true
+        )
+    } else bitmap
+
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TicketConfirmDialog(
+    analysis: TicketAnalysis,
+    categories: List<CategoryEntity>,
+    onDismiss: () -> Unit,
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long) -> Unit
+) {
+    var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
+    var amountText by remember {
+        mutableStateOf(
+            analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
+        )
+    }
+    var selectedCategory by remember {
+        mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
+    }
+    var expanded by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ticket escaneado") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = merchant,
+                    onValueChange = { merchant = it },
+                    label = { Text("Comercio") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Importe (${analysis.currency ?: "EUR"})") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = selectedCategory?.name ?: "Sin categoría",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Categoría") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.exposedDropdownSize()
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sin categoría") },
+                            onClick = {
+                                selectedCategory = null
+                                expanded = false
+                            }
+                        )
+                        categories.forEach { category ->
+                            DropdownMenuItem(
+                                text = { Text(category.name) },
+                                onClick = {
+                                    selectedCategory = category
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val euros = amountText.replace(',', '.').toDoubleOrNull()
+                if (euros != null && euros > 0) {
+                    val timestamp = analysis.date
+                        ?.let {
+                            runCatching {
+                                LocalDate.parse(it)
+                                    .atStartOfDay(ZoneId.systemDefault())
+                                    .toInstant().toEpochMilli()
+                            }.getOrNull()
+                        }
+                        ?: System.currentTimeMillis()
+                    val currency = when (analysis.currency?.uppercase()?.trim()) {
+                        "USD", "$" -> "USD"
+                        "GBP", "£" -> "GBP"
+                        else -> "EUR"
+                    }
+                    onSave(
+                        merchant,
+                        (euros * 100).toLong(),
+                        currency,
+                        selectedCategory?.id,
+                        timestamp
                     )
                 }
             }) { Text("Guardar") }

@@ -62,7 +62,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 ## Fase 5 — Ideas futuras (backlog)
 
-- [ ] Multi-divisa ($, £) en el parser
-- [ ] Soporte para más apps de pago/banca (Bizum, Revolut, bancos tradicionales)
-- [ ] Escaneo de tickets con foto + Gemini Vision
+- [x] Multi-divisa ($, £) en el parser (detecta EUR/USD/GBP y guarda la moneda del gasto)
+- [x] Soporte para más apps de pago/banca (Samsung Pay, Wise, Vivid, Bnext + parser reforzado para formatos de bancos españoles: "Compra en X por Y€", Bizum, cargos con tarjeta ••NNNN)
+- [x] Escaneo de tickets con foto + Gemini Vision (cámara/galería → JSON estructurado → confirmar y guardar)
 - [ ] Sincronización opcional en la nube (cifrada) — Supabase/Firebase como candidatos

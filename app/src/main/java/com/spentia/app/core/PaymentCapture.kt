@@ -29,10 +29,11 @@ object PaymentCapture {
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
             ?: return null
 
-        val amountCents = NotificationParser.extractAmountCents(content) ?: return null
+        val parsed = NotificationParser.extractAmount(content) ?: return null
 
         val expense = ExpenseEntity(
-            amountCents = amountCents,
+            amountCents = parsed.cents,
+            currency = parsed.currency,
             merchant = rule.merchantName,
             categoryId = rule.categoryId,
             sourcePackage = packageName,

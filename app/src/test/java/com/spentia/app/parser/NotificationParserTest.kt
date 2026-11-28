@@ -1,6 +1,7 @@
 package com.spentia.app.parser
 
 import com.spentia.app.data.parser.NotificationParser
+import com.spentia.app.data.parser.NotificationParser.ParsedAmount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -56,5 +57,70 @@ class NotificationParserTest {
     @Test
     fun `importe cero devuelve null`() {
         assertNull(NotificationParser.extractAmountCents("Pago de 0,00 €"))
+    }
+
+    @Test
+    fun `dolares con simbolo`() {
+        assertEquals(
+            ParsedAmount(5000L, "USD"),
+            NotificationParser.extractAmount("You paid $50.00 at AMAZON")
+        )
+        assertEquals(
+            ParsedAmount(1999L, "USD"),
+            NotificationParser.extractAmount("Pago de 19,99 $ en STEAM")
+        )
+    }
+
+    @Test
+    fun `dolares con USD y palabra`() {
+        assertEquals(
+            ParsedAmount(4520L, "USD"),
+            NotificationParser.extractAmount("Cargo de 45,20 USD")
+        )
+        assertEquals(
+            ParsedAmount(3000L, "USD"),
+            NotificationParser.extractAmount("Gasto de 30 dólares")
+        )
+    }
+
+    @Test
+    fun `libras esterlinas`() {
+        assertEquals(
+            ParsedAmount(1299L, "GBP"),
+            NotificationParser.extractAmount("£12.99 at TESCO")
+        )
+        assertEquals(
+            ParsedAmount(2000L, "GBP"),
+            NotificationParser.extractAmount("Pago de 20,00 GBP")
+        )
+        assertEquals(
+            ParsedAmount(1000L, "GBP"),
+            NotificationParser.extractAmount("Coste: 10 libras")
+        )
+    }
+
+    @Test
+    fun `euros siguen siendo EUR`() {
+        assertEquals(
+            ParsedAmount(240L, "EUR"),
+            NotificationParser.extractAmount("Pago de 2,40 €")
+        )
+    }
+
+    @Test
+    fun `formatos de bancos espanoles`() {
+        assertEquals(2350L, NotificationParser.extractAmountCents("Compra en MERCADONA por 23,50€"))
+        assertEquals(
+            875L,
+            NotificationParser.extractAmountCents("Cargo de 8,75 € en CAFETERIA con tu tarjeta ••4521")
+        )
+        assertEquals(
+            1500L,
+            NotificationParser.extractAmountCents("Has enviado un Bizum de 15,00 € a Juan")
+        )
+        assertEquals(
+            4299L,
+            NotificationParser.extractAmountCents("Se ha realizado un cargo de 42,99 EUR en NETFLIX")
+        )
     }
 }

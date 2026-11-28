@@ -14,7 +14,10 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.GeminiRepository
+import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.simulator.NotificationSimulator
+import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,7 +79,8 @@ data class DashboardUiState(
 class DashboardViewModel(
     private val app: SpentIAApp,
     private val expenseRepository: ExpenseRepository,
-    categoryRepository: CategoryRepository
+    private val categoryRepository: CategoryRepository,
+    private val geminiRepository: GeminiRepository
 ) : ViewModel() {
 
     private val monthOffset = MutableStateFlow(0L)
@@ -195,6 +199,34 @@ class DashboardViewModel(
         return CsvExporter.buildCsv(state.expenses, state.categories)
     }
 
+    /** Analiza un ticket escaneado con Gemini Vision. */
+    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketAnalysis> =
+        geminiRepository.analyzeTicket(imageBase64, mimeType, categoryRepository.getAll())
+
+    /** Guarda el gasto confirmado desde el diálogo de ticket escaneado. */
+    fun saveTicketExpense(
+        merchant: String,
+        amountCents: Long,
+        currency: String,
+        categoryId: Long?,
+        timestamp: Long,
+        note: String?
+    ) = viewModelScope.launch {
+        expenseRepository.add(
+            ExpenseEntity(
+                amountCents = amountCents,
+                currency = currency,
+                merchant = merchant.ifBlank { "Ticket escaneado" },
+                categoryId = categoryId,
+                sourcePackage = "ticket-scan",
+                rawText = null,
+                timestamp = timestamp,
+                note = note
+            )
+        )
+        SpentIAWidget.updateAll(app)
+    }
+
     fun simulateDirect(title: String, text: String, packageName: String) =
         viewModelScope.launch {
             NotificationSimulator.insertDirect(app, packageName, title, text)
@@ -204,7 +236,9 @@ class DashboardViewModel(
         val Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                DashboardViewModel(app, app.expenseRepository, app.categoryRepository)
+                DashboardViewModel(
+                    app, app.expenseRepository, app.categoryRepository, app.geminiRepository
+                )
             }
         }
     }

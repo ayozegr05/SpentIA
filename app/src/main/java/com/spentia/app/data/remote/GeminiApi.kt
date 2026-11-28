@@ -1,12 +1,21 @@
 package com.spentia.app.data.remote
 
+import com.google.gson.annotations.SerializedName
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.POST
 import retrofit2.http.Query
 
-data class Part(val text: String? = null)
+data class InlineData(
+    @SerializedName("mime_type") val mimeType: String,
+    val data: String
+)
+
+data class Part(
+    val text: String? = null,
+    @SerializedName("inline_data") val inlineData: InlineData? = null
+)
 
 data class Content(
     val parts: List<Part>? = null,
