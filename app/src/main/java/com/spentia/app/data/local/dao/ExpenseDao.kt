@@ -24,6 +24,9 @@ interface ExpenseDao {
     @Query("DELETE FROM expenses WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM expenses WHERE sourcePackage = :sourcePackage")
+    suspend fun deleteBySource(sourcePackage: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(expenses: List<ExpenseEntity>)
 

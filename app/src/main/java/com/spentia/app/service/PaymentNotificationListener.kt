@@ -24,6 +24,15 @@ class PaymentNotificationListener : NotificationListenerService() {
         val settings = (application as? SpentIAApp)?.settingsRepository ?: return
         if (!settings.isPackageEnabled(sbn.packageName)) return
 
+        // Las notificaciones propias de captura/alerta llevan importe y se
+        // recapturarian en bucle: se descartan antes de procesar nada.
+        if (sbn.packageName == packageName &&
+            sbn.notification.channelId in setOf(
+                CaptureNotifier.CHANNEL_ID,
+                BudgetAlerts.CHANNEL_ID
+            )
+        ) return
+
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = (

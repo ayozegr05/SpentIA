@@ -17,7 +17,7 @@ import java.util.Locale
  */
 object CaptureNotifier {
 
-    private const val CHANNEL_ID = "spentia_captures"
+    const val CHANNEL_ID = "spentia_captures"
 
     fun notify(context: Context, expense: ExpenseEntity) {
         val isIncome = expense.type == "INCOME"

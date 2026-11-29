@@ -16,7 +16,7 @@ import java.util.Locale
  */
 object BudgetAlerts {
 
-    private const val CHANNEL_ID = "spentia_budget_alerts"
+    const val CHANNEL_ID = "spentia_budget_alerts"
 
     suspend fun checkAndNotify(context: Context, db: SpentIADatabase, expense: ExpenseEntity) {
         if (expense.type == "INCOME") return

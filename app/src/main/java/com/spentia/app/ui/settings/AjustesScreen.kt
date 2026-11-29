@@ -1,5 +1,7 @@
 package com.spentia.app.ui.settings
 
+import android.app.NotificationManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import kotlinx.coroutines.launch
@@ -232,6 +235,29 @@ fun AjustesScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Ver registro de notificaciones")
+                }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val n = SpentIADatabase.get(context)
+                                .expenseDao()
+                                .deleteBySource("com.spentia.app")
+                            toast("Gastos del simulador eliminados: $n")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Limpiar gastos del simulador")
+                }
+                OutlinedButton(
+                    onClick = {
+                        (context.getSystemService(Context.NOTIFICATION_SERVICE)
+                            as NotificationManager).cancelAll()
+                        toast("Notificaciones de SpentIA borradas")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Borrar mis notificaciones")
                 }
             }
         }
