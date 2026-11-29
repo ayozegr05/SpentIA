@@ -44,12 +44,18 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
-            PaymentCapture.process(db, sbn.packageName, title, text)
-                ?.let {
-                    CaptureNotifier.notify(applicationContext, it)
-                    BudgetAlerts.checkAndNotify(applicationContext, db, it)
+            when (val result = PaymentCapture.process(db, sbn.packageName, title, text)) {
+                is PaymentCapture.CaptureResult.Inserted -> {
+                    CaptureNotifier.notify(applicationContext, result.expense)
+                    BudgetAlerts.checkAndNotify(applicationContext, db, result.expense)
                     SpentIAWidget.updateAll(applicationContext)
                 }
+                // Fusionado: el gasto ya existía (p.ej. Wallet + banco) y se
+                // enriqueció con la mejor fuente. Sin notificación duplicada.
+                is PaymentCapture.CaptureResult.Merged ->
+                    SpentIAWidget.updateAll(applicationContext)
+                else -> Unit
+            }
         }
     }
 

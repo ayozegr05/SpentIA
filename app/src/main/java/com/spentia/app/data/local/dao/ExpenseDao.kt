@@ -62,4 +62,10 @@ interface ExpenseDao {
 
     @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE categoryId = :categoryId AND timestamp BETWEEN :from AND :to")
     suspend fun sumCategoryBetween(categoryId: Long, from: Long, to: Long): Long
+
+    @Query(
+        "SELECT * FROM expenses WHERE amountCents = :cents AND currency = :currency " +
+            "AND timestamp >= :since ORDER BY timestamp DESC LIMIT 1"
+    )
+    suspend fun findRecentDuplicate(cents: Long, currency: String, since: Long): ExpenseEntity?
 }

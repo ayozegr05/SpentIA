@@ -50,10 +50,17 @@ object NotificationSimulator {
         text: String
     ): Boolean {
         val db = SpentIADatabase.get(context)
-        return PaymentCapture.process(db, packageName, title, text)
-            ?.also {
-                BudgetAlerts.checkAndNotify(context, db, it)
+        return when (val result = PaymentCapture.process(db, packageName, title, text)) {
+            is PaymentCapture.CaptureResult.Inserted -> {
+                BudgetAlerts.checkAndNotify(context, db, result.expense)
                 SpentIAWidget.updateAll(context)
-            } != null
+                true
+            }
+            is PaymentCapture.CaptureResult.Merged -> {
+                SpentIAWidget.updateAll(context)
+                true
+            }
+            else -> false
+        }
     }
 }

@@ -11,21 +11,32 @@ import com.spentia.app.data.parser.NotificationParser
  * La usan tanto el NotificationListenerService (notificaciones reales)
  * como el simulador (modo test sin permiso de notificaciones).
  *
- * Devuelve el gasto insertado (o null si no se capturó) para que el
- * llamador pueda disparar efectos como las alertas de presupuesto.
+ * Deduplicación entre fuentes: un mismo pago suele notificar dos apps
+ * (p.ej. Google Wallet + el banco). Si llega un movimiento con el mismo
+ * importe en la ventana [DEDUP_WINDOW_MS] desde OTRO paquete, se fusiona
+ * en vez de duplicar: la fuente con mejor ranking (banco > wallet >
+ * simulador) aporta comercio y paquete al gasto existente.
  */
 object PaymentCapture {
+
+    private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
+
+    sealed class CaptureResult {
+        data class Inserted(val expense: ExpenseEntity) : CaptureResult()
+        data class Merged(val expense: ExpenseEntity) : CaptureResult()
+        object Discarded : CaptureResult()
+    }
 
     suspend fun process(
         db: SpentIADatabase,
         packageName: String,
         title: String?,
         text: String?
-    ): ExpenseEntity? {
+    ): CaptureResult {
         val content = listOfNotNull(title, text).joinToString(" ").trim()
-        if (content.isBlank()) return null
+        if (content.isBlank()) return CaptureResult.Discarded
 
-        val parsed = NotificationParser.extractAmount(content) ?: return null
+        val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
 
         // La regla sirve para categorizar/comercio conocido; sin regla el
         // gasto se captura igualmente como "sin categoría".
@@ -41,8 +52,40 @@ object PaymentCapture {
             rawText = content,
             type = NotificationParser.detectDirection(content).name
         )
+
+        // Dedup entre fuentes: mismo importe, ventana reciente, otro paquete.
+        val since = System.currentTimeMillis() - DEDUP_WINDOW_MS
+        val dup = db.expenseDao().findRecentDuplicate(
+            parsed.cents, parsed.currency, since
+        )
+        if (dup != null && dup.sourcePackage != packageName) {
+            if (sourceRank(packageName) <= sourceRank(dup.sourcePackage)) {
+                return CaptureResult.Discarded
+            }
+            val merged = dup.copy(
+                merchant = expense.merchant ?: dup.merchant,
+                categoryId = expense.categoryId ?: dup.categoryId,
+                sourcePackage = packageName,
+                rawText = content,
+                type = expense.type
+            )
+            db.expenseDao().update(merged)
+            return CaptureResult.Merged(merged)
+        }
+
         val id = db.expenseDao().insert(expense)
-        return expense.copy(id = id)
+        return CaptureResult.Inserted(expense.copy(id = id))
+    }
+
+    /**
+     * Ranking de fuente: el banco real trae mejor comercio que Google
+     * Wallet ("MULTIDULCE" vs "Republic Visa Card"); el simulador es lo
+     * último. A mayor rango, mejor fuente para fusionar.
+     */
+    private fun sourceRank(pkg: String): Int = when (pkg) {
+        "com.spentia.app" -> 0
+        "com.google.android.apps.walletnfcrel" -> 1
+        else -> 2
     }
 
     /**
