@@ -341,7 +341,10 @@ fun DashboardScreen(
                                     Icon(
                                         Icons.Default.Lightbulb,
                                         contentDescription = null,
-                                        tint = InsightYellow
+                                        tint = InsightYellow,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .padding(top = 2.dp)
                                     )
                                     Text(
                                         insight.text,
@@ -606,7 +609,7 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
             Text(
                 formatCents(totalCents),
                 style = MaterialTheme.typography.displayMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text("$count movimientos", style = MaterialTheme.typography.bodyMedium)
             if (incomeCents > 0) {
