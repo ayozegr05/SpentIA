@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -65,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -558,11 +560,16 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
             )
             Text("$count movimientos", style = MaterialTheme.typography.bodyMedium)
             if (incomeCents > 0) {
-                Text(
-                    "+${formatCents(incomeCents)} en ingresos",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
+                val max = maxOf(incomeCents, totalCents).toFloat()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CompareBar("Ingresos", incomeCents, max, MaterialTheme.colorScheme.tertiary)
+                    CompareBar("Gastos", totalCents, max, MaterialTheme.colorScheme.primary)
+                }
                 val balance = incomeCents - totalCents
                 Text(
                     "Balance: ${if (balance >= 0) "+" else "−"}${formatCents(kotlin.math.abs(balance))}",
@@ -586,6 +593,27 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CompareBar(label: String, cents: Long, max: Float, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.width(56.dp)
+        )
+        LinearProgressIndicator(
+            progress = { (cents / max).coerceIn(0f, 1f) },
+            modifier = Modifier
+                .weight(1f)
+                .height(8.dp),
+            color = color,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(formatCents(cents), style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -663,6 +691,7 @@ private fun FilterRow(
                 modifier = Modifier
                     .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     .fillMaxWidth()
+                    .height(56.dp)
             )
             DropdownMenu(
                 expanded = expanded,
@@ -690,8 +719,10 @@ private fun FilterRow(
         OutlinedTextField(
             value = state.filters.query,
             onValueChange = onQueryChanged,
-            modifier = Modifier.weight(1f),
-            placeholder = { Text("Buscar comercio…") },
+            modifier = Modifier
+                .weight(1f)
+                .height(56.dp),
+            placeholder = { Text("Buscar comercio") },
             singleLine = true,
             trailingIcon = {
                 if (state.filters.query.isNotEmpty()) {
