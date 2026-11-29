@@ -567,6 +567,8 @@ private fun MonthNavigator(
     }
 }
 
+private val IncomeGreen = Color(0xFF66BB6A)
+
 @Composable
 private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, incomeCents: Long) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -591,7 +593,7 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                         .padding(top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompareBar("Ingresos", incomeCents, max, MaterialTheme.colorScheme.tertiary)
+                    CompareBar("Ingresos", incomeCents, max, IncomeGreen)
                     CompareBar("Gastos", totalCents, max, MaterialTheme.colorScheme.primary)
                 }
                 val balance = incomeCents - totalCents
@@ -599,7 +601,7 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     "Balance: ${if (balance >= 0) "+" else "−"}${formatCents(kotlin.math.abs(balance))}",
                     style = MaterialTheme.typography.titleSmall,
                     color = if (balance >= 0)
-                        MaterialTheme.colorScheme.tertiary
+                        IncomeGreen
                     else
                         MaterialTheme.colorScheme.error
                 )
@@ -935,9 +937,9 @@ private fun ExpenseRow(
             }
             val isIncome = expense.type == "INCOME"
             Text(
-                (if (isIncome) "+" else "") + formatCents(expense.amountCents, expense.currency),
+                (if (isIncome) "+" else "−") + formatCents(expense.amountCents, expense.currency),
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isIncome) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                color = if (isIncome) IncomeGreen else MaterialTheme.colorScheme.onSurface
             )
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Borrar")
