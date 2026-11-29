@@ -9,6 +9,7 @@ import com.spentia.app.SpentIAApp
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.repository.CategoryRepository
+import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.MerchantRuleRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ data class RulesUiState(
 
 class RulesViewModel(
     private val ruleRepository: MerchantRuleRepository,
+    private val expenseRepository: ExpenseRepository,
     categoryRepository: CategoryRepository
 ) : ViewModel() {
 
@@ -40,13 +42,16 @@ class RulesViewModel(
 
     fun addRule(keyword: String, merchantName: String, categoryId: Long) =
         viewModelScope.launch {
+            val normalizedKeyword = keyword.trim().uppercase()
             ruleRepository.add(
                 MerchantRuleEntity(
-                    keyword = keyword.trim().uppercase(),
+                    keyword = normalizedKeyword,
                     merchantName = merchantName.trim(),
                     categoryId = categoryId
                 )
             )
+            // Retroactivo: recategoriza los gastos ya guardados que coincidan.
+            expenseRepository.recategorizeByKeyword(normalizedKeyword, categoryId)
         }
 
     fun toggleRule(rule: MerchantRuleEntity) = viewModelScope.launch {
@@ -61,7 +66,11 @@ class RulesViewModel(
         val Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                RulesViewModel(app.merchantRuleRepository, app.categoryRepository)
+                RulesViewModel(
+                    app.merchantRuleRepository,
+                    app.expenseRepository,
+                    app.categoryRepository
+                )
             }
         }
     }

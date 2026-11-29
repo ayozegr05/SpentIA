@@ -51,6 +51,12 @@ interface ExpenseDao {
     @Query("UPDATE expenses SET categoryId = NULL WHERE categoryId = :categoryId")
     suspend fun clearCategory(categoryId: Long)
 
+    @Query(
+        "UPDATE expenses SET categoryId = :categoryId " +
+            "WHERE merchant LIKE '%' || :keyword || '%' OR rawText LIKE '%' || :keyword || '%'"
+    )
+    suspend fun recategorizeByKeyword(keyword: String, categoryId: Long): Int
+
     @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE categoryId = :categoryId AND timestamp BETWEEN :from AND :to")
     suspend fun sumCategoryBetween(categoryId: Long, from: Long, to: Long): Long
 }

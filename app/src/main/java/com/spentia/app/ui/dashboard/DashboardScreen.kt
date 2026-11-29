@@ -443,6 +443,7 @@ fun DashboardScreen(
     editingExpense?.let { expense ->
         EditExpenseDialog(
             expense = expense,
+            categories = state.categoryList,
             onDismiss = { editingExpense = null },
             onSave = { updated ->
                 viewModel.updateExpense(updated)
@@ -987,9 +988,11 @@ private fun SimulatorDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditExpenseDialog(
     expense: ExpenseEntity,
+    categories: List<CategoryEntity>,
     onDismiss: () -> Unit,
     onSave: (ExpenseEntity) -> Unit
 ) {
@@ -997,6 +1000,8 @@ private fun EditExpenseDialog(
         mutableStateOf(String.format(Locale("es", "ES"), "%.2f", expense.amountCents / 100.0))
     }
     var noteText by remember { mutableStateOf(expense.note ?: "") }
+    var selectedCategoryId by remember { mutableStateOf(expense.categoryId) }
+    var expanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1009,6 +1014,44 @@ private fun EditExpenseDialog(
                     label = { Text("Importe (€)") },
                     singleLine = true
                 )
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = categories.firstOrNull { it.id == selectedCategoryId }?.name
+                            ?: "Sin categoría",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Categoría") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.exposedDropdownSize()
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sin categoría") },
+                            onClick = {
+                                selectedCategoryId = null
+                                expanded = false
+                            }
+                        )
+                        categories.forEach { category ->
+                            DropdownMenuItem(
+                                text = { Text(category.name) },
+                                onClick = {
+                                    selectedCategoryId = category.id
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
@@ -1024,7 +1067,8 @@ private fun EditExpenseDialog(
                     onSave(
                         expense.copy(
                             amountCents = (euros * 100).toLong(),
-                            note = noteText.ifBlank { null }
+                            note = noteText.ifBlank { null },
+                            categoryId = selectedCategoryId
                         )
                     )
                 }

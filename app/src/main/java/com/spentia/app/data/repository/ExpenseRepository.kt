@@ -40,6 +40,9 @@ class ExpenseRepository(private val dao: ExpenseDao) {
 
     suspend fun deleteById(id: Long) = dao.deleteById(id)
 
+    suspend fun recategorizeByKeyword(keyword: String, categoryId: Long) =
+        dao.recategorizeByKeyword(keyword, categoryId)
+
     private fun currentMonthRange(): Pair<Long, Long> {
         val cal = Calendar.getInstance()
         cal.set(Calendar.DAY_OF_MONTH, 1)
