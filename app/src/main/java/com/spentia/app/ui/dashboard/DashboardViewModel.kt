@@ -125,7 +125,8 @@ class DashboardViewModel(
             .filter {
                 f.query.isBlank() ||
                     (it.merchant ?: "").contains(f.query, ignoreCase = true) ||
-                    (it.rawText ?: "").contains(f.query, ignoreCase = true)
+                    (it.rawText ?: "").contains(f.query, ignoreCase = true) ||
+                    (catMap[it.categoryId]?.name ?: "").contains(f.query, ignoreCase = true)
             }
             .filter { f.fromTs == null || it.timestamp >= f.fromTs }
             .filter { f.toTs == null || it.timestamp <= f.toTs }
