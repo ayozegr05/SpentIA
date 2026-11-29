@@ -41,23 +41,30 @@ class SettingsRepository(context: Context) {
         if (packageName.isNotBlank()) setPackageEnabled(packageName.trim(), true)
     }
 
-    private fun loadPackages(): Set<String> =
-        prefs.getStringSet(KEY_PACKAGES, null) ?: DEFAULT_PACKAGES
+    private fun loadPackages(): Set<String> {
+        val stored = prefs.getStringSet(KEY_PACKAGES, null) ?: DEFAULT_PACKAGES
+        if (!stored.contains(LEGACY_TR_PACKAGE)) return stored
+        val migrated = stored - LEGACY_TR_PACKAGE + TR_PACKAGE
+        prefs.edit().putStringSet(KEY_PACKAGES, migrated).apply()
+        return migrated
+    }
 
     companion object {
         private const val PREFS_NAME = "spentia_settings"
         private const val KEY_PACKAGES = "payment_packages"
         private const val KEY_ONBOARDING = "onboarding_done"
+        private const val TR_PACKAGE = "de.traderepublic.app"
+        private const val LEGACY_TR_PACKAGE = "com.traderepublic.app"
 
         val DEFAULT_PACKAGES = setOf(
-            "com.traderepublic.app",
+            TR_PACKAGE,
             "com.google.android.apps.walletnfcrel",
             "com.spentia.app" // notificaciones del simulador
         )
 
         /** Apps de pago conocidas para mostrar en el selector de ajustes. */
         val KNOWN_PAYMENT_APPS = listOf(
-            "com.traderepublic.app" to "Trade Republic",
+            TR_PACKAGE to "Trade Republic",
             "com.google.android.apps.walletnfcrel" to "Google Wallet",
             "com.spentia.app" to "SpentIA (simulador)",
             "com.revolut.revolut" to "Revolut",
