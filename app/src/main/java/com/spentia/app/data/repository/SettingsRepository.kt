@@ -59,7 +59,9 @@ class SettingsRepository(context: Context) {
         /** Paquetes erroneos -> paquete real (migracion transparente). */
         private val LEGACY_PACKAGES = mapOf(
             "com.traderepublic.app" to TR_PACKAGE,
-            "com.openbank.mobile" to "es.openbank.mobile"
+            "com.openbank.mobile" to "es.openbank.mobile",
+            "com.ingdirect.ing" to "www.ingdirect.nativeframe",
+            "es.cm.android" to "es.lacaixa.mobile.android.newwapicon"
         )
 
         val DEFAULT_PACKAGES = setOf(
@@ -80,10 +82,10 @@ class SettingsRepository(context: Context) {
             "com.transferwise.android" to "Wise",
             "com.vivid.money" to "Vivid",
             "com.bnext.app" to "Bnext",
-            "es.cm.android" to "CaixaBank",
+            "es.lacaixa.mobile.android.newwapicon" to "CaixaBank",
             "com.bbva.bbvacontigo" to "BBVA",
             "es.bancosantander.apps" to "Santander",
-            "com.ingdirect.ing" to "ING",
+            "www.ingdirect.nativeframe" to "ING",
             "es.openbank.mobile" to "Openbank"
         )
     }
