@@ -5,6 +5,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.spentia.app.SpentIAApp
 import com.spentia.app.core.BudgetAlerts
+import com.spentia.app.core.CaptureNotifier
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.NotificationLogger
@@ -36,6 +37,7 @@ class PaymentNotificationListener : NotificationListenerService() {
             val db = SpentIADatabase.get(applicationContext)
             PaymentCapture.process(db, sbn.packageName, title, text)
                 ?.let {
+                    CaptureNotifier.notify(applicationContext, it)
                     BudgetAlerts.checkAndNotify(applicationContext, db, it)
                     SpentIAWidget.updateAll(applicationContext)
                 }
