@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -68,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -160,6 +162,7 @@ fun DashboardScreen(
     }
 
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     var showSimulator by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
@@ -226,7 +229,22 @@ fun DashboardScreen(
             }
         }
     ) { padding ->
+        val filterIndex = run {
+            var i = if (!listenerEnabled) 3 else 2 // banner? + navegador + resumen
+            if (state.monthlyTotals.any { it.totalCents > 0 }) i++
+            if (state.weeklyTotals.any { it > 0 }) i++
+            if (state.byCategory.isNotEmpty()) i++
+            if (state.byCategory.any { it.budgetCents != null }) {
+                i += 1 + state.byCategory.count { it.budgetCents != null }
+            }
+            if (state.insights.isNotEmpty()) i++
+            if (state.recurring.isNotEmpty()) i++
+            if (state.byMerchant.isNotEmpty()) i += 1 + state.byMerchant.size
+            i
+        }
+
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
@@ -367,6 +385,9 @@ fun DashboardScreen(
                     state = state,
                     onCategorySelected = { viewModel.setFilterCategory(it) },
                     onQueryChanged = { viewModel.setFilterQuery(it) },
+                    onSearchFocused = {
+                        scope.launch { listState.animateScrollToItem(filterIndex) }
+                    },
                     onAdvancedFilters = { from, to, min, max ->
                         viewModel.setAdvancedFilters(from, to, min, max)
                     }
@@ -667,6 +688,7 @@ private fun FilterRow(
     state: DashboardUiState,
     onCategorySelected: (Long?) -> Unit,
     onQueryChanged: (String) -> Unit,
+    onSearchFocused: () -> Unit,
     onAdvancedFilters: (Long?, Long?, Long?, Long?) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -724,7 +746,8 @@ private fun FilterRow(
             onValueChange = onQueryChanged,
             modifier = Modifier
                 .weight(1f)
-                .height(56.dp),
+                .height(56.dp)
+                .onFocusChanged { if (it.isFocused) onSearchFocused() },
             placeholder = { Text("Buscar comercio") },
             singleLine = true,
             trailingIcon = {
