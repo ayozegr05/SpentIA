@@ -88,6 +88,7 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
@@ -932,6 +933,12 @@ private fun SingleDatePickerDialog(
     }
 }
 
+/** Nombre legible de la app origen del movimiento (banco, simulador, ticket). */
+private fun sourceLabel(pkg: String): String? =
+    if (pkg == "ticket-scan") "Ticket"
+    else SettingsRepository.KNOWN_PAYMENT_APPS
+        .firstOrNull { it.first == pkg }?.second
+
 @Composable
 private fun ExpenseRow(
     expense: ExpenseEntity,
@@ -950,7 +957,11 @@ private fun ExpenseRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(expense.merchant ?: "Desconocido", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "$categoryName · ${formatTimestamp(expense.timestamp)}",
+                    listOfNotNull(
+                        categoryName,
+                        formatTimestamp(expense.timestamp),
+                        sourceLabel(expense.sourcePackage)
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
