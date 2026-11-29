@@ -43,8 +43,9 @@ class SettingsRepository(context: Context) {
 
     private fun loadPackages(): Set<String> {
         val stored = prefs.getStringSet(KEY_PACKAGES, null) ?: DEFAULT_PACKAGES
-        if (!stored.contains(LEGACY_TR_PACKAGE)) return stored
-        val migrated = stored - LEGACY_TR_PACKAGE + TR_PACKAGE
+        val migrated = stored - LEGACY_PACKAGES.keys +
+            LEGACY_PACKAGES.filterKeys { it in stored }.values
+        if (migrated == stored) return stored
         prefs.edit().putStringSet(KEY_PACKAGES, migrated).apply()
         return migrated
     }
@@ -54,7 +55,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_PACKAGES = "payment_packages"
         private const val KEY_ONBOARDING = "onboarding_done"
         private const val TR_PACKAGE = "de.traderepublic.app"
-        private const val LEGACY_TR_PACKAGE = "com.traderepublic.app"
+
+        /** Paquetes erroneos -> paquete real (migracion transparente). */
+        private val LEGACY_PACKAGES = mapOf(
+            "com.traderepublic.app" to TR_PACKAGE,
+            "com.openbank.mobile" to "es.openbank.mobile"
+        )
 
         val DEFAULT_PACKAGES = setOf(
             TR_PACKAGE,
@@ -78,7 +84,7 @@ class SettingsRepository(context: Context) {
             "com.bbva.bbvacontigo" to "BBVA",
             "es.bancosantander.apps" to "Santander",
             "com.ingdirect.ing" to "ING",
-            "com.openbank.mobile" to "Openbank"
+            "es.openbank.mobile" to "Openbank"
         )
     }
 }
