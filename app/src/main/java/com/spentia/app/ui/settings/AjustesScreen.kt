@@ -39,8 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,6 +60,8 @@ fun AjustesScreen(
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showNotifLog by remember { mutableStateOf(false) }
+    var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -208,6 +214,26 @@ fun AjustesScreen(
                     }
                 }
             }
+
+            item {
+                Text("Depuración", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Últimas notificaciones recibidas de las apps activadas, " +
+                        "aunque no se hayan convertido en gasto. Sirve para ver " +
+                        "qué texto envía cada banco.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        logEntries = NotificationLogger.getAll(context)
+                        showNotifLog = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Ver registro de notificaciones")
+                }
+            }
         }
     }
 
@@ -239,6 +265,44 @@ fun AjustesScreen(
                     showRestoreConfirm = false
                     pendingImport = null
                 }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showNotifLog) {
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+        AlertDialog(
+            onDismissRequest = { showNotifLog = false },
+            title = { Text("Registro de notificaciones") },
+            text = {
+                if (logEntries.isEmpty()) {
+                    Text("Sin notificaciones registradas todavía.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(logEntries) { e ->
+                            Column {
+                                Text(
+                                    "${fmt.format(Date(e.ts))} · ${e.pkg.substringAfterLast('.')}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    "${e.title ?: ""} — ${e.text ?: ""}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNotifLog = false }) { Text("Cerrar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    NotificationLogger.clear(context)
+                    logEntries = emptyList()
+                }) { Text("Limpiar") }
             }
         )
     }

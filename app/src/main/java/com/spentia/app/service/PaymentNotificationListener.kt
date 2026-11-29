@@ -7,6 +7,7 @@ import com.spentia.app.SpentIAApp
 import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,8 @@ class PaymentNotificationListener : NotificationListenerService() {
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)
             )?.toString()
+
+        NotificationLogger.log(applicationContext, sbn.packageName, title, text)
 
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
