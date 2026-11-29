@@ -25,21 +25,36 @@ object PaymentCapture {
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return null
 
+        val parsed = NotificationParser.extractAmount(content) ?: return null
+
+        // La regla sirve para categorizar/comercio conocido; sin regla el
+        // gasto se captura igualmente como "sin categoría".
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
-            ?: return null
-
-        val parsed = NotificationParser.extractAmount(content) ?: return null
 
         val expense = ExpenseEntity(
             amountCents = parsed.cents,
             currency = parsed.currency,
-            merchant = rule.merchantName,
-            categoryId = rule.categoryId,
+            merchant = rule?.merchantName ?: extractMerchant(content),
+            categoryId = rule?.categoryId,
             sourcePackage = packageName,
-            rawText = content
+            rawText = content,
+            type = NotificationParser.detectDirection(content).name
         )
         val id = db.expenseDao().insert(expense)
         return expense.copy(id = id)
     }
+
+    /**
+     * Heurística simple para sacar el comercio del texto cuando no hay
+     * regla: "en MERCADONA", "at TESCO", "de GOMEZ ROSA".
+     */
+    private fun extractMerchant(content: String): String? =
+        Regex(
+            """(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
+            RegexOption.IGNORE_CASE
+        ).find(content)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.take(40)
 }

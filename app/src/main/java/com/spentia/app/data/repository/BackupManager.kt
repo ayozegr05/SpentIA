@@ -53,7 +53,9 @@ object BackupManager {
                 db.categoryDao().deleteAll()
                 db.categoryDao().insertAll(data.categories.orEmpty())
                 db.merchantRuleDao().insertAll(data.rules.orEmpty())
-                db.expenseDao().insertAll(data.expenses.orEmpty())
+                db.expenseDao().insertAll(
+                    data.expenses.orEmpty().map { it.copy(type = it.type ?: "EXPENSE") }
+                )
             }
         }.isSuccess
     }

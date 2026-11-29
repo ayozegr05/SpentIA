@@ -23,9 +23,9 @@ object NotificationSimulator {
     private const val CHANNEL_ID = "spentia_simulator"
 
     val samples = listOf(
-        Triple("Trade Republic", "Pago de 2,40 € en REPSOL", "com.traderepublic.app"),
+        Triple("Trade Republic", "Pago de 2,40 € en REPSOL", "de.traderepublic.app"),
         Triple("Google Wallet", "Has pagado 45,20 € en CEPSA", "com.google.android.apps.walletnfcrel"),
-        Triple("Trade Republic", "Pago de 60,00 € en CROSSFIT BOX", "com.traderepublic.app"),
+        Triple("Trade Republic", "Pago de 60,00 € en CROSSFIT BOX", "de.traderepublic.app"),
         Triple("Google Wallet", "Compra de 12,99 € en CINESA", "com.google.android.apps.walletnfcrel")
     )
 

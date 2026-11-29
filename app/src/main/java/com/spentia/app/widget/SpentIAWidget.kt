@@ -37,6 +37,7 @@ class SpentIAWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as SpentIAApp
         val expenses = app.expenseRepository.getCurrentMonth()
+            .filter { it.type != "INCOME" }
         val categories = app.categoryRepository.getAll().associateBy { it.id }
 
         val total = expenses.sumOf { it.amountCents }

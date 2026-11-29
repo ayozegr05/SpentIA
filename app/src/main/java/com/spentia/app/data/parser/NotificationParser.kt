@@ -92,4 +92,25 @@ object NotificationParser {
         if (euros < 0 || euros > 1_000_000) return null
         return (euros * 100).roundToLong()
     }
+
+    enum class Direction { EXPENSE, INCOME }
+
+    /**
+     * Palabras que indican dinero ENTRANTE (transferencia/Bizum recibido,
+     * ingreso, reembolso). Se evita "recibido" a secas: "hemos recibido
+     * tu pago" sería un gasto del usuario.
+     */
+    private val incomeKeywords = listOf(
+        "has recibido", "te han enviado", "te ha enviado", "recibiste",
+        "transferencia recibida", "bizum recibido", "ingreso recibido",
+        "abono", "reembolso", "devolución", "devolucion",
+        "you received", "refund"
+    )
+
+    /** Detecta si el texto describe dinero entrante (INCOME) o saliente (EXPENSE). */
+    fun detectDirection(text: String): Direction {
+        val lower = text.lowercase()
+        return if (incomeKeywords.any { lower.contains(it) }) Direction.INCOME
+        else Direction.EXPENSE
+    }
 }

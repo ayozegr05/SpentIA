@@ -30,6 +30,7 @@ class GeminiRepository(
         }
 
         val expenses = expenseRepository.getCurrentMonth()
+            .filter { it.type != "INCOME" }
         val categories = categoryRepository.getAll().associateBy { it.id }
         val context = buildContext(expenses, categories)
 

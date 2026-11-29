@@ -19,6 +19,7 @@ object BudgetAlerts {
     private const val CHANNEL_ID = "spentia_budget_alerts"
 
     suspend fun checkAndNotify(context: Context, db: SpentIADatabase, expense: ExpenseEntity) {
+        if (expense.type == "INCOME") return
         val categoryId = expense.categoryId ?: return
         val category = db.categoryDao().getById(categoryId) ?: return
         val budget = category.budgetCents?.takeIf { it > 0 } ?: return

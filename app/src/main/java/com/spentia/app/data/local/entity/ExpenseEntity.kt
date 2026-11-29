@@ -14,5 +14,11 @@ data class ExpenseEntity(
     val sourcePackage: String,
     val rawText: String?,
     val timestamp: Long = System.currentTimeMillis(),
-    val note: String? = null
+    val note: String? = null,
+    val type: String? = ExpenseType.EXPENSE
 )
+
+object ExpenseType {
+    const val EXPENSE = "EXPENSE"
+    const val INCOME = "INCOME"
+}

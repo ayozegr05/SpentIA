@@ -79,7 +79,8 @@ data class DashboardUiState(
     val insights: List<PatternAnalyzer.Insight> = emptyList(),
     val monthlyTotals: List<MonthTotal> = emptyList(),
     val filters: ExpenseFilters = ExpenseFilters(),
-    val maxForwardOffset: Long = 0
+    val maxForwardOffset: Long = 0,
+    val incomeCents: Long = 0
 )
 
 class DashboardViewModel(
@@ -102,9 +103,13 @@ class DashboardViewModel(
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
         val expenses = allExpenses.filter { it.timestamp in from..to }
-        val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo }
+        // Solo los gastos cuentan para totales, gráficas y categorías;
+        // los ingresos se muestran aparte.
+        val expensesOnly = expenses.filter { it.type != "INCOME" }
+        val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo && it.type != "INCOME" }
         val prevTotal = prevExpenses.sumOf { it.amountCents }
-        val total = expenses.sumOf { it.amountCents }
+        val total = expensesOnly.sumOf { it.amountCents }
+        val incomeTotal = expenses.filter { it.type == "INCOME" }.sumOf { it.amountCents }
         val monthLabel = MonthStats.label(offset)
 
         val maxForward = allExpenses
@@ -135,9 +140,10 @@ class DashboardViewModel(
             deltaPercent = MonthStats.deltaPercent(total, prevTotal),
             count = filtered.size,
             expenses = filtered,
+            incomeCents = incomeTotal,
             categories = catMap,
             categoryList = categories,
-            byCategory = expenses.groupBy { it.categoryId }
+            byCategory = expensesOnly.groupBy { it.categoryId }
                 .map { (catId, list) ->
                     val cat = catMap[catId]
                     CategoryTotal(
@@ -151,17 +157,17 @@ class DashboardViewModel(
                     )
                 }
                 .sortedByDescending { it.totalCents },
-            byMerchant = expenses.groupBy { it.merchant ?: "Desconocido" }
+            byMerchant = expensesOnly.groupBy { it.merchant ?: "Desconocido" }
                 .map { (merchant, list) ->
                     MerchantTotal(merchant, list.sumOf { it.amountCents }, list.size)
                 }
                 .sortedByDescending { it.totalCents },
-            weeklyTotals = MonthStats.weeklyTotals(expenses, offset),
+            weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset),
             weeklyLabels = MonthStats.weeklyLabels(offset),
-            recurring = RecurringDetector.detect(allExpenses),
-            monthlyTotals = MonthStats.monthlyTotals(allExpenses, 6),
+            recurring = RecurringDetector.detect(allExpenses.filter { it.type != "INCOME" }),
+            monthlyTotals = MonthStats.monthlyTotals(allExpenses.filter { it.type != "INCOME" }, 6),
             insights = PatternAnalyzer.analyze(
-                expenses,
+                expensesOnly,
                 prevExpenses,
                 catMap,
                 monthLabel

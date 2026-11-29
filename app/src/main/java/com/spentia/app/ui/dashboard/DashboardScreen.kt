@@ -242,7 +242,7 @@ fun DashboardScreen(
                 )
             }
 
-            item { SummaryCard(state.totalCents, state.count, state.deltaPercent) }
+            item { SummaryCard(state.totalCents, state.count, state.deltaPercent, state.incomeCents) }
 
             if (state.monthlyTotals.any { it.totalCents > 0 }) {
                 item {
@@ -542,7 +542,7 @@ private fun MonthNavigator(
 }
 
 @Composable
-private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?) {
+private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, incomeCents: Long) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -557,6 +557,13 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?) {
                 color = MaterialTheme.colorScheme.primary
             )
             Text("$count movimientos", style = MaterialTheme.typography.bodyMedium)
+            if (incomeCents > 0) {
+                Text(
+                    "+${formatCents(incomeCents)} en ingresos",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
             deltaPercent?.let { delta ->
                 val sign = if (delta >= 0) "+" else ""
                 val color = if (delta > 0)
@@ -860,9 +867,11 @@ private fun ExpenseRow(
                     )
                 }
             }
+            val isIncome = expense.type == "INCOME"
             Text(
-                formatCents(expense.amountCents, expense.currency),
-                style = MaterialTheme.typography.titleMedium
+                (if (isIncome) "+" else "") + formatCents(expense.amountCents, expense.currency),
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isIncome) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
             )
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Borrar")
