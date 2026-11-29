@@ -563,6 +563,15 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.tertiary
                 )
+                val balance = incomeCents - totalCents
+                Text(
+                    "Balance: ${if (balance >= 0) "+" else "−"}${formatCents(kotlin.math.abs(balance))}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (balance >= 0)
+                        MaterialTheme.colorScheme.tertiary
+                    else
+                        MaterialTheme.colorScheme.error
+                )
             }
             deltaPercent?.let { delta ->
                 val sign = if (delta >= 0) "+" else ""
