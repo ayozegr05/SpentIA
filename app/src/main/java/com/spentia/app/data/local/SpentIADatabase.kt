@@ -41,7 +41,8 @@ abstract class SpentIADatabase : RoomDatabase() {
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE expenses ADD COLUMN type TEXT NOT NULL DEFAULT 'EXPENSE'")
+                // type nullable: las filas antiguas quedan NULL = EXPENSE
+                db.execSQL("ALTER TABLE expenses ADD COLUMN type TEXT")
             }
         }
 
