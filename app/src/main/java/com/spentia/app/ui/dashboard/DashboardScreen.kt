@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -66,15 +65,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -579,18 +572,14 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     CompareBar("Gastos", totalCents, max, MaterialTheme.colorScheme.primary)
                 }
                 val balance = incomeCents - totalCents
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Balance: ${if (balance >= 0) "+" else "−"}${formatCents(kotlin.math.abs(balance))}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (balance >= 0)
-                            MaterialTheme.colorScheme.tertiary
-                        else
-                            MaterialTheme.colorScheme.error
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    BalanceScale(incomeCents, totalCents)
-                }
+                Text(
+                    "Balance: ${if (balance >= 0) "+" else "−"}${formatCents(kotlin.math.abs(balance))}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (balance >= 0)
+                        MaterialTheme.colorScheme.tertiary
+                    else
+                        MaterialTheme.colorScheme.error
+                )
             }
             deltaPercent?.let { delta ->
                 val sign = if (delta >= 0) "+" else ""
@@ -604,50 +593,6 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     color = color
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun BalanceScale(incomeCents: Long, expenseCents: Long) {
-    val max = maxOf(incomeCents, expenseCents)
-    // +gastos -> inclina a la derecha (gasta mas), +ingresos -> a la izquierda
-    val ratio = if (max > 0) (expenseCents - incomeCents).toFloat() / max else 0f
-    val angle by animateFloatAsState(
-        targetValue = ratio.coerceIn(-1f, 1f) * 14f,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-        label = "balanceTilt"
-    )
-    val beam = MaterialTheme.colorScheme.onSurface
-    val pivotColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val incomeColor = MaterialTheme.colorScheme.tertiary
-    val expenseColor = MaterialTheme.colorScheme.primary
-    Canvas(modifier = Modifier.size(64.dp, 36.dp)) {
-        val cx = size.width / 2
-        val beamY = size.height * 0.30f
-        val baseY = size.height - 3.dp.toPx()
-        drawPath(
-            Path().apply {
-                moveTo(cx, beamY + 4.dp.toPx())
-                lineTo(cx - 7.dp.toPx(), baseY)
-                lineTo(cx + 7.dp.toPx(), baseY)
-                close()
-            },
-            pivotColor
-        )
-        rotate(degrees = angle, pivot = Offset(cx, beamY)) {
-            drawLine(
-                beam,
-                Offset(4.dp.toPx(), beamY),
-                Offset(size.width - 4.dp.toPx(), beamY),
-                strokeWidth = 2.5.dp.toPx()
-            )
-            drawCircle(incomeColor, 4.5.dp.toPx(), Offset(6.dp.toPx(), beamY + 7.dp.toPx()))
-            drawCircle(
-                expenseColor,
-                4.5.dp.toPx(),
-                Offset(size.width - 6.dp.toPx(), beamY + 7.dp.toPx())
-            )
         }
     }
 }
