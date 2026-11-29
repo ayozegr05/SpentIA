@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -46,6 +46,25 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Nuevas categorias por defecto: solo se insertan las que
+                // falten por nombre para no pisar las del usuario.
+                listOf(
+                    Triple("Salud", "medical_services", "#43A047"),
+                    Triple("Cultura", "movie", "#5E35B1"),
+                    Triple("Libros", "menu_book", "#F4511E"),
+                    Triple("Videojuegos", "sports_esports", "#3949AB")
+                ).forEach { (name, icon, color) ->
+                    db.execSQL(
+                        "INSERT INTO categories (name, icon, colorHex) " +
+                            "SELECT '$name', '$icon', '$color' " +
+                            "WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name = '$name')"
+                    )
+                }
+            }
+        }
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -53,7 +72,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                     SpentIADatabase::class.java,
                     "spentia.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

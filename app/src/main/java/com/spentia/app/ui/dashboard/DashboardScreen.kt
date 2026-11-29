@@ -97,6 +97,7 @@ import com.spentia.app.ui.components.PermissionBanner
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
 import com.spentia.app.ui.util.CategoryColors
+import com.spentia.app.ui.util.CategoryIcons
 import com.spentia.app.ui.theme.ExpenseRed
 import com.spentia.app.ui.theme.IncomeGreen
 import com.spentia.app.ui.theme.InsightYellow
@@ -437,7 +438,7 @@ fun DashboardScreen(
                 items(state.expenses, key = { it.id }) { expense ->
                     ExpenseRow(
                         expense = expense,
-                        categoryName = state.categories[expense.categoryId]?.name ?: "Sin categoría",
+                        category = state.categories[expense.categoryId],
                         onClick = { editingExpense = expense },
                         onDelete = { viewModel.deleteExpense(expense.id) }
                     )
@@ -762,7 +763,20 @@ private fun FilterRow(
                 )
                 state.categoryList.forEach { category ->
                     DropdownMenuItem(
-                        text = { Text(category.name) },
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    CategoryIcons.forName(category.icon),
+                                    contentDescription = null,
+                                    tint = CategoryColors.parse(category.colorHex),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(category.name)
+                            }
+                        },
                         onClick = {
                             onCategorySelected(category.id)
                             expanded = false
@@ -942,7 +956,7 @@ private fun sourceLabel(pkg: String): String? =
 @Composable
 private fun ExpenseRow(
     expense: ExpenseEntity,
-    categoryName: String,
+    category: CategoryEntity?,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -956,15 +970,27 @@ private fun ExpenseRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(expense.merchant ?: "Desconocido", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    listOfNotNull(
-                        categoryName,
-                        formatTimestamp(expense.timestamp),
-                        sourceLabel(expense.sourcePackage)
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        CategoryIcons.forName(category?.icon),
+                        contentDescription = null,
+                        tint = category?.let { CategoryColors.parse(it.colorHex) }
+                            ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        listOfNotNull(
+                            category?.name ?: "Sin categoría",
+                            formatTimestamp(expense.timestamp),
+                            sourceLabel(expense.sourcePackage)
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 expense.note?.let {
                     Text(
                         it,
