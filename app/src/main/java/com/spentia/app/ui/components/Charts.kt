@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.spentia.app.ui.dashboard.MonthTotal
+import com.spentia.app.ui.theme.ExpenseRed
 import com.spentia.app.ui.util.formatCents
 
 /**
@@ -40,7 +41,7 @@ fun WeeklyBarChart(
     modifier: Modifier = Modifier
 ) {
     if (totalsCents.isEmpty()) return
-    val barColor = MaterialTheme.colorScheme.primary
+    val barColor = ExpenseRed
     val max = totalsCents.max().coerceAtLeast(1)
 
     Column(modifier = modifier) {
@@ -90,8 +91,8 @@ fun MonthlyBarChart(
 ) {
     if (months.isEmpty()) return
     val max = months.maxOf { it.totalCents }.coerceAtLeast(1)
-    val barColor = MaterialTheme.colorScheme.primary
-    val selectedColor = MaterialTheme.colorScheme.tertiary
+    val barColor = ExpenseRed
+    val selectedColor = ExpenseRed
 
     Row(
         modifier = modifier
@@ -129,7 +130,7 @@ fun MonthlyBarChart(
                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                         .background(
                             if (selected) selectedColor
-                            else barColor.copy(alpha = if (month.totalCents > 0) 1f else 0.3f)
+                            else barColor.copy(alpha = if (month.totalCents > 0) 0.45f else 0.15f)
                         )
                 )
                 Text(

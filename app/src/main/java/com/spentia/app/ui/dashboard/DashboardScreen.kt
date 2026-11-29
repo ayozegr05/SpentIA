@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -93,6 +96,9 @@ import com.spentia.app.ui.components.PermissionBanner
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
 import com.spentia.app.ui.util.CategoryColors
+import com.spentia.app.ui.theme.ExpenseRed
+import com.spentia.app.ui.theme.IncomeGreen
+import com.spentia.app.ui.theme.InsightYellow
 import com.spentia.app.ui.util.formatCents
 import com.spentia.app.ui.util.formatTimestamp
 import kotlinx.coroutines.CoroutineScope
@@ -140,7 +146,7 @@ private fun shareCsv(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
@@ -326,7 +332,7 @@ fun DashboardScreen(
                                     Icon(
                                         Icons.Default.Lightbulb,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary
+                                        tint = InsightYellow
                                     )
                                     Text(
                                         insight.text,
@@ -380,21 +386,31 @@ fun DashboardScreen(
                 }
             }
 
-            item {
-                FilterRow(
-                    state = state,
-                    onCategorySelected = { viewModel.setFilterCategory(it) },
-                    onQueryChanged = { viewModel.setFilterQuery(it) },
-                    onSearchFocused = {
-                        scope.launch { listState.animateScrollToItem(filterIndex) }
-                    },
-                    onAdvancedFilters = { from, to, min, max ->
-                        viewModel.setAdvancedFilters(from, to, min, max)
-                    }
-                )
+            stickyHeader {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    FilterRow(
+                        state = state,
+                        onCategorySelected = { viewModel.setFilterCategory(it) },
+                        onQueryChanged = { viewModel.setFilterQuery(it) },
+                        onSearchFocused = {
+                            scope.launch { listState.animateScrollToItem(filterIndex) }
+                        },
+                        onAdvancedFilters = { from, to, min, max ->
+                            viewModel.setAdvancedFilters(from, to, min, max)
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Movimientos (${state.count})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
             }
-
-            item { Text("Movimientos (${state.count})", style = MaterialTheme.typography.titleMedium) }
 
             if (state.expenses.isEmpty()) {
                 item {
@@ -567,9 +583,6 @@ private fun MonthNavigator(
         }
     }
 }
-
-private val IncomeGreen = Color(0xFF66BB6A)
-private val ExpenseRed = Color(0xFFEF5350)
 
 @Composable
 private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, incomeCents: Long) {

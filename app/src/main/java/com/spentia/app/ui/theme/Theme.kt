@@ -23,6 +23,11 @@ private val DarkColors = darkColorScheme(
     tertiary = Color(0xFF4FD8EB)
 )
 
+/** Colores semánticos: verde = entra dinero, rojo = sale dinero. */
+val IncomeGreen = Color(0xFF66BB6A)
+val ExpenseRed = Color(0xFFEF5350)
+val InsightYellow = Color(0xFFFFD54F)
+
 @Composable
 fun SpentIATheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
