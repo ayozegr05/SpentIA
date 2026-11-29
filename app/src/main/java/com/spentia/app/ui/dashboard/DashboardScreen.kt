@@ -569,6 +569,7 @@ private fun MonthNavigator(
 }
 
 private val IncomeGreen = Color(0xFF66BB6A)
+private val ExpenseRed = Color(0xFFEF5350)
 
 @Composable
 private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, incomeCents: Long) {
@@ -595,7 +596,7 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompareBar("Ingresos", incomeCents, max, IncomeGreen)
-                    CompareBar("Gastos", totalCents, max, MaterialTheme.colorScheme.primary)
+                    CompareBar("Gastos", totalCents, max, ExpenseRed)
                 }
                 val balance = incomeCents - totalCents
                 Text(
@@ -604,7 +605,7 @@ private fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inco
                     color = if (balance >= 0)
                         IncomeGreen
                     else
-                        MaterialTheme.colorScheme.error
+                        ExpenseRed
                 )
             }
             deltaPercent?.let { delta ->
