@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -68,6 +69,7 @@ object CategoryIcons {
         Entry("water_drop", Icons.Filled.WaterDrop),
         Entry("sports_soccer", Icons.Filled.SportsSoccer),
         Entry("bakery_dining", Icons.Filled.BakeryDining),
+        Entry("work", Icons.Filled.Work),
         Entry("category", Icons.Filled.Category)
     )
 

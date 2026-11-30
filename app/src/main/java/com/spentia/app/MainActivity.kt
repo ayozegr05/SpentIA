@@ -37,12 +37,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        val highlightExpenseId =
+            intent.getLongExtra(com.spentia.app.core.CaptureNotifier.EXTRA_EXPENSE_ID, -1L)
         setContent {
             SpentIATheme {
                 val app = LocalContext.current.applicationContext as SpentIAApp
                 val onboardingDone by app.settingsRepository.onboardingDone.collectAsState()
                 if (onboardingDone) {
-                    SpentIARoot()
+                    SpentIARoot(highlightExpenseId)
                 } else {
                     OnboardingScreen(onFinish = { app.settingsRepository.setOnboardingDone() })
                 }
@@ -52,7 +54,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SpentIARoot() {
+fun SpentIARoot(highlightExpenseId: Long = -1L) {
     val navController = rememberNavController()
     val items = listOf(
         Screen.Dashboard to Icons.Default.Home,
@@ -91,7 +93,8 @@ fun SpentIARoot() {
         ) {
             composable(Screen.Dashboard.route) {
                 DashboardScreen(
-                    onOpenSettings = { navController.navigate(Screen.Ajustes.route) }
+                    onOpenSettings = { navController.navigate(Screen.Ajustes.route) },
+                    highlightExpenseId = highlightExpenseId
                 )
             }
             composable(Screen.Rules.route) {

@@ -35,6 +35,7 @@ object PaymentCapture {
     ): CaptureResult {
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return CaptureResult.Discarded
+        if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
         val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -152,6 +153,7 @@ private fun shareCsv(
 @Composable
 fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
+    highlightExpenseId: Long = -1L,
     viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -174,6 +176,17 @@ fun DashboardScreen(
 
     var showSimulator by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
+    var highlightId by remember { mutableStateOf(highlightExpenseId) }
+
+    // Al entrar desde una notificación de captura: mes actual y sin
+    // filtros para que el movimiento seguro está en la lista.
+    LaunchedEffect(highlightExpenseId) {
+        if (highlightExpenseId > 0) {
+            viewModel.setMonthOffset(0)
+            viewModel.setFilterQuery("")
+            viewModel.setFilterCategory(null)
+        }
+    }
 
     var showTicketChooser by remember { mutableStateOf(false) }
     var scanningTicket by remember { mutableStateOf(false) }
@@ -258,6 +271,19 @@ fun DashboardScreen(
             if (state.recurring.isNotEmpty()) i++
             if (state.byMerchant.isNotEmpty()) i += 1 + state.byMerchant.size
             i
+        }
+
+        // Scrollea hasta el movimiento que abrió la notificación, si está
+        // en la lista, y lo mantiene resaltado unos segundos.
+        LaunchedEffect(state.expenses, highlightId) {
+            if (highlightId > 0) {
+                val pos = state.expenses.indexOfFirst { it.id == highlightId }
+                if (pos >= 0) {
+                    listState.animateScrollToItem(filterIndex + 1 + pos)
+                    kotlinx.coroutines.delay(2600)
+                    highlightId = -1L
+                }
+            }
         }
 
         LazyColumn(
@@ -439,6 +465,7 @@ fun DashboardScreen(
                     ExpenseRow(
                         expense = expense,
                         category = state.categories[expense.categoryId],
+                        highlighted = expense.id == highlightId,
                         onClick = { editingExpense = expense },
                         onDelete = { viewModel.deleteExpense(expense.id) }
                     )
@@ -957,10 +984,17 @@ private fun sourceLabel(pkg: String): String? =
 private fun ExpenseRow(
     expense: ExpenseEntity,
     category: CategoryEntity?,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        border = if (highlighted)
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        else null
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

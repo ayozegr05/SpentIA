@@ -59,6 +59,24 @@ object NotificationParser {
     /** Compatibilidad: solo los céntimos (la moneda se ignora). */
     fun extractAmountCents(text: String): Long? = extractAmount(text)?.cents
 
+    /**
+     * Palabras de marketing/ruido: si la notificación habla de ofertas,
+     * promos o concursos, el importe que contenga NO es un movimiento.
+     * Las notificaciones reales de pago no usan este vocabulario.
+     */
+    private val promoKeywords = listOf(
+        "oferta", "promo", "promoción", "promocion", "consigue",
+        "invita", "chollo", "descuento", "cashback", "gratis",
+        "sorteo", "premio", "regalo", "condiciones", "date de alta",
+        "contrata", "suscríbete", "suscribete", "publicidad"
+    )
+
+    /** True si el texto huele a marketing y no a un movimiento real. */
+    fun isPromotion(text: String): Boolean {
+        val lower = text.lowercase()
+        return promoKeywords.any { lower.contains(it) }
+    }
+
     private fun normalizeCurrency(raw: String): String = when {
         raw.startsWith("€") || raw.startsWith("EUR", ignoreCase = true) ||
             raw.startsWith("euro", ignoreCase = true) -> "EUR"

@@ -18,6 +18,7 @@ import java.util.Locale
 object CaptureNotifier {
 
     const val CHANNEL_ID = "spentia_captures"
+    const val EXTRA_EXPENSE_ID = "expense_id"
 
     fun notify(context: Context, expense: ExpenseEntity) {
         val isIncome = expense.type == "INCOME"
@@ -32,9 +33,10 @@ object CaptureNotifier {
 
         val openApp = PendingIntent.getActivity(
             context,
-            0,
+            expense.id.toInt(),
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_EXPENSE_ID, expense.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -55,6 +57,6 @@ object CaptureNotifier {
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .build()
-        manager.notify((System.currentTimeMillis() % 100_000).toInt(), notification)
+        manager.notify(expense.id.toInt(), notification)
     }
 }
