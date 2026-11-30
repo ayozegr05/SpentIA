@@ -56,7 +56,20 @@ object PaymentCapture {
                 System.currentTimeMillis() - PLAN_CHECK_LOOKBACK_MS,
                 packageName
             )
-            if (others.any { it.amountCents != parsed.cents }) {
+            val cuotas = others.filter { it.amountCents != parsed.cents }
+            if (cuotas.isNotEmpty()) {
+                // El total del plan se descarta, pero su texto lleva el
+                // comercio real ("Tu compra en Temu.com"): se lo pasamos
+                // a las cuotas capturadas como "en PayPal".
+                val merchant = extractMerchant(content)
+                if (merchant != null) {
+                    cuotas.filter {
+                        it.merchant.isNullOrBlank() ||
+                            it.merchant.equals("PayPal", ignoreCase = true)
+                    }.forEach {
+                        db.expenseDao().update(it.copy(merchant = merchant))
+                    }
+                }
                 return CaptureResult.Discarded
             }
         }
@@ -66,14 +79,18 @@ object PaymentCapture {
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
 
+        val merchant = rule?.merchantName ?: extractMerchant(content)
         val expense = ExpenseEntity(
             amountCents = parsed.cents,
             currency = parsed.currency,
-            merchant = rule?.merchantName ?: extractMerchant(content),
+            merchant = merchant,
             categoryId = rule?.categoryId,
             sourcePackage = packageName,
             rawText = content,
-            type = NotificationParser.detectDirection(content).name
+            type = NotificationParser.detectDirection(content).name,
+            payMethod = if (packageName == PAYPAL_PKG ||
+                merchant.equals("PayPal", ignoreCase = true)
+            ) "PayPal" else null
         )
 
         // Dedup entre fuentes: mismo importe, ventana reciente, otro paquete.
@@ -83,12 +100,26 @@ object PaymentCapture {
         )
         if (dup != null && dup.sourcePackage != packageName) {
             if (sourceRank(packageName) <= sourceRank(dup.sourcePackage)) {
-                return CaptureResult.Discarded
+                // Si el guardado venía de PayPal, el banco que llega después
+                // aporta la cuenta origen; el método queda como PayPal.
+                return if (dup.sourcePackage == PAYPAL_PKG) {
+                    val enriched = dup.copy(
+                        sourcePackage = packageName,
+                        payMethod = "PayPal"
+                    )
+                    db.expenseDao().update(enriched)
+                    CaptureResult.Merged(enriched)
+                } else {
+                    CaptureResult.Discarded
+                }
             }
+            val isPaypal = packageName == PAYPAL_PKG
             val merged = dup.copy(
                 merchant = expense.merchant ?: dup.merchant,
                 categoryId = expense.categoryId ?: dup.categoryId,
-                sourcePackage = packageName,
+                sourcePackage = if (isPaypal) dup.sourcePackage else packageName,
+                payMethod = if (isPaypal || dup.sourcePackage == PAYPAL_PKG)
+                    "PayPal" else dup.payMethod,
                 rawText = content,
                 type = expense.type
             )

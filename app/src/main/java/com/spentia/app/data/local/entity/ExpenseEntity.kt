@@ -15,7 +15,8 @@ data class ExpenseEntity(
     val rawText: String?,
     val timestamp: Long = System.currentTimeMillis(),
     val note: String? = null,
-    val type: String? = ExpenseType.EXPENSE
+    val type: String? = ExpenseType.EXPENSE,
+    val payMethod: String? = null
 )
 
 object ExpenseType {

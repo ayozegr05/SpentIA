@@ -974,11 +974,20 @@ private fun SingleDatePickerDialog(
     }
 }
 
-/** Nombre legible de la app origen del movimiento (banco, simulador, ticket). */
-private fun sourceLabel(pkg: String): String? =
-    if (pkg == "ticket-scan") "Ticket"
-    else SettingsRepository.KNOWN_PAYMENT_APPS
-        .firstOrNull { it.first == pkg }?.second
+/**
+ * Nombre legible del origen: el banco que lo financia, más el método
+ * entre paréntesis cuando difiere — "Trade Republic (PayPal)".
+ */
+private fun sourceLabel(expense: ExpenseEntity): String? {
+    val base = if (expense.sourcePackage == "ticket-scan") "Ticket"
+        else SettingsRepository.KNOWN_PAYMENT_APPS
+            .firstOrNull { it.first == expense.sourcePackage }?.second
+    val method = expense.payMethod
+    return when {
+        method == null || base.equals(method, ignoreCase = true) -> base ?: method
+        else -> base?.let { "$it ($method)" } ?: method
+    }
+}
 
 @Composable
 private fun ExpenseRow(
@@ -1019,7 +1028,7 @@ private fun ExpenseRow(
                         listOfNotNull(
                             category?.name ?: "Sin categoría",
                             formatTimestamp(expense.timestamp),
-                            sourceLabel(expense.sourcePackage)
+                            sourceLabel(expense)
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 7,
+    version = 9,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -106,8 +106,27 @@ abstract class SpentIADatabase : RoomDatabase() {
                 // Nueva categoria "Trabajo" para instalaciones existentes.
                 db.execSQL(
                     "INSERT INTO categories (name, icon, colorHex) " +
-                        "SELECT 'Trabajo', 'work', '#795548' " +
+                        "SELECT 'Trabajo', 'work', '#3949AB' " +
                         "WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name = 'Trabajo')"
+                )
+            }
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // payMethod: metodo de pago cuando difiere del banco origen
+                // (p.ej. cargo en Trade Republic hecho via PayPal).
+                db.execSQL("ALTER TABLE expenses ADD COLUMN payMethod TEXT")
+            }
+        }
+
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Trabajo pasa a indigo: el marron se confundia con Cafe
+                // en el grafico de categorias.
+                db.execSQL(
+                    "UPDATE categories SET colorHex = '#3949AB' " +
+                        "WHERE name = 'Trabajo' AND colorHex = '#795548'"
                 )
             }
         }
@@ -121,7 +140,8 @@ abstract class SpentIADatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                        MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+                        MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                        MIGRATION_7_8, MIGRATION_8_9
                     )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
