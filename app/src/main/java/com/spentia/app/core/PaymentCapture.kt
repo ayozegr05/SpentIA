@@ -3,6 +3,7 @@ package com.spentia.app.core
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.parser.NotificationParser
+import kotlinx.coroutines.delay
 
 /**
  * Pipeline compartida de captura de pagos:
@@ -20,6 +21,9 @@ import com.spentia.app.data.parser.NotificationParser
 object PaymentCapture {
 
     private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
+    private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
+    private const val PLAN_CHECK_DELAY_MS = 20_000L
+    private const val PLAN_CHECK_LOOKBACK_MS = 90_000L
 
     sealed class CaptureResult {
         data class Inserted(val expense: ExpenseEntity) : CaptureResult()
@@ -37,15 +41,25 @@ object PaymentCapture {
         if (content.isBlank()) return CaptureResult.Discarded
         if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
-        // PayPal a plazos: el resumen del total del plan no es un cargo;
-        // las cuotas reales llegan por separado (mismo importe = dedup).
-        if (packageName == "com.paypal.android.p2pmobile" &&
+        val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
+
+        // PayPal "se ha completado" es ambiguo: puede ser el resumen del
+        // TOTAL de un plan a plazos (llega una cuota de OTRO importe) o un
+        // pago real (llega el cargo del MISMO importe -> la dedup fusiona).
+        // Se espera a ver qué cargo llega: si aparece uno de otro importe,
+        // el total era informativo y se descarta.
+        if (packageName == PAYPAL_PKG &&
             NotificationParser.isInstallmentPlanTotal(content)
         ) {
-            return CaptureResult.Discarded
+            delay(PLAN_CHECK_DELAY_MS)
+            val others = db.expenseDao().findRecentFromOtherSources(
+                System.currentTimeMillis() - PLAN_CHECK_LOOKBACK_MS,
+                packageName
+            )
+            if (others.any { it.amountCents != parsed.cents }) {
+                return CaptureResult.Discarded
+            }
         }
-
-        val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
 
         // La regla sirve para categorizar/comercio conocido; sin regla el
         // gasto se captura igualmente como "sin categoría".
@@ -88,12 +102,14 @@ object PaymentCapture {
 
     /**
      * Ranking de fuente: el banco real trae mejor comercio que Google
-     * Wallet ("MULTIDULCE" vs "Republic Visa Card"); el simulador es lo
-     * último. A mayor rango, mejor fuente para fusionar.
+     * Wallet ("MULTIDULCE" vs "Republic Visa Card") y PayPal nombra el
+     * comercio real ("Tu compra en AliExpress" vs "en PayPal"); el
+     * simulador es lo último. A mayor rango, mejor fuente para fusionar.
      */
     private fun sourceRank(pkg: String): Int = when (pkg) {
         "com.spentia.app" -> 0
         "com.google.android.apps.walletnfcrel" -> 1
+        PAYPAL_PKG -> 3
         else -> 2
     }
 
