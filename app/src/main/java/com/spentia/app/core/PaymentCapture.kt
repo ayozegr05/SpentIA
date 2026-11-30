@@ -145,15 +145,27 @@ object PaymentCapture {
     }
 
     /**
-     * Heurística simple para sacar el comercio del texto cuando no hay
-     * regla: "en MERCADONA", "at TESCO", "de GOMEZ ROSA".
+     * PayPal: "Tu compra en AliExpress — El pago de..." → el comercio
+     * real va entre "compra en" y el guion/punto de cierre.
+     */
+    private val paypalMerchantRegex = Regex(
+        """compra en\s+(.+?)\s*(?:[—–-]|\.\s|$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Heurística para sacar el comercio del texto cuando no hay regla:
+     * primero el formato propio de PayPal; si no, "en MERCADONA",
+     * "at TESCO", "de GOMEZ ROSA".
      */
     private fun extractMerchant(content: String): String? =
-        Regex(
-            """(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
-            RegexOption.IGNORE_CASE
-        ).find(content)
-            ?.groupValues?.get(1)
-            ?.trim()
-            ?.take(40)
+        paypalMerchantRegex.find(content)
+            ?.groupValues?.get(1)?.trim()?.take(40)
+            ?: Regex(
+                """(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
+                RegexOption.IGNORE_CASE
+            ).find(content)
+                ?.groupValues?.get(1)
+                ?.trim()
+                ?.take(40)
 }
