@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -136,8 +136,19 @@ abstract class SpentIADatabase : RoomDatabase() {
                 // Nueva categoria "Ropa" para instalaciones existentes.
                 db.execSQL(
                     "INSERT INTO categories (name, icon, colorHex) " +
-                        "SELECT 'Ropa', 'checkroom', '#D81B60' " +
+                        "SELECT 'Ropa', 'dry_cleaning', '#D81B60' " +
                         "WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name = 'Ropa')"
+                )
+            }
+        }
+
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Ropa: icono de percha (checkroom) -> prenda colgada
+                // (dry_cleaning), mas parecido a una camiseta.
+                db.execSQL(
+                    "UPDATE categories SET icon = 'dry_cleaning' " +
+                        "WHERE name = 'Ropa' AND icon = 'checkroom'"
                 )
             }
         }
@@ -152,7 +163,8 @@ abstract class SpentIADatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
                         MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
-                        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10
+                        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()

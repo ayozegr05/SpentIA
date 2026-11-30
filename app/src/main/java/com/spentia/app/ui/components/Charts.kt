@@ -20,9 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
@@ -44,32 +41,39 @@ fun WeeklyBarChart(
     val barColor = ExpenseRed
     val max = totalsCents.max().coerceAtLeast(1)
 
-    Column(modifier = modifier) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(120.dp)
-        ) {
-            val barWidth = size.width / (totalsCents.size * 2f)
-            totalsCents.forEachIndexed { i, cents ->
-                val ratio = cents.toFloat() / max
-                val barHeight = (size.height * 0.9f) * ratio.coerceAtLeast(0.02f)
-                val x = barWidth / 2 + i * (barWidth * 2)
-                drawRoundRect(
-                    color = barColor,
-                    topLeft = Offset(x, size.height - barHeight),
-                    size = Size(barWidth, barHeight),
-                    cornerRadius = CornerRadius(8f, 8f)
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            labels.forEach { label ->
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(140.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        totalsCents.forEachIndexed { i, cents ->
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom
+            ) {
                 Text(
-                    label,
+                    formatCents(cents),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp)
+                        .height(
+                            (100 * (cents.toFloat() / max)
+                                .coerceAtLeast(0.02f)).dp
+                        )
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .background(barColor)
+                )
+                Text(
+                    labels.getOrElse(i) { "" },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

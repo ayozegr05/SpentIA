@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.DryCleaning
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.Fastfood
 import androidx.compose.material.icons.filled.FitnessCenter
@@ -72,6 +73,7 @@ object CategoryIcons {
         Entry("bakery_dining", Icons.Filled.BakeryDining),
         Entry("work", Icons.Filled.Work),
         Entry("checkroom", Icons.Filled.Checkroom),
+        Entry("dry_cleaning", Icons.Filled.DryCleaning),
         Entry("category", Icons.Filled.Category)
     )
 
