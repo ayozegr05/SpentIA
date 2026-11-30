@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.BakeryDining
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -70,6 +71,7 @@ object CategoryIcons {
         Entry("sports_soccer", Icons.Filled.SportsSoccer),
         Entry("bakery_dining", Icons.Filled.BakeryDining),
         Entry("work", Icons.Filled.Work),
+        Entry("checkroom", Icons.Filled.Checkroom),
         Entry("category", Icons.Filled.Category)
     )
 
