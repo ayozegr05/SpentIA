@@ -77,6 +77,20 @@ object NotificationParser {
         return promoKeywords.any { lower.contains(it) }
     }
 
+    /**
+     * PayPal "Pay in 3": la notificación "El pago de €133,81 se ha
+     * completado" es el resumen del TOTAL del plan, no un cargo real.
+     * Las cuotas llegan como cargos aparte ("Gastaste 44,60 €") — si
+     * capturamos ambas el gasto se cuenta dos veces.
+     */
+    private val planTotalRegex = Regex(
+        """pago[^.]*se ha completad|a plazos|pay in \d|financiad""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isInstallmentPlanTotal(text: String): Boolean =
+        planTotalRegex.containsMatchIn(text)
+
     private fun normalizeCurrency(raw: String): String = when {
         raw.startsWith("€") || raw.startsWith("EUR", ignoreCase = true) ||
             raw.startsWith("euro", ignoreCase = true) -> "EUR"

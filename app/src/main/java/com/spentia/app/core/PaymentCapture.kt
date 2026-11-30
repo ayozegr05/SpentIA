@@ -37,6 +37,14 @@ object PaymentCapture {
         if (content.isBlank()) return CaptureResult.Discarded
         if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
+        // PayPal a plazos: el resumen del total del plan no es un cargo;
+        // las cuotas reales llegan por separado (mismo importe = dedup).
+        if (packageName == "com.paypal.android.p2pmobile" &&
+            NotificationParser.isInstallmentPlanTotal(content)
+        ) {
+            return CaptureResult.Discarded
+        }
+
         val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
 
         // La regla sirve para categorizar/comercio conocido; sin regla el
