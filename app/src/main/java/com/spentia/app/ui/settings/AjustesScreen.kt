@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.spentia.app.BuildConfig
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
@@ -259,6 +260,17 @@ fun AjustesScreen(
                 ) {
                     Text("Borrar mis notificaciones")
                 }
+            }
+
+            item {
+                Text(
+                    "SpentIA v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                )
             }
         }
     }

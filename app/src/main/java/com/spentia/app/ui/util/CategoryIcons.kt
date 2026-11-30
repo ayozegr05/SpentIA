@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalBar
 import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.LocalPharmacy
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Movie
@@ -53,6 +54,7 @@ object CategoryIcons {
         Entry("home", Icons.Filled.Home),
         Entry("school", Icons.Filled.School),
         Entry("medical_services", Icons.Filled.MedicalServices),
+        Entry("local_pharmacy", Icons.Filled.LocalPharmacy),
         Entry("pets", Icons.Filled.Pets),
         Entry("music_note", Icons.Filled.MusicNote),
         Entry("menu_book", Icons.AutoMirrored.Filled.MenuBook),

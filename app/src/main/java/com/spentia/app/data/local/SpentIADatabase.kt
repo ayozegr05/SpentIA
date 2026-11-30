@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -51,7 +51,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                 // Nuevas categorias por defecto: solo se insertan las que
                 // falten por nombre para no pisar las del usuario.
                 listOf(
-                    Triple("Salud", "medical_services", "#43A047")
+                    Triple("Salud", "local_pharmacy", "#43A047")
                 ).forEach { (name, icon, color) ->
                     db.execSQL(
                         "INSERT INTO categories (name, icon, colorHex) " +
@@ -86,6 +86,21 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Icono de Salud pasa a la cruz de farmacia; se repite el
+                // borrado de las categorias retiradas por si alguna quedo.
+                db.execSQL(
+                    "UPDATE categories SET icon = 'local_pharmacy' " +
+                        "WHERE name = 'Salud' AND icon = 'medical_services'"
+                )
+                db.execSQL(
+                    "DELETE FROM categories " +
+                        "WHERE name IN ('Cultura', 'Libros', 'Videojuegos')"
+                )
+            }
+        }
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -93,7 +108,10 @@ abstract class SpentIADatabase : RoomDatabase() {
                     SpentIADatabase::class.java,
                     "spentia.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                        MIGRATION_4_5, MIGRATION_5_6
+                    )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }
