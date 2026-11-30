@@ -13,9 +13,6 @@ object DefaultCategories {
         CategoryEntity(name = "Transporte", icon = "directions_car", colorHex = "#1565C0"),
         CategoryEntity(name = "Suscripciones", icon = "autorenew", colorHex = "#00838F"),
         CategoryEntity(name = "Salud", icon = "medical_services", colorHex = "#43A047"),
-        CategoryEntity(name = "Cultura", icon = "movie", colorHex = "#5E35B1"),
-        CategoryEntity(name = "Libros", icon = "menu_book", colorHex = "#F4511E"),
-        CategoryEntity(name = "Videojuegos", icon = "sports_esports", colorHex = "#3949AB"),
         CategoryEntity(name = "Otros", icon = "category", colorHex = "#546E7A")
     )
 }

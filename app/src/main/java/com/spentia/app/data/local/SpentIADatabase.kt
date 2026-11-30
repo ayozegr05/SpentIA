@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -51,10 +51,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                 // Nuevas categorias por defecto: solo se insertan las que
                 // falten por nombre para no pisar las del usuario.
                 listOf(
-                    Triple("Salud", "medical_services", "#43A047"),
-                    Triple("Cultura", "movie", "#5E35B1"),
-                    Triple("Libros", "menu_book", "#F4511E"),
-                    Triple("Videojuegos", "sports_esports", "#3949AB")
+                    Triple("Salud", "medical_services", "#43A047")
                 ).forEach { (name, icon, color) ->
                     db.execSQL(
                         "INSERT INTO categories (name, icon, colorHex) " +
@@ -65,6 +62,30 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Se retiran Cultura/Libros/Videojuegos: sus gastos y reglas
+                // pasan a Ocio (si existe) antes de borrar las categorias.
+                val removed = "('Cultura', 'Libros', 'Videojuegos')"
+                db.execSQL(
+                    "UPDATE expenses SET categoryId = " +
+                        "(SELECT id FROM categories WHERE name = 'Ocio' LIMIT 1) " +
+                        "WHERE categoryId IN (SELECT id FROM categories WHERE name IN $removed)"
+                )
+                db.execSQL(
+                    "UPDATE merchant_rules SET categoryId = " +
+                        "(SELECT id FROM categories WHERE name = 'Ocio' LIMIT 1) " +
+                        "WHERE categoryId IN (SELECT id FROM categories WHERE name IN $removed) " +
+                        "AND EXISTS (SELECT 1 FROM categories WHERE name = 'Ocio')"
+                )
+                db.execSQL(
+                    "DELETE FROM merchant_rules WHERE categoryId IN " +
+                        "(SELECT id FROM categories WHERE name IN $removed)"
+                )
+                db.execSQL("DELETE FROM categories WHERE name IN $removed")
+            }
+        }
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -72,7 +93,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                     SpentIADatabase::class.java,
                     "spentia.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }
