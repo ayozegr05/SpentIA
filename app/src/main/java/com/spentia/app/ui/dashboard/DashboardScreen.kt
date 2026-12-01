@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -49,6 +52,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +91,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
@@ -112,6 +117,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -153,6 +159,8 @@ private fun shareCsv(
 fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
     highlightExpenseId: Long = -1L,
+    openAddExpense: Boolean = false,
+    onAddExpenseOpened: () -> Unit = {},
     viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -184,6 +192,15 @@ fun DashboardScreen(
             viewModel.setMonthOffset(0)
             viewModel.setFilterQuery("")
             viewModel.setFilterCategory(null)
+        }
+    }
+
+    // Entrada desde el tile de ajustes rápidos o el shortcut: abre el
+    // diálogo de añadir gasto directamente.
+    LaunchedEffect(openAddExpense) {
+        if (openAddExpense) {
+            showAddExpense = true
+            onAddExpenseOpened()
         }
     }
 
@@ -965,13 +982,29 @@ private fun SingleDatePickerDialog(
 }
 
 /**
+ * Combina la fecha elegida en el calendario con la hora que ya tenía
+ * el movimiento, para no perderla al cambiar solo el día.
+ */
+private fun mergeDateKeepingTime(dateMillis: Long, timeSourceMillis: Long): Long {
+    val zone = ZoneId.systemDefault()
+    val date = Instant.ofEpochMilli(dateMillis).atZone(zone).toLocalDate()
+    val time = Instant.ofEpochMilli(timeSourceMillis).atZone(zone).toLocalTime()
+    return date.atTime(time).atZone(zone).toInstant().toEpochMilli()
+}
+
+/**
  * Nombre legible del origen: el banco que lo financia, más el método
  * entre paréntesis cuando difiere — "Trade Republic (PayPal)".
  */
 private fun sourceLabel(expense: ExpenseEntity): String? {
     val base = when (expense.sourcePackage) {
-        "ticket-scan" -> "Ticket"
+        "ticket-scan" ->
+            if (expense.merchant.equals("Ticket escaneado", ignoreCase = true)) null
+            else "Ticket"
         "manual" -> "Manual"
+        "tarjeta" -> "Tarjeta"
+        "bizum" -> "Bizum"
+        "efectivo" -> "Efectivo"
         else -> SettingsRepository.KNOWN_PAYMENT_APPS
             .firstOrNull { it.first == expense.sourcePackage }?.second
     }
@@ -1020,16 +1053,19 @@ private fun ExpenseRow(
                     Text(
                         listOfNotNull(
                             category?.name ?: "Sin categoría",
-                            formatTimestamp(expense.timestamp),
-                            sourceLabel(expense)
+                            formatTimestamp(expense.timestamp)
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                expense.note?.let {
+                val details = listOfNotNull(
+                    sourceLabel(expense),
+                    expense.note?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (details.isNotEmpty()) {
                     Text(
-                        it,
+                        details,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1069,6 +1105,8 @@ private fun EditExpenseDialog(
     var selectedDateMillis by remember {
         mutableStateOf(expense?.timestamp ?: System.currentTimeMillis())
     }
+    var type by remember { mutableStateOf(expense?.type ?: ExpenseType.EXPENSE) }
+    var source by remember { mutableStateOf("tarjeta") }
     var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
@@ -1080,6 +1118,33 @@ private fun EditExpenseDialog(
         title = { Text(if (expense == null) "Añadir gasto" else "Editar gasto") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = type == ExpenseType.EXPENSE,
+                        onClick = { type = ExpenseType.EXPENSE },
+                        label = { Text("Gasto") }
+                    )
+                    FilterChip(
+                        selected = type == ExpenseType.INCOME,
+                        onClick = { type = ExpenseType.INCOME },
+                        label = { Text("Ingreso") }
+                    )
+                }
+                if (expense == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "tarjeta" to "Tarjeta",
+                            "bizum" to "Bizum",
+                            "efectivo" to "Efectivo"
+                        ).forEach { (value, label) ->
+                            FilterChip(
+                                selected = source == value,
+                                onClick = { source = value },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
@@ -1143,8 +1208,22 @@ private fun EditExpenseDialog(
                         }
                     }
                 }
-                TextButton(onClick = { pickingDate = true }) {
-                    Text("Fecha: $dateLabel")
+                Box {
+                    OutlinedTextField(
+                        value = dateLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Fecha") },
+                        trailingIcon = {
+                            Icon(Icons.Default.DateRange, contentDescription = null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clickable { pickingDate = true }
+                    )
                 }
                 OutlinedTextField(
                     value = noteText,
@@ -1164,15 +1243,17 @@ private fun EditExpenseDialog(
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null },
                             categoryId = selectedCategoryId,
-                            timestamp = selectedDateMillis
+                            timestamp = selectedDateMillis,
+                            type = type
                         ) ?: ExpenseEntity(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null },
                             categoryId = selectedCategoryId,
-                            sourcePackage = "manual",
+                            sourcePackage = source,
                             rawText = null,
-                            timestamp = selectedDateMillis
+                            timestamp = selectedDateMillis,
+                            type = type
                         )
                     )
                 }
@@ -1188,7 +1269,9 @@ private fun EditExpenseDialog(
             initialMillis = selectedDateMillis,
             onDismiss = { pickingDate = false },
             onSelected = {
-                it?.let { millis -> selectedDateMillis = millis }
+                it?.let { millis ->
+                    selectedDateMillis = mergeDateKeepingTime(millis, selectedDateMillis)
+                }
                 pickingDate = false
             }
         )
@@ -1247,13 +1330,12 @@ private fun TicketConfirmDialog(
     var expanded by remember { mutableStateOf(false) }
     var selectedDateMillis by remember {
         mutableStateOf(
-            (analysis.date?.let {
-                runCatching {
-                    LocalDate.parse(it)
-                        .atStartOfDay(ZoneId.systemDefault())
-                        .toInstant().toEpochMilli()
-                }.getOrNull()
-            } ?: System.currentTimeMillis())
+            (runCatching {
+                val date = analysis.date?.let { LocalDate.parse(it) }
+                val time = analysis.time?.let { LocalTime.parse(it) }
+                date?.atTime(time ?: LocalTime.now())
+                    ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+            }.getOrNull() ?: System.currentTimeMillis())
                 .coerceAtMost(System.currentTimeMillis())
         )
     }
@@ -1317,8 +1399,22 @@ private fun TicketConfirmDialog(
                         }
                     }
                 }
-                TextButton(onClick = { pickingDate = true }) {
-                    Text("Fecha: $dateLabel")
+                Box {
+                    OutlinedTextField(
+                        value = dateLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Fecha") },
+                        trailingIcon = {
+                            Icon(Icons.Default.DateRange, contentDescription = null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clickable { pickingDate = true }
+                    )
                 }
             }
         },
@@ -1354,7 +1450,9 @@ private fun TicketConfirmDialog(
             initialMillis = selectedDateMillis,
             onDismiss = { pickingDate = false },
             onSelected = {
-                it?.let { millis -> selectedDateMillis = millis }
+                it?.let { millis ->
+                    selectedDateMillis = mergeDateKeepingTime(millis, selectedDateMillis)
+                }
                 pickingDate = false
             }
         )

@@ -76,7 +76,8 @@ class GeminiRepository(
                 "válido, sin markdown ni texto extra, con esta estructura exacta: " +
                 "{\"merchant\": \"nombre del comercio\", \"total\": número decimal con " +
                 "el importe TOTAL pagado, \"currency\": \"EUR|USD|GBP\", " +
-                "\"date\": \"YYYY-MM-DD o null\", \"category\": \"una de estas: " +
+                "\"date\": \"YYYY-MM-DD o null\", \"time\": \"HH:MM en 24h o null\", " +
+                "\"category\": \"una de estas: " +
                 "$categoryNames o null\"}. Si un campo no es legible, usa null. " +
                 "Para date: si el ticket no muestra el año impreso, usa el año " +
                 "${LocalDate.now().year} (el actual); nunca inventes un año distinto."
@@ -123,6 +124,7 @@ class GeminiRepository(
         val total: Double? = null,
         val currency: String? = "EUR",
         val date: String? = null,
+        val time: String? = null,
         val category: String? = null
     )
 
