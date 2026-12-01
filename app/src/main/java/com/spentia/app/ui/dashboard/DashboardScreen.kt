@@ -1105,6 +1105,7 @@ private fun EditExpenseDialog(
     var amountText by remember {
         mutableStateOf(String.format(Locale("es", "ES"), "%.2f", expense.amountCents / 100.0))
     }
+    var merchantText by remember { mutableStateOf(expense.merchant ?: "") }
     var noteText by remember { mutableStateOf(expense.note ?: "") }
     var selectedCategoryId by remember { mutableStateOf(expense.categoryId) }
     var expanded by remember { mutableStateOf(false) }
@@ -1118,6 +1119,12 @@ private fun EditExpenseDialog(
                     value = amountText,
                     onValueChange = { amountText = it },
                     label = { Text("Importe (€)") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = merchantText,
+                    onValueChange = { merchantText = it },
+                    label = { Text("Comercio") },
                     singleLine = true
                 )
                 ExposedDropdownMenuBox(
@@ -1173,6 +1180,7 @@ private fun EditExpenseDialog(
                     onSave(
                         expense.copy(
                             amountCents = (euros * 100).toLong(),
+                            merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null },
                             categoryId = selectedCategoryId
                         )
