@@ -1048,7 +1048,6 @@ private fun ExpenseRow(
     }
 }
 
-@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditExpenseDialog(
