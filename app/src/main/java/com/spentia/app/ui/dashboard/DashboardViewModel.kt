@@ -16,7 +16,6 @@ import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
-import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -266,10 +265,10 @@ class DashboardViewModel(
         SpentIAWidget.updateAll(app)
     }
 
-    fun simulateDirect(title: String, text: String, packageName: String) =
-        viewModelScope.launch {
-            NotificationSimulator.insertDirect(app, packageName, title, text)
-        }
+    fun addExpense(expense: ExpenseEntity) = viewModelScope.launch {
+        expenseRepository.add(expense)
+        SpentIAWidget.updateAll(app)
+    }
 
     companion object {
         val Factory = viewModelFactory {

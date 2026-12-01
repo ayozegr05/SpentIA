@@ -9,14 +9,15 @@ import kotlinx.coroutines.delay
  * Pipeline compartida de captura de pagos:
  * texto de notificación -> regla de comercio -> parser de importe -> Room.
  *
- * La usan tanto el NotificationListenerService (notificaciones reales)
- * como el simulador (modo test sin permiso de notificaciones).
+ * La usa el NotificationListenerService con las notificaciones reales.
+ * Las notificaciones propias de la app (avisos de captura) se descartan
+ * siempre para evitar realimentación.
  *
  * Deduplicación entre fuentes: un mismo pago suele notificar dos apps
  * (p.ej. Google Wallet + el banco). Si llega un movimiento con el mismo
  * importe en la ventana [DEDUP_WINDOW_MS] desde OTRO paquete, se fusiona
- * en vez de duplicar: la fuente con mejor ranking (banco > wallet >
- * simulador) aporta comercio y paquete al gasto existente.
+ * en vez de duplicar: la fuente con mejor ranking (banco > wallet)
+ * aporta comercio y paquete al gasto existente.
  */
 object PaymentCapture {
 
@@ -37,17 +38,19 @@ object PaymentCapture {
         title: String?,
         text: String?
     ): CaptureResult {
+        // Las notis propias (avisos "Nuevo gasto...") nunca se procesan.
+        if (packageName == "com.spentia.app") return CaptureResult.Discarded
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return CaptureResult.Discarded
         if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
         // Una noti con importe pero sin vocabulario de transacción es
         // casi seguro marketing ("1.200 ETFs... 1€ de comisión"). Se
-        // eximen las fuentes de texto pelado (Wallet "LIMA&LIMON 2,40€
-        // con Visa Card", simulador) que legitimas no traen verbo.
-        val bareMerchantSource = packageName == "com.spentia.app" ||
-            packageName == "com.google.android.apps.walletnfcrel"
-        if (!bareMerchantSource && !NotificationParser.hasTransactionHint(content)) {
+        // exime Wallet, que legitima manda texto pelado
+        // ("LIMA&LIMON 2,40€ con Visa Card") sin verbo.
+        if (packageName != "com.google.android.apps.walletnfcrel" &&
+            !NotificationParser.hasTransactionHint(content)
+        ) {
             return CaptureResult.Discarded
         }
 
@@ -144,11 +147,10 @@ object PaymentCapture {
     /**
      * Ranking de fuente: el banco real trae mejor comercio que Google
      * Wallet ("MULTIDULCE" vs "Republic Visa Card") y PayPal nombra el
-     * comercio real ("Tu compra en AliExpress" vs "en PayPal"); el
-     * simulador es lo último. A mayor rango, mejor fuente para fusionar.
+     * comercio real ("Tu compra en AliExpress" vs "en PayPal").
+     * A mayor rango, mejor fuente para fusionar.
      */
     private fun sourceRank(pkg: String): Int = when (pkg) {
-        "com.spentia.app" -> 0
         "com.google.android.apps.walletnfcrel" -> 1
         PAYPAL_PKG -> 3
         else -> 2

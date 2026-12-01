@@ -42,7 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
-import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import kotlinx.coroutines.launch
@@ -236,19 +235,6 @@ fun AjustesScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Ver registro de notificaciones")
-                }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val n = SpentIADatabase.get(context)
-                                .expenseDao()
-                                .deleteBySource("com.spentia.app")
-                            toast("Gastos del simulador eliminados: $n")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Limpiar gastos del simulador")
                 }
                 OutlinedButton(
                     onClick = {

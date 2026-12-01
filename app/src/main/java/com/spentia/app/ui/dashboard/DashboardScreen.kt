@@ -90,7 +90,6 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
-import com.spentia.app.simulator.NotificationSimulator
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.MonthlyBarChart
@@ -174,7 +173,7 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var showSimulator by remember { mutableStateOf(false) }
+    var showAddExpense by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     var highlightId by remember { mutableStateOf(highlightExpenseId) }
 
@@ -254,8 +253,8 @@ fun DashboardScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showSimulator = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Simular pago")
+            FloatingActionButton(onClick = { showAddExpense = true }) {
+                Icon(Icons.Default.Add, contentDescription = "Añadir gasto")
             }
         }
     ) { padding ->
@@ -455,7 +454,7 @@ fun DashboardScreen(
             if (state.expenses.isEmpty()) {
                 item {
                     Text(
-                        "Aún no hay gastos registrados. Pulsa + para simular un pago.",
+                        "Aún no hay gastos registrados. Pulsa + para añadir un gasto.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -476,23 +475,14 @@ fun DashboardScreen(
         }
     }
 
-    if (showSimulator) {
-        SimulatorDialog(
-            onDismiss = { showSimulator = false },
-            onDirect = { title, text, pkg ->
-                viewModel.simulateDirect(title, text, pkg)
-                showSimulator = false
-            },
-            onNotification = { title, text ->
-                if (Build.VERSION.SDK_INT >= 33 &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    NotificationSimulator.postFakePayment(context, title, text)
-                }
-                showSimulator = false
+    if (showAddExpense) {
+        EditExpenseDialog(
+            expense = null,
+            categories = state.categoryList,
+            onDismiss = { showAddExpense = false },
+            onSave = {
+                viewModel.addExpense(it)
+                showAddExpense = false
             }
         )
     }
@@ -979,9 +969,12 @@ private fun SingleDatePickerDialog(
  * entre paréntesis cuando difiere — "Trade Republic (PayPal)".
  */
 private fun sourceLabel(expense: ExpenseEntity): String? {
-    val base = if (expense.sourcePackage == "ticket-scan") "Ticket"
-        else SettingsRepository.KNOWN_PAYMENT_APPS
+    val base = when (expense.sourcePackage) {
+        "ticket-scan" -> "Ticket"
+        "manual" -> "Manual"
+        else -> SettingsRepository.KNOWN_PAYMENT_APPS
             .firstOrNull { it.first == expense.sourcePackage }?.second
+    }
     val method = expense.payMethod
     return when {
         method == null || base.equals(method, ignoreCase = true) -> base ?: method
@@ -1056,59 +1049,27 @@ private fun ExpenseRow(
 }
 
 @Composable
-private fun SimulatorDialog(
-    onDismiss: () -> Unit,
-    onDirect: (String, String, String) -> Unit,
-    onNotification: (String, String) -> Unit
-) {
-    var selected by remember { mutableStateOf(NotificationSimulator.samples.first()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Simular notificación de pago") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NotificationSimulator.samples.forEach { sample ->
-                    OutlinedButton(
-                        onClick = { selected = sample },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (sample == selected) "● ${sample.second}" else sample.second,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onDirect(selected.first, selected.second, selected.third) }) {
-                Text("Insertar directo")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onNotification(selected.first, selected.second) }) {
-                Text("Notificación real")
-            }
-        }
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditExpenseDialog(
-    expense: ExpenseEntity,
+    expense: ExpenseEntity?,
     categories: List<CategoryEntity>,
     onDismiss: () -> Unit,
     onSave: (ExpenseEntity) -> Unit
 ) {
     var amountText by remember {
-        mutableStateOf(String.format(Locale("es", "ES"), "%.2f", expense.amountCents / 100.0))
+        mutableStateOf(
+            expense?.let {
+                String.format(Locale("es", "ES"), "%.2f", it.amountCents / 100.0)
+            } ?: ""
+        )
     }
-    var merchantText by remember { mutableStateOf(expense.merchant ?: "") }
-    var noteText by remember { mutableStateOf(expense.note ?: "") }
-    var selectedCategoryId by remember { mutableStateOf(expense.categoryId) }
-    var selectedDateMillis by remember { mutableStateOf(expense.timestamp) }
+    var merchantText by remember { mutableStateOf(expense?.merchant ?: "") }
+    var noteText by remember { mutableStateOf(expense?.note ?: "") }
+    var selectedCategoryId by remember { mutableStateOf(expense?.categoryId) }
+    var selectedDateMillis by remember {
+        mutableStateOf(expense?.timestamp ?: System.currentTimeMillis())
+    }
     var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
@@ -1117,7 +1078,7 @@ private fun EditExpenseDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Editar gasto") },
+        title = { Text(if (expense == null) "Añadir gasto" else "Editar gasto") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -1161,7 +1122,20 @@ private fun EditExpenseDialog(
                         )
                         categories.forEach { category ->
                             DropdownMenuItem(
-                                text = { Text(category.name) },
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            CategoryIcons.forName(category.icon),
+                                            contentDescription = null,
+                                            tint = CategoryColors.parse(category.colorHex),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(category.name)
+                                    }
+                                },
                                 onClick = {
                                     selectedCategoryId = category.id
                                     expanded = false
@@ -1186,11 +1160,19 @@ private fun EditExpenseDialog(
                 val euros = amountText.replace(',', '.').toDoubleOrNull()
                 if (euros != null && euros > 0) {
                     onSave(
-                        expense.copy(
+                        expense?.copy(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null },
                             categoryId = selectedCategoryId,
+                            timestamp = selectedDateMillis
+                        ) ?: ExpenseEntity(
+                            amountCents = (euros * 100).toLong(),
+                            merchant = merchantText.ifBlank { null },
+                            note = noteText.ifBlank { null },
+                            categoryId = selectedCategoryId,
+                            sourcePackage = "manual",
+                            rawText = null,
                             timestamp = selectedDateMillis
                         )
                     )

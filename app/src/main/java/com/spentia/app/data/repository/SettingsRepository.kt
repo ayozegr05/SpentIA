@@ -66,15 +66,13 @@ class SettingsRepository(context: Context) {
 
         val DEFAULT_PACKAGES = setOf(
             TR_PACKAGE,
-            "com.google.android.apps.walletnfcrel",
-            "com.spentia.app" // notificaciones del simulador
+            "com.google.android.apps.walletnfcrel"
         )
 
         /** Apps de pago conocidas para mostrar en el selector de ajustes. */
         val KNOWN_PAYMENT_APPS = listOf(
             TR_PACKAGE to "Trade Republic",
             "com.google.android.apps.walletnfcrel" to "Google Wallet",
-            "com.spentia.app" to "SpentIA (simulador)",
             "com.revolut.revolut" to "Revolut",
             "de.number26.android" to "N26",
             "com.paypal.android.p2pmobile" to "PayPal",
