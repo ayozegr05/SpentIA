@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Restaurant
@@ -74,6 +75,7 @@ object CategoryIcons {
         Entry("work", Icons.Filled.Work),
         Entry("checkroom", Icons.Filled.Checkroom),
         Entry("dry_cleaning", Icons.Filled.DryCleaning),
+        Entry("percent", Icons.Filled.Percent),
         Entry("category", Icons.Filled.Category)
     )
 

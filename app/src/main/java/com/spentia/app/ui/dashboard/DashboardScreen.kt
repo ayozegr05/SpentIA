@@ -1108,7 +1108,12 @@ private fun EditExpenseDialog(
     var merchantText by remember { mutableStateOf(expense.merchant ?: "") }
     var noteText by remember { mutableStateOf(expense.note ?: "") }
     var selectedCategoryId by remember { mutableStateOf(expense.categoryId) }
+    var selectedDateMillis by remember { mutableStateOf(expense.timestamp) }
+    var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1165,6 +1170,9 @@ private fun EditExpenseDialog(
                         }
                     }
                 }
+                TextButton(onClick = { pickingDate = true }) {
+                    Text("Fecha: $dateLabel")
+                }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
@@ -1182,7 +1190,8 @@ private fun EditExpenseDialog(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null },
-                            categoryId = selectedCategoryId
+                            categoryId = selectedCategoryId,
+                            timestamp = selectedDateMillis
                         )
                     )
                 }
@@ -1192,6 +1201,17 @@ private fun EditExpenseDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
     )
+
+    if (pickingDate) {
+        SingleDatePickerDialog(
+            initialMillis = selectedDateMillis,
+            onDismiss = { pickingDate = false },
+            onSelected = {
+                it?.let { millis -> selectedDateMillis = millis }
+                pickingDate = false
+            }
+        )
+    }
 }
 
 private fun createTicketImageUri(context: android.content.Context): Uri {

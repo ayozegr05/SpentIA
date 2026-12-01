@@ -41,6 +41,16 @@ object PaymentCapture {
         if (content.isBlank()) return CaptureResult.Discarded
         if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
+        // Una noti con importe pero sin vocabulario de transacción es
+        // casi seguro marketing ("1.200 ETFs... 1€ de comisión"). Se
+        // eximen las fuentes de texto pelado (Wallet "LIMA&LIMON 2,40€
+        // con Visa Card", simulador) que legitimas no traen verbo.
+        val bareMerchantSource = packageName == "com.spentia.app" ||
+            packageName == "com.google.android.apps.walletnfcrel"
+        if (!bareMerchantSource && !NotificationParser.hasTransactionHint(content)) {
+            return CaptureResult.Discarded
+        }
+
         val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
 
         // PayPal "se ha completado" es ambiguo: puede ser el resumen del

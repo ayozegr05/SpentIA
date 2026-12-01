@@ -68,7 +68,10 @@ object NotificationParser {
         "oferta", "promo", "promoción", "promocion", "consigue",
         "invita", "chollo", "descuento", "cashback", "gratis",
         "sorteo", "premio", "regalo", "condiciones", "date de alta",
-        "contrata", "suscríbete", "suscribete", "publicidad"
+        "contrata", "suscríbete", "suscribete", "publicidad",
+        "custodia", "custodía", "riesgos", "etf", "acciones",
+        "inversión", "inversion", "invierte", "comprar o vender",
+        "tú eliges", "tu eliges", "bróker", "broker"
     )
 
     /** True si el texto huele a marketing y no a un movimiento real. */
@@ -90,6 +93,27 @@ object NotificationParser {
 
     fun isInstallmentPlanTotal(text: String): Boolean =
         planTotalRegex.containsMatchIn(text)
+
+    /**
+     * Vocabulario de movimiento de dinero (ES/EN/DE): una notificación
+     * con importe pero SIN ninguna de estas palabras casi seguro no es
+     * una transacción — es marketing con cifras ("1.200 ETFs... 1€ de
+     * comisión") que colaba como gasto. Con límite de palabra para que
+     * "comprar" no cuente como "compra".
+     */
+    private val transactionHints = listOf(
+        "pago", "pagaste", "compra\\b", "gastaste", "cargo", "bizum",
+        "transferencia", "traspaso", "adeudo", "reintegro", "retirada",
+        "ingreso", "abono", "reembolso", "devoluci", "envia", "recibid",
+        "recibis", "autorizad", "completad", "domiciliaci", "inter[ée]s",
+        "obtuviste", "n[óo]mina", "tarjeta", "cajero",
+        "paid", "payment", "purchase", "spent", "charged", "received",
+        "sent\\b", "transfer\\b", "withdraw", "debit", "refund",
+        "bezahlt", "zahlung", "überweisung", "lastschrift", "abgehoben"
+    ).map { Regex("\\b$it", RegexOption.IGNORE_CASE) }
+
+    fun hasTransactionHint(text: String): Boolean =
+        transactionHints.any { it.containsMatchIn(text) }
 
     private fun normalizeCurrency(raw: String): String = when {
         raw.startsWith("€") || raw.startsWith("EUR", ignoreCase = true) ||

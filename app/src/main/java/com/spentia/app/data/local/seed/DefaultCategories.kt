@@ -15,6 +15,7 @@ object DefaultCategories {
         CategoryEntity(name = "Salud", icon = "local_pharmacy", colorHex = "#43A047"),
         CategoryEntity(name = "Trabajo", icon = "work", colorHex = "#3949AB"),
         CategoryEntity(name = "Ropa", icon = "dry_cleaning", colorHex = "#D81B60"),
+        CategoryEntity(name = "Intereses", icon = "percent", colorHex = "#00ACC1"),
         CategoryEntity(name = "Otros", icon = "category", colorHex = "#546E7A")
     )
 }
