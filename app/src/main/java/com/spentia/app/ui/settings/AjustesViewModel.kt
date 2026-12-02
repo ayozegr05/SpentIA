@@ -17,10 +17,16 @@ class AjustesViewModel(
 
     val packages: StateFlow<Set<String>> = settings.paymentPackages
 
+    val ignoreKeywords: StateFlow<Set<String>> = settings.ignoreKeywords
+
     fun toggle(packageName: String, enabled: Boolean) =
         settings.setPackageEnabled(packageName, enabled)
 
     fun addCustom(packageName: String) = settings.addCustomPackage(packageName)
+
+    fun addIgnore(keyword: String) = settings.addIgnoreKeyword(keyword)
+
+    fun removeIgnore(keyword: String) = settings.removeIgnoreKeyword(keyword)
 
     suspend fun exportBackup(): String = BackupManager.export(app.database)
 

@@ -9,6 +9,8 @@ import android.os.Build
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -161,6 +163,9 @@ fun DashboardScreen(
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
+    sharedImageScan: Uri? = null,
+    sharedImageDelete: Uri? = null,
+    onSharedImageConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -208,6 +213,7 @@ fun DashboardScreen(
     var scanningTicket by remember { mutableStateOf(false) }
     var scannedAnalysis by remember { mutableStateOf<TicketAnalysis?>(null) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var scannedSourceUri by remember { mutableStateOf<Uri?>(null) }
 
     fun processTicketImage(uri: Uri) {
         scope.launch {
@@ -226,6 +232,16 @@ fun DashboardScreen(
         }
     }
 
+    // Imagen compartida a la app desde otra app (p.ej. captura de un
+    // Bizum en Trade Republic): se analiza como ticket directamente.
+    LaunchedEffect(sharedImageScan) {
+        if (sharedImageScan != null) {
+            scannedSourceUri = sharedImageDelete
+            processTicketImage(sharedImageScan)
+            onSharedImageConsumed()
+        }
+    }
+
     val takePictureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { ok ->
@@ -233,10 +249,50 @@ fun DashboardScreen(
         cameraUri = null
     }
 
+    // Cola de imágenes a escanear (multi-selección de galería): se
+    // confirman una a una en orden.
+    var pendingImageUris by remember { mutableStateOf(listOf<Uri>()) }
+
+    fun enqueueImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        pendingImageUris = uris.drop(1)
+        scannedSourceUri = uris.first()
+        processTicketImage(uris.first())
+    }
+
+    fun advanceImageQueue() {
+        val next = pendingImageUris.firstOrNull()
+        pendingImageUris = pendingImageUris.drop(1)
+        if (next != null) {
+            scannedSourceUri = next
+            processTicketImage(next)
+        }
+    }
+
     val pickImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        uri?.let { processTicketImage(it) }
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris -> enqueueImages(uris) }
+
+    // Tras guardar un gasto desde una imagen externa (captura de
+    // pantalla de un Bizum, foto de galería...), Android pregunta si
+    // se quiere eliminar la imagen original.
+    val deleteImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { }
+
+    fun maybeDeleteSourceImage(uri: Uri) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val request = MediaStore.createDeleteRequest(
+                    context.contentResolver, listOf(uri)
+                )
+                deleteImageLauncher.launch(
+                    IntentSenderRequest.Builder(request.intentSender).build()
+                )
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
+        }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -572,13 +628,21 @@ fun DashboardScreen(
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
         Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+        scannedSourceUri?.let {
+            maybeDeleteSourceImage(it)
+            scannedSourceUri = null
+        }
     }
 
     scannedAnalysis?.let { analysis ->
         TicketConfirmDialog(
             analysis = analysis,
             categories = state.categoryList,
-            onDismiss = { scannedAnalysis = null },
+            remainingCount = pendingImageUris.size,
+            onDismiss = {
+                scannedAnalysis = null
+                advanceImageQueue()
+            },
             onSave = { merchant, cents, currency, categoryId, timestamp ->
                 scannedAnalysis = null
                 scope.launch {
@@ -588,6 +652,7 @@ fun DashboardScreen(
                         performTicketSave(merchant, cents, currency, categoryId, timestamp)
                     }
                 }
+                advanceImageQueue()
             }
         )
     }
@@ -1314,6 +1379,7 @@ private fun encodeTicketImage(context: android.content.Context, uri: Uri): Strin
 private fun TicketConfirmDialog(
     analysis: TicketAnalysis,
     categories: List<CategoryEntity>,
+    remainingCount: Int = 0,
     onDismiss: () -> Unit,
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long) -> Unit
 ) {
@@ -1331,7 +1397,14 @@ private fun TicketConfirmDialog(
     var selectedDateMillis by remember {
         mutableStateOf(
             (runCatching {
-                val date = analysis.date?.let { LocalDate.parse(it) }
+                val date = analysis.date?.let {
+                    runCatching { LocalDate.parse(it) }.getOrNull()
+                        ?: runCatching {
+                            LocalDate.parse(
+                                it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
+                            )
+                        }.getOrNull()
+                }
                 val time = analysis.time?.let { LocalTime.parse(it) }
                 date?.atTime(time ?: LocalTime.now())
                     ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
@@ -1346,7 +1419,12 @@ private fun TicketConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Ticket escaneado") },
+        title = {
+            Text(
+                "Ticket escaneado" +
+                    if (remainingCount > 0) " (+$remainingCount)" else ""
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(

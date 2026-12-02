@@ -21,6 +21,24 @@ class SettingsRepository(context: Context) {
     )
     val onboardingDone: StateFlow<Boolean> = _onboardingDone.asStateFlow()
 
+    private val _ignoreKeywords = MutableStateFlow(
+        prefs.getStringSet(KEY_IGNORE, null) ?: DEFAULT_IGNORE_KEYWORDS
+    )
+    val ignoreKeywords: StateFlow<Set<String>> = _ignoreKeywords.asStateFlow()
+
+    fun addIgnoreKeyword(keyword: String) {
+        if (keyword.isBlank()) return
+        val updated = _ignoreKeywords.value + keyword.trim()
+        prefs.edit().putStringSet(KEY_IGNORE, updated).apply()
+        _ignoreKeywords.value = updated
+    }
+
+    fun removeIgnoreKeyword(keyword: String) {
+        val updated = _ignoreKeywords.value - keyword
+        prefs.edit().putStringSet(KEY_IGNORE, updated).apply()
+        _ignoreKeywords.value = updated
+    }
+
     fun setOnboardingDone() {
         prefs.edit().putBoolean(KEY_ONBOARDING, true).apply()
         _onboardingDone.value = true
@@ -53,6 +71,7 @@ class SettingsRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "spentia_settings"
         private const val KEY_PACKAGES = "payment_packages"
+        private const val KEY_IGNORE = "ignore_keywords"
         private const val KEY_ONBOARDING = "onboarding_done"
         private const val TR_PACKAGE = "de.traderepublic.app"
 
@@ -68,6 +87,9 @@ class SettingsRepository(context: Context) {
             TR_PACKAGE,
             "com.google.android.apps.walletnfcrel"
         )
+
+        /** Notis que contengan esto nunca se convierten en movimiento. */
+        val DEFAULT_IGNORE_KEYWORDS = setOf("Saveback")
 
         /** Apps de pago conocidas para mostrar en el selector de ajustes. */
         val KNOWN_PAYMENT_APPS = listOf(

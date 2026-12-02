@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,7 +57,9 @@ fun AjustesScreen(
     viewModel: AjustesViewModel = viewModel(factory = AjustesViewModel.Factory)
 ) {
     val packages by viewModel.packages.collectAsState()
+    val ignoreKeywords by viewModel.ignoreKeywords.collectAsState()
     var customPackage by remember { mutableStateOf("") }
+    var newIgnoreKeyword by remember { mutableStateOf("") }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -176,6 +179,51 @@ fun AjustesScreen(
                             customPackage = ""
                         },
                         enabled = customPackage.isNotBlank()
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Añadir")
+                    }
+                }
+            }
+
+            item {
+                Text("Palabras ignoradas", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Las notificaciones que contengan estas palabras no se " +
+                        "convierten en gasto ni ingreso. Útil para publi, " +
+                        "Saveback o transferencias entre tus propias cuentas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ignoreKeywords.forEach { keyword ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(keyword, style = MaterialTheme.typography.bodyMedium)
+                        IconButton(onClick = { viewModel.removeIgnore(keyword) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Quitar")
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newIgnoreKeyword,
+                        onValueChange = { newIgnoreKeyword = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("ej. tu nombre o la palabra de la publi") },
+                        singleLine = true
+                    )
+                    IconButton(
+                        onClick = {
+                            viewModel.addIgnore(newIgnoreKeyword)
+                            newIgnoreKeyword = ""
+                        },
+                        enabled = newIgnoreKeyword.isNotBlank()
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Añadir")
                     }

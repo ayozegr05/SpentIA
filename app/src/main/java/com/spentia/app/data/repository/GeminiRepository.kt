@@ -8,8 +8,10 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.remote.Content
 import com.spentia.app.data.remote.GenerateContentRequest
 import com.spentia.app.data.remote.GeminiClient
+import com.spentia.app.data.remote.GenerateContentResponse
 import com.spentia.app.data.remote.InlineData
 import com.spentia.app.data.remote.Part
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -22,6 +24,30 @@ class GeminiRepository(
 
     private val dateFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("dd/MM HH:mm")
+
+    private val modelChain = listOf(
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash"
+    )
+
+    private suspend fun generateWithFallback(
+        request: GenerateContentRequest
+    ): GenerateContentResponse {
+        var lastError: Exception? = null
+        modelChain.forEachIndexed { index, model ->
+            try {
+                return GeminiClient.api.generateContent(
+                    BuildConfig.GEMINI_API_KEY, model, request
+                )
+            } catch (e: Exception) {
+                lastError = e
+                if (index < modelChain.lastIndex) delay(400L * (index + 1))
+            }
+        }
+        throw lastError ?: IllegalStateException("Todos los modelos fallaron")
+    }
 
     suspend fun ask(question: String): String {
         if (BuildConfig.GEMINI_API_KEY.isBlank()) {
@@ -44,7 +70,7 @@ class GeminiRepository(
                     )
                 )
             )
-            val response = GeminiClient.api.generateContent(BuildConfig.GEMINI_API_KEY, request)
+            val response = generateWithFallback(request)
             response.candidates
                 ?.firstOrNull()?.content?.parts
                 ?.firstOrNull()?.text
@@ -79,8 +105,12 @@ class GeminiRepository(
                 "\"date\": \"YYYY-MM-DD o null\", \"time\": \"HH:MM en 24h o null\", " +
                 "\"category\": \"una de estas: " +
                 "$categoryNames o null\"}. Si un campo no es legible, usa null. " +
-                "Para date: si el ticket no muestra el año impreso, usa el año " +
-                "${LocalDate.now().year} (el actual); nunca inventes un año distinto."
+                "Para date: es la fecha de COMPRA/emisión del ticket (suele estar " +
+                "junto al total o a la hora). IGNORA fechas de caducidad de la " +
+                "tarjeta, promociones o programas de fidelidad. Si el ticket no " +
+                "muestra el año impreso, usa el año ${LocalDate.now().year} " +
+                "(el actual); nunca inventes un año distinto. Si no hay fecha " +
+                "clara de compra, usa null, no inventes."
 
         return try {
             val request = GenerateContentRequest(
@@ -94,7 +124,7 @@ class GeminiRepository(
                     )
                 )
             )
-            val response = GeminiClient.api.generateContent(BuildConfig.GEMINI_API_KEY, request)
+            val response = generateWithFallback(request)
             val text = response.candidates
                 ?.firstOrNull()?.content?.parts
                 ?.firstOrNull { it.text != null }?.text

@@ -1,6 +1,8 @@
 package com.spentia.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +25,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,11 +39,18 @@ import com.spentia.app.ui.onboarding.OnboardingScreen
 import com.spentia.app.ui.rules.RulesScreen
 import com.spentia.app.ui.settings.AjustesScreen
 import com.spentia.app.ui.theme.SpentIATheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private val highlightExpenseId = mutableLongStateOf(-1L)
     private val openAddExpense = mutableStateOf(false)
+
+    /** Imagen compartida a la app: copia local para analizar + original para borrar. */
+    private val sharedImage = mutableStateOf<Pair<Uri, Uri>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -54,7 +64,9 @@ class MainActivity : ComponentActivity() {
                     SpentIARoot(
                         highlightExpenseId = highlightExpenseId.longValue,
                         openAddExpense = openAddExpense.value,
-                        onAddExpenseOpened = { openAddExpense.value = false }
+                        onAddExpenseOpened = { openAddExpense.value = false },
+                        sharedImage = sharedImage.value,
+                        onSharedImageConsumed = { sharedImage.value = null }
                     )
                 } else {
                     OnboardingScreen(onFinish = { app.settingsRepository.setOnboardingDone() })
@@ -75,6 +87,35 @@ class MainActivity : ComponentActivity() {
             intent.getLongExtra(com.spentia.app.core.CaptureNotifier.EXTRA_EXPENSE_ID, -1L)
         if (expenseId > 0) highlightExpenseId.longValue = expenseId
         if (intent.action == ACTION_ADD_EXPENSE) openAddExpense.value = true
+        if (intent.action == Intent.ACTION_SEND &&
+            intent.type?.startsWith("image/") == true
+        ) {
+            val source = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            // El permiso de lectura de la URI es temporal: se copia a caché.
+            source?.let { uri ->
+                lifecycleScope.launch {
+                    copySharedImage(uri)?.let { local ->
+                        sharedImage.value = local to uri
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun copySharedImage(source: Uri): Uri? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(cacheDir, "shared").apply { mkdirs() }
+            val file = File(dir, "shared_${System.currentTimeMillis()}.jpg")
+            contentResolver.openInputStream(source)?.use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            } ?: return@runCatching null
+            Uri.fromFile(file)
+        }.getOrNull()
     }
 
     companion object {
@@ -86,14 +127,16 @@ class MainActivity : ComponentActivity() {
 fun SpentIARoot(
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
-    onAddExpenseOpened: () -> Unit = {}
+    onAddExpenseOpened: () -> Unit = {},
+    sharedImage: Pair<Uri, Uri>? = null,
+    onSharedImageConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
 
-    // Entradas externas (noti de captura, tile, shortcut): vuelven al
-    // dashboard aunque haya una subpantalla encima.
-    LaunchedEffect(highlightExpenseId, openAddExpense) {
-        if (highlightExpenseId > 0 || openAddExpense) {
+    // Entradas externas (noti de captura, tile, shortcut, imagen
+    // compartida): vuelven al dashboard aunque haya subpantalla encima.
+    LaunchedEffect(highlightExpenseId, openAddExpense, sharedImage) {
+        if (highlightExpenseId > 0 || openAddExpense || sharedImage != null) {
             navController.popBackStack(Screen.Dashboard.route, inclusive = false)
         }
     }
@@ -140,7 +183,10 @@ fun SpentIARoot(
                     onOpenSettings = { navController.navigate(Screen.Ajustes.route) },
                     highlightExpenseId = highlightExpenseId,
                     openAddExpense = openAddExpense,
-                    onAddExpenseOpened = onAddExpenseOpened
+                    onAddExpenseOpened = onAddExpenseOpened,
+                    sharedImageScan = sharedImage?.first,
+                    sharedImageDelete = sharedImage?.second,
+                    onSharedImageConsumed = onSharedImageConsumed
                 )
             }
             composable(Screen.Rules.route) {

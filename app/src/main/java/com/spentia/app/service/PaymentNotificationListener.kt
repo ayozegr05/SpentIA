@@ -44,7 +44,11 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
-            when (val result = PaymentCapture.process(db, sbn.packageName, title, text)) {
+            when (
+                val result = PaymentCapture.process(
+                    db, sbn.packageName, title, text, settings.ignoreKeywords.value
+                )
+            ) {
                 is PaymentCapture.CaptureResult.Inserted -> {
                     CaptureNotifier.notify(applicationContext, result.expense)
                     BudgetAlerts.checkAndNotify(applicationContext, db, result.expense)

@@ -36,12 +36,18 @@ object PaymentCapture {
         db: SpentIADatabase,
         packageName: String,
         title: String?,
-        text: String?
+        text: String?,
+        ignoreKeywords: Set<String> = emptySet()
     ): CaptureResult {
         // Las notis propias (avisos "Nuevo gasto...") nunca se procesan.
         if (packageName == "com.spentia.app") return CaptureResult.Discarded
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return CaptureResult.Discarded
+        // Palabras ignoradas por el usuario (Saveback, transferencias
+        // entre cuentas propias, publi recurrente...).
+        if (ignoreKeywords.any { content.contains(it, ignoreCase = true) }) {
+            return CaptureResult.Discarded
+        }
         if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
         // Una noti con importe pero sin vocabulario de transacción es
@@ -165,14 +171,23 @@ object PaymentCapture {
         RegexOption.IGNORE_CASE
     )
 
+    /** Revolut/otros: "Ayoze Gomez Rosa te ha enviado dinero" → remitente. */
+    private val senderRegex = Regex(
+        """((?:[A-ZÁÉÍÓÚÑ][\p{L}.'\-]*\s+){1,4})te ha enviado""",
+        RegexOption.IGNORE_CASE
+    )
+
     /**
      * Heurística para sacar el comercio del texto cuando no hay regla:
-     * primero el formato propio de PayPal; si no, "en MERCADONA",
-     * "at TESCO", "de GOMEZ ROSA".
+     * primero el formato propio de PayPal, luego el remitente de una
+     * transferencia recibida; si no, "en MERCADONA", "at TESCO",
+     * "de GOMEZ ROSA".
      */
     private fun extractMerchant(content: String): String? =
         paypalMerchantRegex.find(content)
             ?.groupValues?.get(1)?.trim()?.take(40)
+            ?: senderRegex.find(content)
+                ?.groupValues?.get(1)?.trim()?.take(40)
             ?: Regex(
                 """(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
                 RegexOption.IGNORE_CASE

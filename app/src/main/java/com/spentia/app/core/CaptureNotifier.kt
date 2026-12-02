@@ -47,7 +47,10 @@ object CaptureNotifier {
             if (isIncome) "+" else "-",
             expense.amountCents / 100.0
         )
-        val merchant = expense.merchant ?: expense.sourcePackage
+        val merchant = expense.merchant
+            ?: com.spentia.app.data.repository.SettingsRepository.KNOWN_PAYMENT_APPS
+                .firstOrNull { it.first == expense.sourcePackage }?.second
+            ?: expense.sourcePackage
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)

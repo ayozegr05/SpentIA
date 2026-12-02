@@ -5,6 +5,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 data class InlineData(
@@ -33,9 +34,10 @@ data class GenerateContentResponse(val candidates: List<Candidate>? = null)
 
 interface GeminiApi {
 
-    @POST("v1beta/models/gemini-3.1-flash-lite:generateContent")
+    @POST("v1beta/models/{model}:generateContent")
     suspend fun generateContent(
         @Query("key") apiKey: String,
+        @Path("model") model: String,
         @Body request: GenerateContentRequest
     ): GenerateContentResponse
 }
