@@ -39,7 +39,8 @@ class GeminiRepository(
         modelChain.forEachIndexed { index, model ->
             try {
                 return GeminiClient.api.generateContent(
-                    BuildConfig.GEMINI_API_KEY, model, request
+                    "v1beta/models/$model:generateContent",
+                    BuildConfig.GEMINI_API_KEY, request
                 )
             } catch (e: Exception) {
                 lastError = e
