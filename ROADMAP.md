@@ -66,3 +66,5 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Soporte para más apps de pago/banca (Samsung Pay, Wise, Vivid, Bnext + parser reforzado para formatos de bancos españoles: "Compra en X por Y€", Bizum, cargos con tarjeta ••NNNN)
 - [x] Escaneo de tickets con foto + Gemini Vision (cámara/galería → JSON estructurado → confirmar y guardar)
 - [ ] Sincronización opcional en la nube (cifrada) — Supabase/Firebase como candidatos
+- [ ] "Mis tarjetas" en Ajustes — tarjetas configurables por banco (nombre + icono de marca), cada una genera su tarjetita en el selector de medio de pago (hoy fijo: Trade Republic)
+- [ ] Fallback a Groq como cerebro alternativo si la cadena de modelos Gemini agota el free tier

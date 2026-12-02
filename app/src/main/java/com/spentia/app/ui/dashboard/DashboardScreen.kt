@@ -1112,14 +1112,17 @@ private data class SourceOption(
 
 private val PAY_METHOD_OPTIONS = listOf(
     SourceOption(
-        "tarjeta", "Trade Republic", Icons.Default.CreditCard,
+        "tarjeta", "Tarjeta", Icons.Default.CreditCard,
         iconRes = R.drawable.ic_trade_republic
     ),
     SourceOption(
         "bizum", "Bizum", Icons.Default.PhoneAndroid,
         iconRes = R.drawable.ic_bizum
     ),
-    SourceOption("efectivo", "Efectivo", Icons.Default.Payments)
+    SourceOption(
+        "efectivo", "Efectivo", Icons.Default.Payments,
+        iconRes = R.drawable.ic_efectivo
+    )
 )
 
 private val TICKET_SOURCE_OPTIONS = listOf(
@@ -1194,7 +1197,7 @@ private fun sourceLabel(expense: ExpenseEntity): String? {
             if (expense.merchant.equals("Ticket escaneado", ignoreCase = true)) null
             else "Ticket"
         "manual" -> "Manual"
-        "tarjeta" -> "Trade Republic"
+        "tarjeta" -> "Tarjeta"
         "bizum" -> "Bizum"
         "efectivo" -> "Efectivo"
         else -> SettingsRepository.KNOWN_PAYMENT_APPS
@@ -1307,10 +1310,19 @@ private fun EditExpenseDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (expense == null) "Añadir gasto" else "Editar gasto") },
+        title = {
+            Text(
+                if (expense == null) "Añadir gasto" else "Editar gasto",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     FilterChip(
                         selected = type == ExpenseType.EXPENSE,
                         onClick = { type = ExpenseType.EXPENSE },
@@ -1538,7 +1550,9 @@ private fun TicketConfirmDialog(
         title = {
             Text(
                 "Ticket escaneado" +
-                    if (remainingCount > 0) " (+$remainingCount)" else ""
+                    if (remainingCount > 0) " (+$remainingCount)" else "",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
             )
         },
         text = {
