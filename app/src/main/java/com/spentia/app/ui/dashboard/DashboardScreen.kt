@@ -264,9 +264,15 @@ fun DashboardScreen(
     // Cola de imágenes a escanear (multi-selección de galería): se
     // confirman una a una en orden.
     var pendingImageUris by remember { mutableStateOf(listOf<Uri>()) }
+    var scanTotal by remember { mutableStateOf(0) }
+    var scanIndex by remember { mutableStateOf(0) }
+    var scanSaved by remember { mutableStateOf(0) }
 
     fun enqueueImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        scanTotal = uris.size
+        scanIndex = 1
+        scanSaved = 0
         pendingImageUris = uris.drop(1)
         scannedSourceUri = uris.first()
         processTicketImage(uris.first())
@@ -276,8 +282,16 @@ fun DashboardScreen(
         val next = pendingImageUris.firstOrNull()
         pendingImageUris = pendingImageUris.drop(1)
         if (next != null) {
+            scanIndex++
             scannedSourceUri = next
             processTicketImage(next)
+        } else if (scanTotal > 1) {
+            Toast.makeText(
+                context,
+                "Cola terminada: $scanSaved de $scanTotal guardadas",
+                Toast.LENGTH_LONG
+            ).show()
+            scanTotal = 0
         }
     }
 
@@ -299,15 +313,22 @@ fun DashboardScreen(
             )
         }
         val ok = runCatching {
+            // Las URIs del selector de fotos (content://media/picker/...)
+            // hay que resolverlas a su URI real de MediaStore para borrar.
+            val target = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                MediaStore.getMediaUri(context, uri) ?: uri
+            else uri
             try {
-                context.contentResolver.delete(uri, null, null)
+                if (context.contentResolver.delete(target, null, null) == 0) {
+                    throw IllegalStateException("delete devolvió 0 filas")
+                }
             } catch (e: RecoverableSecurityException) {
                 launchConsent(e.userAction.actionIntent.intentSender)
             } catch (e: SecurityException) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     launchConsent(
                         MediaStore.createDeleteRequest(
-                            context.contentResolver, listOf(uri)
+                            context.contentResolver, listOf(target)
                         ).intentSender
                     )
                 } else {
@@ -626,14 +647,41 @@ fun DashboardScreen(
     if (scanningTicket) {
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("Analizando ticket…") },
+            title = {
+                Text(
+                    if (scanTotal > 1) "Leyendo ticket $scanIndex de $scanTotal…"
+                    else "Analizando ticket…",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            },
             text = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator()
-                    Text("Gemini está leyendo el ticket")
+                if (scanTotal > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        repeat(scanTotal) { i ->
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .background(
+                                        when {
+                                            i < scanIndex - 1 -> Color(0xFF2E7D32)
+                                            i == scanIndex - 1 -> Color(0xFF81C784)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                        RoundedCornerShape(3.dp)
+                                    )
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        Text("Gemini está leyendo el ticket")
+                    }
                 }
             },
             confirmButton = {}
@@ -662,6 +710,7 @@ fun DashboardScreen(
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
         Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+        scanSaved++
         sourceUri?.let { maybeDeleteSourceImage(it) }
     }
 
