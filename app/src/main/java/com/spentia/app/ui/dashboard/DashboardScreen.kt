@@ -771,7 +771,7 @@ fun DashboardScreen(
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
-            note = if (source == "ticket-scan") null else "Escaneado de captura",
+            note = null,
             sourcePackage = source
         )
         val monthDiff = ChronoUnit.MONTHS.between(
