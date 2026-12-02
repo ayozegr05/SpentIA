@@ -1,6 +1,8 @@
 package com.spentia.app.ui.dashboard
 
 import android.Manifest
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -32,15 +34,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
@@ -55,6 +64,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -281,17 +292,30 @@ fun DashboardScreen(
     ) { }
 
     fun maybeDeleteSourceImage(uri: Uri) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val request = MediaStore.createDeleteRequest(
-                    context.contentResolver, listOf(uri)
-                )
-                deleteImageLauncher.launch(
-                    IntentSenderRequest.Builder(request.intentSender).build()
-                )
-            } else {
+        fun launchConsent(intentSender: IntentSender) {
+            deleteImageLauncher.launch(
+                IntentSenderRequest.Builder(intentSender).build()
+            )
+        }
+        val ok = runCatching {
+            try {
                 context.contentResolver.delete(uri, null, null)
+            } catch (e: RecoverableSecurityException) {
+                launchConsent(e.userAction.actionIntent.intentSender)
+            } catch (e: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    launchConsent(
+                        MediaStore.createDeleteRequest(
+                            context.contentResolver, listOf(uri)
+                        ).intentSender
+                    )
+                } else {
+                    throw e
+                }
             }
+        }.isSuccess
+        if (!ok) {
+            Toast.makeText(context, "No se pudo borrar la imagen", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -617,10 +641,19 @@ fun DashboardScreen(
 
     var pendingDupSave by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    fun performTicketSave(merchant: String, cents: Long, currency: String, categoryId: Long?, timestamp: Long) {
+    fun performTicketSave(
+        merchant: String,
+        cents: Long,
+        currency: String,
+        categoryId: Long?,
+        timestamp: Long,
+        source: String,
+        sourceUri: Uri?
+    ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
-            note = "Escaneado de ticket"
+            note = "Escaneado de ticket",
+            sourcePackage = source
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -628,10 +661,7 @@ fun DashboardScreen(
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
         Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
-        scannedSourceUri?.let {
-            maybeDeleteSourceImage(it)
-            scannedSourceUri = null
-        }
+        sourceUri?.let { maybeDeleteSourceImage(it) }
     }
 
     scannedAnalysis?.let { analysis ->
@@ -641,15 +671,26 @@ fun DashboardScreen(
             remainingCount = pendingImageUris.size,
             onDismiss = {
                 scannedAnalysis = null
+                scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source ->
+                val imageUri = scannedSourceUri
+                scannedSourceUri = null
                 scannedAnalysis = null
                 scope.launch {
                     if (viewModel.isDuplicateExpense(merchant, cents, timestamp)) {
-                        pendingDupSave = { performTicketSave(merchant, cents, currency, categoryId, timestamp) }
+                        pendingDupSave = {
+                            performTicketSave(
+                                merchant, cents, currency, categoryId,
+                                timestamp, source, imageUri
+                            )
+                        }
                     } else {
-                        performTicketSave(merchant, cents, currency, categoryId, timestamp)
+                        performTicketSave(
+                            merchant, cents, currency, categoryId,
+                            timestamp, source, imageUri
+                        )
                     }
                 }
                 advanceImageQueue()
@@ -1061,13 +1102,58 @@ private fun mergeDateKeepingTime(dateMillis: Long, timeSourceMillis: Long): Long
  * Nombre legible del origen: el banco que lo financia, más el método
  * entre paréntesis cuando difiere — "Trade Republic (PayPal)".
  */
+private data class SourceOption(
+    val value: String,
+    val label: String,
+    val icon: ImageVector
+)
+
+private val PAY_METHOD_OPTIONS = listOf(
+    SourceOption("tarjeta", "Trade Republic", Icons.Default.CreditCard),
+    SourceOption("bizum", "Bizum", Icons.Default.PhoneAndroid),
+    SourceOption("efectivo", "Efectivo", Icons.Default.Payments)
+)
+
+private val TICKET_SOURCE_OPTIONS = listOf(
+    SourceOption("ticket-scan", "Ticket", Icons.Default.Receipt)
+) + PAY_METHOD_OPTIONS
+
+@Composable
+private fun SourceChipRow(
+    options: List<SourceOption>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState())
+    ) {
+        options.forEach { opt ->
+            FilterChip(
+                selected = selected == opt.value,
+                onClick = { onSelect(opt.value) },
+                label = { Text(opt.label) },
+                leadingIcon = {
+                    Icon(
+                        imageVector =
+                            if (selected == opt.value) Icons.Default.Check
+                            else opt.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(FilterChipDefaults.IconSize)
+                    )
+                }
+            )
+        }
+    }
+}
+
 private fun sourceLabel(expense: ExpenseEntity): String? {
     val base = when (expense.sourcePackage) {
         "ticket-scan" ->
             if (expense.merchant.equals("Ticket escaneado", ignoreCase = true)) null
             else "Ticket"
         "manual" -> "Manual"
-        "tarjeta" -> "Tarjeta"
+        "tarjeta" -> "Trade Republic"
         "bizum" -> "Bizum"
         "efectivo" -> "Efectivo"
         else -> SettingsRepository.KNOWN_PAYMENT_APPS
@@ -1196,19 +1282,7 @@ private fun EditExpenseDialog(
                     )
                 }
                 if (expense == null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "tarjeta" to "Tarjeta",
-                            "bizum" to "Bizum",
-                            "efectivo" to "Efectivo"
-                        ).forEach { (value, label) ->
-                            FilterChip(
-                                selected = source == value,
-                                onClick = { source = value },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
+                    SourceChipRow(PAY_METHOD_OPTIONS, source) { source = it }
                 }
                 OutlinedTextField(
                     value = amountText,
@@ -1381,7 +1455,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -1412,6 +1486,7 @@ private fun TicketConfirmDialog(
                 .coerceAtMost(System.currentTimeMillis())
         )
     }
+    var source by remember { mutableStateOf("ticket-scan") }
     var pickingDate by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
@@ -1427,6 +1502,7 @@ private fun TicketConfirmDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SourceChipRow(TICKET_SOURCE_OPTIONS, source) { source = it }
                 OutlinedTextField(
                     value = merchant,
                     onValueChange = { merchant = it },
@@ -1513,7 +1589,8 @@ private fun TicketConfirmDialog(
                         cents,
                         currency,
                         selectedCategory?.id,
-                        timestamp
+                        timestamp,
+                        source
                     )
                 }
             }) { Text("Guardar") }

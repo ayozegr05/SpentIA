@@ -248,7 +248,8 @@ class DashboardViewModel(
         currency: String,
         categoryId: Long?,
         timestamp: Long,
-        note: String?
+        note: String?,
+        sourcePackage: String = "ticket-scan"
     ) = viewModelScope.launch {
         expenseRepository.add(
             ExpenseEntity(
@@ -256,7 +257,7 @@ class DashboardViewModel(
                 currency = currency,
                 merchant = merchant.ifBlank { "Ticket escaneado" },
                 categoryId = categoryId,
-                sourcePackage = "ticket-scan",
+                sourcePackage = sourcePackage,
                 rawText = null,
                 timestamp = timestamp,
                 note = note
