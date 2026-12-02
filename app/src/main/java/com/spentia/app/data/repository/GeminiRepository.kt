@@ -115,8 +115,11 @@ class GeminiRepository(
                 "junto al total o a la hora). IGNORA fechas de caducidad de la " +
                 "tarjeta, promociones o programas de fidelidad. Si el ticket no " +
                 "muestra el año impreso, usa el año ${LocalDate.now().year} " +
-                "(el actual); nunca inventes un año distinto. Si no hay fecha " +
-                "clara de compra, usa null, no inventes."
+                "(el actual); nunca inventes un año distinto. HOY es " +
+                "${LocalDate.now()}: si la imagen dice \"Hoy\" usa esa fecha, " +
+                "si dice \"Ayer\" usa el día anterior, y si muestra solo día y " +
+                "mes, usa ese día y mes. Nunca devuelvas una fecha posterior a " +
+                "hoy. Si no hay fecha clara de compra, usa null, no inventes."
 
         return try {
             val request = GenerateContentRequest(

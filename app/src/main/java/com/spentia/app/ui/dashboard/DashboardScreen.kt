@@ -58,7 +58,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -274,39 +273,19 @@ fun DashboardScreen(
     var scanSaved by remember { mutableStateOf(0) }
 
     // Tras guardar un gasto desde una imagen externa (captura de
-    // pantalla de un Bizum, foto de galería...), Android pregunta si
-    // se quiere mover la imagen original a la papelera (recuperable).
-    // En multi-escaneo se acumulan las fotos guardadas y se mandan a
-    // papelera en UN solo diálogo al terminar la cola (el launcher solo
-    // admite una petición pendiente).
-    val pendingTrashUris = mutableListOf<Uri>()
-    var lastTrashCount by remember { mutableStateOf(0) }
-    var lastBatchSaved by remember { mutableStateOf(-1) }
+    // pantalla de un Bizum, foto de galería...), Android pregunta con su
+    // diálogo si mover la foto original a la papelera (recuperable).
+    // En multi-escaneo se pregunta foto a foto y la cola NO avanza hasta
+    // responder (el launcher solo admite una petición pendiente). Al
+    // terminar todo: aviso de gastos guardados + aviso de fotos a papelera.
+    var scanTrashed by remember { mutableStateOf(0) }
+    var trashAnswered by remember { mutableStateOf(0) }
 
     val deleteImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        when {
-            lastBatchSaved >= 0 && result.resultCode == Activity.RESULT_OK -> {
-                Toast.makeText(
-                    context, "$lastBatchSaved gastos guardados", Toast.LENGTH_LONG
-                ).show()
-                Toast.makeText(
-                    context,
-                    "$lastTrashCount fotos movidas a la papelera",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            lastBatchSaved >= 0 ->
-                Toast.makeText(
-                    context, "$lastBatchSaved gastos guardados", Toast.LENGTH_LONG
-                ).show()
-            result.resultCode == Activity.RESULT_OK ->
-                Toast.makeText(
-                    context, "Foto movida a la papelera", Toast.LENGTH_SHORT
-                ).show()
-        }
-        if (lastBatchSaved >= 0) lastBatchSaved = -1
+        if (result.resultCode == Activity.RESULT_OK) scanTrashed++
+        trashAnswered++
     }
 
     // Las URIs del selector de fotos (content://media/picker/...) hay
@@ -327,21 +306,20 @@ fun DashboardScreen(
         return uri
     }
 
-    fun maybeTrashSourceImages(uris: List<Uri>, batchSaved: Int = -1) {
+    // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
+    fun requestTrash(uri: Uri): Boolean {
         val err = runCatching {
-            val targets = uris.map { resolveMediaUri(it) }
+            val target = resolveMediaUri(uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                lastTrashCount = targets.size
-                lastBatchSaved = batchSaved
                 val request = MediaStore.createTrashRequest(
-                    context.contentResolver, targets, true
+                    context.contentResolver, listOf(target), true
                 )
                 deleteImageLauncher.launch(
                     IntentSenderRequest.Builder(request.intentSender).build()
                 )
-            } else {
-                targets.forEach { context.contentResolver.delete(it, null, null) }
+                return true
             }
+            if (context.contentResolver.delete(target, null, null) > 0) scanTrashed++
         }.exceptionOrNull()
         if (err != null) {
             Toast.makeText(
@@ -350,6 +328,28 @@ fun DashboardScreen(
                 Toast.LENGTH_LONG
             ).show()
         }
+        return false
+    }
+
+    fun finishScan() {
+        if (scanSaved > 0) {
+            Toast.makeText(
+                context,
+                if (scanSaved == 1) "Gasto guardado" else "$scanSaved gastos guardados",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        if (scanTrashed > 0) {
+            Toast.makeText(
+                context,
+                if (scanTrashed == 1) "Foto movida a la papelera"
+                else "$scanTrashed fotos movidas a la papelera",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        scanTotal = 0
+        scanSaved = 0
+        scanTrashed = 0
     }
 
     fun enqueueImages(uris: List<Uri>) {
@@ -357,6 +357,7 @@ fun DashboardScreen(
         scanTotal = uris.size
         scanIndex = 1
         scanSaved = 0
+        scanTrashed = 0
         pendingImageUris = uris.drop(1)
         scannedSourceUri = uris.first()
         processTicketImage(uris.first())
@@ -369,17 +370,14 @@ fun DashboardScreen(
             scanIndex++
             scannedSourceUri = next
             processTicketImage(next)
-        } else if (scanTotal > 1) {
-            if (pendingTrashUris.isNotEmpty()) {
-                maybeTrashSourceImages(pendingTrashUris.toList(), scanSaved)
-                pendingTrashUris.clear()
-            } else {
-                Toast.makeText(
-                    context, "$scanSaved gastos guardados", Toast.LENGTH_LONG
-                ).show()
-            }
-            scanTotal = 0
+        } else {
+            finishScan()
         }
+    }
+
+    // Respondido el diálogo de papelera → sigue la cola.
+    LaunchedEffect(trashAnswered) {
+        if (trashAnswered > 0) advanceImageQueue()
     }
 
     val pickImageLauncher = rememberLauncherForActivityResult(
@@ -769,9 +767,7 @@ fun DashboardScreen(
         categoryId: Long?,
         timestamp: Long,
         source: String,
-        sourceUri: Uri?,
-        inBatch: Boolean = false,
-        trashPhoto: Boolean = true
+        sourceUri: Uri?
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
@@ -783,14 +779,8 @@ fun DashboardScreen(
             YearMonth.now()
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
-        if (!inBatch) {
-            Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
-        }
         scanSaved++
-        if (trashPhoto) sourceUri?.let {
-            if (inBatch) pendingTrashUris.add(it)
-            else maybeTrashSourceImages(listOf(it))
-        }
+        if (sourceUri == null || !requestTrash(sourceUri)) advanceImageQueue()
     }
 
     scannedAnalysis?.let { analysis ->
@@ -803,9 +793,8 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, trashPhoto ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source ->
                 val imageUri = scannedSourceUri
-                val inBatch = scanTotal > 1
                 scannedSourceUri = null
                 scannedAnalysis = null
                 scope.launch {
@@ -813,16 +802,14 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, inBatch, trashPhoto
+                                timestamp, source, imageUri
                             )
-                            advanceImageQueue()
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, inBatch, trashPhoto
+                            timestamp, source, imageUri
                         )
-                        advanceImageQueue()
                     }
                 }
             }
@@ -1644,7 +1631,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, trashPhoto: Boolean) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -1676,7 +1663,6 @@ private fun TicketConfirmDialog(
         )
     }
     var source by remember { mutableStateOf("ticket-scan") }
-    var trashPhoto by remember { mutableStateOf(true) }
     var pickingDate by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
@@ -1762,18 +1748,6 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { trashPhoto = !trashPhoto }
-                ) {
-                    Checkbox(
-                        checked = trashPhoto,
-                        onCheckedChange = { trashPhoto = it }
-                    )
-                    Text("Mover la foto a la papelera")
-                }
             }
         },
         confirmButton = {
@@ -1794,8 +1768,7 @@ private fun TicketConfirmDialog(
                         currency,
                         selectedCategory?.id,
                         timestamp,
-                        source,
-                        trashPhoto
+                        source
                     )
                 }
             }) { Text("Guardar") }
