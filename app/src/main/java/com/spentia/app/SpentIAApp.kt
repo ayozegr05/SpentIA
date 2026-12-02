@@ -7,8 +7,14 @@ import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.MerchantRuleRepository
 import com.spentia.app.data.repository.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class SpentIAApp : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val database by lazy { SpentIADatabase.get(this) }
     val expenseRepository by lazy { ExpenseRepository(database.expenseDao()) }
@@ -16,4 +22,9 @@ class SpentIAApp : Application() {
     val categoryRepository by lazy { CategoryRepository(database, database.categoryDao()) }
     val settingsRepository by lazy { SettingsRepository(this) }
     val geminiRepository by lazy { GeminiRepository(expenseRepository, categoryRepository) }
+
+    override fun onCreate() {
+        super.onCreate()
+        appScope.launch { database.expenseDao().clearLegacyScanNotes() }
+    }
 }

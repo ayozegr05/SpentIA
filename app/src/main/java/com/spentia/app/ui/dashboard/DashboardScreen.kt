@@ -277,49 +277,40 @@ fun DashboardScreen(
     var scanIndex by remember { mutableStateOf(0) }
     var scanSaved by remember { mutableStateOf(0) }
 
-    fun enqueueImages(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        scanTotal = uris.size
-        scanIndex = 1
-        scanSaved = 0
-        pendingImageUris = uris.drop(1)
-        scannedSourceUri = uris.first()
-        processTicketImage(uris.first())
-    }
-
-    fun advanceImageQueue() {
-        val next = pendingImageUris.firstOrNull()
-        pendingImageUris = pendingImageUris.drop(1)
-        if (next != null) {
-            scanIndex++
-            scannedSourceUri = next
-            processTicketImage(next)
-        } else if (scanTotal > 1) {
-            Toast.makeText(
-                context,
-                if (scanSaved == scanTotal) "$scanSaved gastos guardados"
-                else "Cola terminada: $scanSaved de $scanTotal guardadas",
-                Toast.LENGTH_LONG
-            ).show()
-            scanTotal = 0
-        }
-    }
-
-    val pickImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris -> enqueueImages(uris) }
-
     // Tras guardar un gasto desde una imagen externa (captura de
     // pantalla de un Bizum, foto de galería...), Android pregunta si
     // se quiere mover la imagen original a la papelera (recuperable).
+    // En multi-escaneo se acumulan las fotos guardadas y se mandan a
+    // papelera en UN solo diálogo al terminar la cola (el launcher solo
+    // admite una petición pendiente).
+    val pendingTrashUris = mutableListOf<Uri>()
+    var lastTrashCount by remember { mutableStateOf(0) }
+    var lastBatchSaved by remember { mutableStateOf(-1) }
+
     val deleteImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            Toast.makeText(
-                context, "Foto movida a la papelera", Toast.LENGTH_SHORT
-            ).show()
+        when {
+            lastBatchSaved >= 0 && result.resultCode == Activity.RESULT_OK -> {
+                Toast.makeText(
+                    context, "$lastBatchSaved gastos guardados", Toast.LENGTH_LONG
+                ).show()
+                Toast.makeText(
+                    context,
+                    "$lastTrashCount fotos movidas a la papelera",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            lastBatchSaved >= 0 ->
+                Toast.makeText(
+                    context, "$lastBatchSaved gastos guardados", Toast.LENGTH_LONG
+                ).show()
+            result.resultCode == Activity.RESULT_OK ->
+                Toast.makeText(
+                    context, "Foto movida a la papelera", Toast.LENGTH_SHORT
+                ).show()
         }
+        if (lastBatchSaved >= 0) lastBatchSaved = -1
     }
 
     // Las URIs del selector de fotos (content://media/picker/...) hay
@@ -340,18 +331,20 @@ fun DashboardScreen(
         return uri
     }
 
-    fun maybeDeleteSourceImage(uri: Uri) {
+    fun maybeTrashSourceImages(uris: List<Uri>, batchSaved: Int = -1) {
         val err = runCatching {
-            val target = resolveMediaUri(uri)
+            val targets = uris.map { resolveMediaUri(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lastTrashCount = targets.size
+                lastBatchSaved = batchSaved
                 val request = MediaStore.createTrashRequest(
-                    context.contentResolver, listOf(target), true
+                    context.contentResolver, targets, true
                 )
                 deleteImageLauncher.launch(
                     IntentSenderRequest.Builder(request.intentSender).build()
                 )
             } else {
-                context.contentResolver.delete(target, null, null)
+                targets.forEach { context.contentResolver.delete(it, null, null) }
             }
         }.exceptionOrNull()
         if (err != null) {
@@ -362,6 +355,40 @@ fun DashboardScreen(
             ).show()
         }
     }
+
+    fun enqueueImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scanTotal = uris.size
+        scanIndex = 1
+        scanSaved = 0
+        pendingImageUris = uris.drop(1)
+        scannedSourceUri = uris.first()
+        processTicketImage(uris.first())
+    }
+
+    fun advanceImageQueue() {
+        val next = pendingImageUris.firstOrNull()
+        pendingImageUris = pendingImageUris.drop(1)
+        if (next != null) {
+            scanIndex++
+            scannedSourceUri = next
+            processTicketImage(next)
+        } else if (scanTotal > 1) {
+            if (pendingTrashUris.isNotEmpty()) {
+                maybeTrashSourceImages(pendingTrashUris.toList(), scanSaved)
+                pendingTrashUris.clear()
+            } else {
+                Toast.makeText(
+                    context, "$scanSaved gastos guardados", Toast.LENGTH_LONG
+                ).show()
+            }
+            scanTotal = 0
+        }
+    }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris -> enqueueImages(uris) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -763,7 +790,10 @@ fun DashboardScreen(
             Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
         }
         scanSaved++
-        sourceUri?.let { maybeDeleteSourceImage(it) }
+        sourceUri?.let {
+            if (inBatch) pendingTrashUris.add(it)
+            else maybeTrashSourceImages(listOf(it))
+        }
     }
 
     scannedAnalysis?.let { analysis ->

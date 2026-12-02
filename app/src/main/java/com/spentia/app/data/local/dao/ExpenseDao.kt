@@ -27,6 +27,9 @@ interface ExpenseDao {
     @Query("DELETE FROM expenses WHERE sourcePackage = :sourcePackage")
     suspend fun deleteBySource(sourcePackage: String): Int
 
+    @Query("UPDATE expenses SET note = NULL WHERE note = 'Escaneado de ticket'")
+    suspend fun clearLegacyScanNotes(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(expenses: List<ExpenseEntity>)
 
