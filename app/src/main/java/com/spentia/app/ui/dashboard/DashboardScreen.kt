@@ -2,6 +2,7 @@ package com.spentia.app.ui.dashboard
 
 import com.spentia.app.R
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -313,7 +314,13 @@ fun DashboardScreen(
     // se quiere mover la imagen original a la papelera (recuperable).
     val deleteImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
-    ) { }
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(
+                context, "Foto movida a la papelera", Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     // Las URIs del selector de fotos (content://media/picker/...) hay
     // que resolverlas a su URI real de MediaStore para poder borrar.
@@ -739,11 +746,12 @@ fun DashboardScreen(
         categoryId: Long?,
         timestamp: Long,
         source: String,
-        sourceUri: Uri?
+        sourceUri: Uri?,
+        inBatch: Boolean = false
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
-            note = "Escaneado de ticket",
+            note = if (source == "ticket-scan") null else "Escaneado de captura",
             sourcePackage = source
         )
         val monthDiff = ChronoUnit.MONTHS.between(
@@ -751,7 +759,7 @@ fun DashboardScreen(
             YearMonth.now()
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
-        if (scanTotal <= 1) {
+        if (!inBatch) {
             Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
         }
         scanSaved++
@@ -770,6 +778,7 @@ fun DashboardScreen(
             },
             onSave = { merchant, cents, currency, categoryId, timestamp, source ->
                 val imageUri = scannedSourceUri
+                val inBatch = scanTotal > 1
                 scannedSourceUri = null
                 scannedAnalysis = null
                 scope.launch {
@@ -777,13 +786,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri
+                                timestamp, source, imageUri, inBatch
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri
+                            timestamp, source, imageUri, inBatch
                         )
                     }
                 }
