@@ -2,8 +2,7 @@ package com.spentia.app.ui.dashboard
 
 import com.spentia.app.R
 import android.Manifest
-import android.app.RecoverableSecurityException
-import android.content.IntentSender
+import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,12 +15,16 @@ import android.provider.MediaStore
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -288,7 +291,8 @@ fun DashboardScreen(
         } else if (scanTotal > 1) {
             Toast.makeText(
                 context,
-                "Cola terminada: $scanSaved de $scanTotal guardadas",
+                if (scanSaved == scanTotal) "$scanSaved gastos guardados"
+                else "Cola terminada: $scanSaved de $scanTotal guardadas",
                 Toast.LENGTH_LONG
             ).show()
             scanTotal = 0
@@ -306,38 +310,44 @@ fun DashboardScreen(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { }
 
-    fun maybeDeleteSourceImage(uri: Uri) {
-        fun launchConsent(intentSender: IntentSender) {
-            deleteImageLauncher.launch(
-                IntentSenderRequest.Builder(intentSender).build()
+    // Las URIs del selector de fotos (content://media/picker/...) hay
+    // que resolverlas a su URI real de MediaStore para poder borrar.
+    fun resolveMediaUri(uri: Uri): Uri {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            uri.authority == MediaStore.AUTHORITY
+        ) {
+            runCatching { MediaStore.getMediaUri(context, uri) }
+                .getOrNull()?.let { return it }
+        }
+        // Fallback: la URI del picker suele terminar en el ID de MediaStore.
+        uri.lastPathSegment?.toLongOrNull()?.let { id ->
+            return ContentUris.withAppendedId(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id
             )
         }
-        val ok = runCatching {
-            // Las URIs del selector de fotos (content://media/picker/...)
-            // hay que resolverlas a su URI real de MediaStore para borrar.
-            val target = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-                MediaStore.getMediaUri(context, uri) ?: uri
-            else uri
-            try {
-                if (context.contentResolver.delete(target, null, null) == 0) {
-                    throw IllegalStateException("delete devolvió 0 filas")
-                }
-            } catch (e: RecoverableSecurityException) {
-                launchConsent(e.userAction.actionIntent.intentSender)
-            } catch (e: SecurityException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    launchConsent(
-                        MediaStore.createDeleteRequest(
-                            context.contentResolver, listOf(target)
-                        ).intentSender
-                    )
-                } else {
-                    throw e
-                }
+        return uri
+    }
+
+    fun maybeDeleteSourceImage(uri: Uri) {
+        val err = runCatching {
+            val target = resolveMediaUri(uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val request = MediaStore.createDeleteRequest(
+                    context.contentResolver, listOf(target)
+                )
+                deleteImageLauncher.launch(
+                    IntentSenderRequest.Builder(request.intentSender).build()
+                )
+            } else {
+                context.contentResolver.delete(target, null, null)
             }
-        }.isSuccess
-        if (!ok) {
-            Toast.makeText(context, "No se pudo borrar la imagen", Toast.LENGTH_SHORT).show()
+        }.exceptionOrNull()
+        if (err != null) {
+            Toast.makeText(
+                context,
+                "No se pudo borrar: ${err.javaClass.simpleName}: ${err.message}",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -657,6 +667,17 @@ fun DashboardScreen(
             },
             text = {
                 if (scanTotal > 1) {
+                    // Progreso estimado: la llamada a Gemini es todo-o-nada,
+                    // así que el segmento en curso se rellena suave hasta
+                    // el 90% mientras se espera la respuesta.
+                    val segmentProgress = remember { Animatable(0f) }
+                    LaunchedEffect(scanIndex) {
+                        segmentProgress.snapTo(0f)
+                        segmentProgress.animateTo(
+                            0.9f,
+                            tween(9000, easing = LinearOutSlowInEasing)
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         repeat(scanTotal) { i ->
                             Box(
@@ -664,14 +685,30 @@ fun DashboardScreen(
                                     .weight(1f)
                                     .height(6.dp)
                                     .background(
-                                        when {
-                                            i < scanIndex - 1 -> Color(0xFF2E7D32)
-                                            i == scanIndex - 1 -> Color(0xFF81C784)
-                                            else -> MaterialTheme.colorScheme.outlineVariant
-                                        },
+                                        MaterialTheme.colorScheme.outlineVariant,
                                         RoundedCornerShape(3.dp)
                                     )
-                            )
+                            ) {
+                                when {
+                                    i < scanIndex - 1 -> Box(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Color(0xFF2E7D32),
+                                                RoundedCornerShape(3.dp)
+                                            )
+                                    )
+                                    i == scanIndex - 1 -> Box(
+                                        Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(segmentProgress.value)
+                                            .background(
+                                                Color(0xFF2E7D32),
+                                                RoundedCornerShape(3.dp)
+                                            )
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -709,7 +746,9 @@ fun DashboardScreen(
             YearMonth.now()
         )
         if (monthDiff != 0L) viewModel.setMonthOffset(-monthDiff)
-        Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+        if (scanTotal <= 1) {
+            Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
+        }
         scanSaved++
         sourceUri?.let { maybeDeleteSourceImage(it) }
     }
