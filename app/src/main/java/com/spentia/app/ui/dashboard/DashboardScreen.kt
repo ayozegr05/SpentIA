@@ -305,7 +305,7 @@ fun DashboardScreen(
 
     // Tras guardar un gasto desde una imagen externa (captura de
     // pantalla de un Bizum, foto de galería...), Android pregunta si
-    // se quiere eliminar la imagen original.
+    // se quiere mover la imagen original a la papelera (recuperable).
     val deleteImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { }
@@ -332,8 +332,8 @@ fun DashboardScreen(
         val err = runCatching {
             val target = resolveMediaUri(uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val request = MediaStore.createDeleteRequest(
-                    context.contentResolver, listOf(target)
+                val request = MediaStore.createTrashRequest(
+                    context.contentResolver, listOf(target), true
                 )
                 deleteImageLauncher.launch(
                     IntentSenderRequest.Builder(request.intentSender).build()
