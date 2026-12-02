@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -237,12 +238,7 @@ fun DashboardScreen(
             val base64 = encodeTicketImage(context, uri)
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
-            result?.onSuccess {
-                scannedAnalysis = it
-                Toast.makeText(
-                    context, "Modelo: ${it.modelUsed ?: "?"}", Toast.LENGTH_SHORT
-                ).show()
-            }
+            result?.onSuccess { scannedAnalysis = it }
                 ?.onFailure {
                     Toast.makeText(
                         context,
@@ -774,7 +770,8 @@ fun DashboardScreen(
         timestamp: Long,
         source: String,
         sourceUri: Uri?,
-        inBatch: Boolean = false
+        inBatch: Boolean = false,
+        trashPhoto: Boolean = true
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
@@ -790,7 +787,7 @@ fun DashboardScreen(
             Toast.makeText(context, "Gasto guardado", Toast.LENGTH_SHORT).show()
         }
         scanSaved++
-        sourceUri?.let {
+        if (trashPhoto) sourceUri?.let {
             if (inBatch) pendingTrashUris.add(it)
             else maybeTrashSourceImages(listOf(it))
         }
@@ -806,7 +803,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, trashPhoto ->
                 val imageUri = scannedSourceUri
                 val inBatch = scanTotal > 1
                 scannedSourceUri = null
@@ -816,24 +813,28 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, inBatch
+                                timestamp, source, imageUri, inBatch, trashPhoto
                             )
+                            advanceImageQueue()
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, inBatch
+                            timestamp, source, imageUri, inBatch, trashPhoto
                         )
+                        advanceImageQueue()
                     }
                 }
-                advanceImageQueue()
             }
         )
     }
 
     pendingDupSave?.let { save ->
         AlertDialog(
-            onDismissRequest = { pendingDupSave = null },
+            onDismissRequest = {
+                pendingDupSave = null
+                advanceImageQueue()
+            },
             title = { Text("Posible duplicado") },
             text = { Text("Ya existe un gasto igual ese día (mismo comercio e importe). ¿Guardar de todas formas?") },
             confirmButton = {
@@ -843,7 +844,10 @@ fun DashboardScreen(
                 }) { Text("Guardar igualmente") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDupSave = null }) { Text("Cancelar") }
+                TextButton(onClick = {
+                    pendingDupSave = null
+                    advanceImageQueue()
+                }) { Text("Cancelar") }
             }
         )
     }
@@ -1640,7 +1644,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, trashPhoto: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -1672,6 +1676,7 @@ private fun TicketConfirmDialog(
         )
     }
     var source by remember { mutableStateOf("ticket-scan") }
+    var trashPhoto by remember { mutableStateOf(true) }
     var pickingDate by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
@@ -1757,6 +1762,18 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { trashPhoto = !trashPhoto }
+                ) {
+                    Checkbox(
+                        checked = trashPhoto,
+                        onCheckedChange = { trashPhoto = it }
+                    )
+                    Text("Mover la foto a la papelera")
+                }
             }
         },
         confirmButton = {
@@ -1777,7 +1794,8 @@ private fun TicketConfirmDialog(
                         currency,
                         selectedCategory?.id,
                         timestamp,
-                        source
+                        source,
+                        trashPhoto
                     )
                 }
             }) { Text("Guardar") }
