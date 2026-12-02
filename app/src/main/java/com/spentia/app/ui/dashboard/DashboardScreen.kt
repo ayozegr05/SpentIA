@@ -1,5 +1,6 @@
 package com.spentia.app.ui.dashboard
 
+import com.spentia.app.R
 import android.Manifest
 import android.app.RecoverableSecurityException
 import android.content.IntentSender
@@ -34,13 +35,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
@@ -64,7 +63,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +72,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -93,7 +92,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -1105,12 +1106,19 @@ private fun mergeDateKeepingTime(dateMillis: Long, timeSourceMillis: Long): Long
 private data class SourceOption(
     val value: String,
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val iconRes: Int = 0
 )
 
 private val PAY_METHOD_OPTIONS = listOf(
-    SourceOption("tarjeta", "Trade Republic", Icons.Default.CreditCard),
-    SourceOption("bizum", "Bizum", Icons.Default.PhoneAndroid),
+    SourceOption(
+        "tarjeta", "Trade Republic", Icons.Default.CreditCard,
+        iconRes = R.drawable.ic_trade_republic
+    ),
+    SourceOption(
+        "bizum", "Bizum", Icons.Default.PhoneAndroid,
+        iconRes = R.drawable.ic_bizum
+    ),
     SourceOption("efectivo", "Efectivo", Icons.Default.Payments)
 )
 
@@ -1119,30 +1127,63 @@ private val TICKET_SOURCE_OPTIONS = listOf(
 ) + PAY_METHOD_OPTIONS
 
 @Composable
-private fun SourceChipRow(
+private fun SourceCardRow(
     options: List<SourceOption>,
     selected: String,
     onSelect: (String) -> Unit
 ) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.horizontalScroll(rememberScrollState())
-    ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { opt ->
-            FilterChip(
-                selected = selected == opt.value,
+            val isSelected = selected == opt.value
+            Surface(
                 onClick = { onSelect(opt.value) },
-                label = { Text(opt.label) },
-                leadingIcon = {
-                    Icon(
-                        imageVector =
-                            if (selected == opt.value) Icons.Default.Check
-                            else opt.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(FilterChipDefaults.IconSize)
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant
+                ),
+                color = if (isSelected)
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                else
+                    Color.Transparent,
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
+                ) {
+                    if (opt.iconRes != 0) {
+                        Icon(
+                            painterResource(opt.iconRes),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    } else {
+                        Icon(
+                            opt.icon,
+                            contentDescription = null,
+                            tint = if (isSelected)
+                                MaterialTheme.colorScheme.primary
+                            else
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        opt.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        color = if (isSelected)
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            )
+            }
         }
     }
 }
@@ -1282,7 +1323,7 @@ private fun EditExpenseDialog(
                     )
                 }
                 if (expense == null) {
-                    SourceChipRow(PAY_METHOD_OPTIONS, source) { source = it }
+                    SourceCardRow(PAY_METHOD_OPTIONS, source) { source = it }
                 }
                 OutlinedTextField(
                     value = amountText,
@@ -1502,7 +1543,7 @@ private fun TicketConfirmDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SourceChipRow(TICKET_SOURCE_OPTIONS, source) { source = it }
+                SourceCardRow(TICKET_SOURCE_OPTIONS, source) { source = it }
                 OutlinedTextField(
                     value = merchant,
                     onValueChange = { merchant = it },
