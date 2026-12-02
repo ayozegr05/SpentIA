@@ -8,9 +8,11 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.dao.ExpenseDao
+import com.spentia.app.data.local.dao.InstallmentDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.seed.DefaultCategories
 import kotlinx.coroutines.CoroutineScope
@@ -19,8 +21,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 @Database(
-    entities = [ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class],
-    version = 12,
+    entities = [
+        ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
+        InstallmentEntity::class
+    ],
+    version = 13,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -28,6 +33,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
     abstract fun merchantRuleDao(): MerchantRuleDao
     abstract fun categoryDao(): CategoryDao
+    abstract fun installmentDao(): InstallmentDao
 
     companion object {
         @Volatile
@@ -165,6 +171,25 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Pagos a plazos: el gasto sabe a qué plan y plazo
+                // pertenece, y los plazos aún no cobrados van aparte.
+                db.execSQL("ALTER TABLE expenses ADD COLUMN installmentPlanId INTEGER")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN installmentNo INTEGER")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN installmentTotal INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS installments (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "planId INTEGER NOT NULL, number INTEGER NOT NULL, " +
+                        "total INTEGER NOT NULL, amountCents INTEGER NOT NULL, " +
+                        "currency TEXT NOT NULL, merchant TEXT, categoryId INTEGER, " +
+                        "dueDate INTEGER NOT NULL, status TEXT NOT NULL, " +
+                        "expenseId INTEGER, remindAfter INTEGER)"
+                )
+            }
+        }
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -176,7 +201,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
                         MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
                         MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12
+                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
                     )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()

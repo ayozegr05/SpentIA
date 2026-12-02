@@ -68,3 +68,5 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [ ] Sincronización opcional en la nube (cifrada) — Supabase/Firebase como candidatos
 - [ ] "Mis tarjetas" en Ajustes — tarjetas configurables por banco (nombre + icono de marca), cada una genera su tarjetita en el selector de medio de pago (hoy fijo: Trade Republic)
 - [ ] Fallback a Groq como cerebro alternativo si la cadena de modelos Gemini agota el free tier
+- [ ] Pagos a plazos (PayPal "Paga en 3 plazos"): interruptor "Pago a plazos" en añadir/escáner/editar con "Este pago es el 1/3·2/3·3/3"; genera los plazos pendientes el mismo día de cada mes (clamp a fin de mes, calculado desde la fecha original); enlaza solo con la notificación que encaje (PayPal + importe ±1 céntimo + fecha cercana); si no llega, pregunta "¿Se cobró el plazo N/3?" con Sí / Recordar en 3 días / No (+ "en 5 días" dentro de la app). Cada plazo cuenta en su mes. Primera versión: solo 3 plazos
+- [ ] Pagos a plazos con más de 3 plazos (4, 6, 12…) — ampliar el selector cuando haga falta

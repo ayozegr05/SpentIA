@@ -112,6 +112,14 @@ object PaymentCapture {
             ) "PayPal" else null
         )
 
+        // Plazo ya confirmado a mano desde el aviso: el cargo real que
+        // llega después se fusiona con él.
+        if (expense.type != "INCOME") {
+            InstallmentPlans.absorbIntoConfirmed(
+                db, packageName, content, parsed.cents, parsed.currency
+            )?.let { return CaptureResult.Merged(it) }
+        }
+
         // Dedup entre fuentes: mismo importe, ventana reciente, otro paquete.
         val since = System.currentTimeMillis() - DEDUP_WINDOW_MS
         val dup = db.expenseDao().findRecentDuplicate(
@@ -127,7 +135,7 @@ object PaymentCapture {
                         payMethod = "PayPal"
                     )
                     db.expenseDao().update(enriched)
-                    CaptureResult.Merged(enriched)
+                    CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, enriched))
                 } else {
                     CaptureResult.Discarded
                 }
@@ -143,11 +151,13 @@ object PaymentCapture {
                 type = expense.type
             )
             db.expenseDao().update(merged)
-            return CaptureResult.Merged(merged)
+            return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged))
         }
 
         val id = db.expenseDao().insert(expense)
-        return CaptureResult.Inserted(expense.copy(id = id))
+        return CaptureResult.Inserted(
+            InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
+        )
     }
 
     /**

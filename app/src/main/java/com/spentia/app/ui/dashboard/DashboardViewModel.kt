@@ -6,11 +6,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.spentia.app.SpentIAApp
+import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.data.analysis.PatternAnalyzer
 import com.spentia.app.data.analysis.RecurringCandidate
 import com.spentia.app.data.analysis.RecurringDetector
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
@@ -79,7 +81,8 @@ data class DashboardUiState(
     val monthlyTotals: List<MonthTotal> = emptyList(),
     val filters: ExpenseFilters = ExpenseFilters(),
     val maxForwardOffset: Long = 0,
-    val incomeCents: Long = 0
+    val incomeCents: Long = 0,
+    val upcomingInstallments: List<InstallmentEntity> = emptyList()
 )
 
 class DashboardViewModel(
@@ -96,8 +99,9 @@ class DashboardViewModel(
         expenseRepository.observeAll(),
         categoryRepository.observeAll(),
         monthOffset,
-        filters
-    ) { allExpenses, categories, offset, f ->
+        filters,
+        app.database.installmentDao().observePending()
+    ) { allExpenses, categories, offset, f, pendingInstallments ->
         val catMap = categories.associateBy { it.id }
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
@@ -173,7 +177,10 @@ class DashboardViewModel(
                 monthLabel
             ),
             filters = f,
-            maxForwardOffset = maxForward
+            maxForwardOffset = maxForward,
+            upcomingInstallments = pendingInstallments.filter {
+                it.dueDate <= MonthStats.range(1).second
+            }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardUiState())
 
@@ -211,6 +218,28 @@ class DashboardViewModel(
 
     fun updateExpense(expense: ExpenseEntity) = viewModelScope.launch {
         expenseRepository.update(expense)
+        InstallmentPlans.openPlan(app.database, expense)
+    }
+
+    fun confirmInstallment(item: InstallmentEntity) = viewModelScope.launch {
+        InstallmentPlans.confirm(app.database, item)
+        SpentIAWidget.updateAll(app)
+    }
+
+    fun snoozeInstallment(item: InstallmentEntity, days: Int) = viewModelScope.launch {
+        InstallmentPlans.snooze(app.database, item, days)
+    }
+
+    fun cancelInstallment(item: InstallmentEntity) = viewModelScope.launch {
+        InstallmentPlans.cancel(app.database, item)
+    }
+
+    /** Gasto nuevo: abre plan si se marcó plazo, si no busca su plazo pendiente. */
+    private suspend fun addAndLink(expense: ExpenseEntity) {
+        val saved = expense.copy(id = expenseRepository.add(expense))
+        if (saved.installmentNo != null) InstallmentPlans.openPlan(app.database, saved)
+        else InstallmentPlans.linkIfMatches(app.database, saved)
+        SpentIAWidget.updateAll(app)
     }
 
     /**
@@ -249,9 +278,10 @@ class DashboardViewModel(
         categoryId: Long?,
         timestamp: Long,
         note: String?,
-        sourcePackage: String = "ticket-scan"
+        sourcePackage: String = "ticket-scan",
+        installmentNo: Int? = null
     ) = viewModelScope.launch {
-        expenseRepository.add(
+        addAndLink(
             ExpenseEntity(
                 amountCents = amountCents,
                 currency = currency,
@@ -260,15 +290,16 @@ class DashboardViewModel(
                 sourcePackage = sourcePackage,
                 rawText = null,
                 timestamp = timestamp,
-                note = note
+                note = note,
+                payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
+                installmentNo = installmentNo,
+                installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL }
             )
         )
-        SpentIAWidget.updateAll(app)
     }
 
     fun addExpense(expense: ExpenseEntity) = viewModelScope.launch {
-        expenseRepository.add(expense)
-        SpentIAWidget.updateAll(app)
+        addAndLink(expense)
     }
 
     companion object {

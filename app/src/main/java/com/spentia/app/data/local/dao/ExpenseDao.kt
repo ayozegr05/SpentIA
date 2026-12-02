@@ -72,6 +72,9 @@ interface ExpenseDao {
     )
     suspend fun findRecentDuplicate(cents: Long, currency: String, since: Long): ExpenseEntity?
 
+    @Query("SELECT * FROM expenses WHERE sourcePackage = :pkg AND timestamp >= :since")
+    suspend fun getBySourceSince(pkg: String, since: Long): List<ExpenseEntity>
+
     @Query("SELECT * FROM expenses WHERE timestamp >= :since AND sourcePackage != :excludePkg")
     suspend fun findRecentFromOtherSources(since: Long, excludePkg: String): List<ExpenseEntity>
 }

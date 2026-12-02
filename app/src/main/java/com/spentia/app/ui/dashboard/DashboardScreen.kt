@@ -1,6 +1,8 @@
 package com.spentia.app.ui.dashboard
 
 import com.spentia.app.R
+import com.spentia.app.core.InstallmentPlans
+import com.spentia.app.core.InstallmentReminders
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
@@ -39,6 +41,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -77,6 +81,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -110,6 +115,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
@@ -204,6 +210,7 @@ fun DashboardScreen(
 
     var showAddExpense by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
+    var askingInstallment by remember { mutableStateOf<InstallmentEntity?>(null) }
     var highlightId by remember { mutableStateOf(highlightExpenseId) }
 
     // Al entrar desde una notificación de captura: mes actual y sin
@@ -471,6 +478,14 @@ fun DashboardScreen(
 
             item { SummaryCard(state.totalCents, state.count, state.deltaPercent, state.incomeCents) }
 
+            if (state.monthOffset == 0L && state.upcomingInstallments.isNotEmpty()) {
+                item {
+                    UpcomingInstallmentsCard(state.upcomingInstallments) {
+                        askingInstallment = it
+                    }
+                }
+            }
+
             if (state.monthlyTotals.any { it.totalCents > 0 }) {
                 item {
                     ChartCard(title = "Últimos 6 meses") {
@@ -649,6 +664,21 @@ fun DashboardScreen(
         )
     }
 
+    askingInstallment?.let { item ->
+        fun done(action: () -> Unit) {
+            action()
+            InstallmentReminders.dismiss(context, item.id)
+            askingInstallment = null
+        }
+        InstallmentAskDialog(
+            item = item,
+            onDismiss = { askingInstallment = null },
+            onConfirm = { done { viewModel.confirmInstallment(item) } },
+            onSnooze = { days -> done { viewModel.snoozeInstallment(item, days) } },
+            onCancel = { done { viewModel.cancelInstallment(item) } }
+        )
+    }
+
     editingExpense?.let { expense ->
         EditExpenseDialog(
             expense = expense,
@@ -767,12 +797,14 @@ fun DashboardScreen(
         categoryId: Long?,
         timestamp: Long,
         source: String,
-        sourceUri: Uri?
+        sourceUri: Uri?,
+        installmentNo: Int? = null
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
             note = null,
-            sourcePackage = source
+            sourcePackage = source,
+            installmentNo = installmentNo
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -793,7 +825,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -802,13 +834,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri
+                                timestamp, source, imageUri, installmentNo
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri
+                            timestamp, source, imageUri, installmentNo
                         )
                     }
                 }
@@ -1245,6 +1277,10 @@ private val PAY_METHOD_OPTIONS = listOf(
     SourceOption(
         "efectivo", "Efectivo", Icons.Default.Payments,
         iconRes = R.drawable.ic_efectivo
+    ),
+    SourceOption(
+        "paypal", "PayPal", Icons.Default.CreditCard,
+        iconRes = R.drawable.ic_paypal
     )
 )
 
@@ -1323,6 +1359,7 @@ private fun sourceLabel(expense: ExpenseEntity): String? {
         "tarjeta" -> "Tarjeta"
         "bizum" -> "Bizum"
         "efectivo" -> "Efectivo"
+        "paypal" -> "PayPal"
         else -> SettingsRepository.KNOWN_PAYMENT_APPS
             .firstOrNull { it.first == expense.sourcePackage }?.second
     }
@@ -1379,6 +1416,7 @@ private fun ExpenseRow(
                 }
                 val details = listOfNotNull(
                     sourceLabel(expense),
+                    expense.installmentNo?.let { "Plazo $it/${expense.installmentTotal ?: 3}" },
                     expense.note?.takeIf { it.isNotBlank() }
                 ).joinToString(" · ")
                 if (details.isNotEmpty()) {
@@ -1425,6 +1463,8 @@ private fun EditExpenseDialog(
     }
     var type by remember { mutableStateOf(expense?.type ?: ExpenseType.EXPENSE) }
     var source by remember { mutableStateOf("tarjeta") }
+    var installmentOn by remember { mutableStateOf(false) }
+    var installmentNo by remember { mutableStateOf(1) }
     var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
@@ -1441,7 +1481,10 @@ private fun EditExpenseDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     modifier = Modifier.fillMaxWidth()
@@ -1546,6 +1589,22 @@ private fun EditExpenseDialog(
                     label = { Text("Nota") },
                     singleLine = true
                 )
+                if (type == ExpenseType.EXPENSE) {
+                    val planNo = expense?.installmentNo
+                    if (planNo != null) {
+                        Text(
+                            "Plazo $planNo/${expense.installmentTotal ?: 3} de un pago a plazos",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (expense != null || source == "paypal") {
+                        InstallmentSection(
+                            installmentOn, { installmentOn = it },
+                            installmentNo, { installmentNo = it },
+                            amountText, selectedDateMillis
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1559,7 +1618,11 @@ private fun EditExpenseDialog(
                             note = noteText.ifBlank { null },
                             categoryId = selectedCategoryId,
                             timestamp = selectedDateMillis,
-                            type = type
+                            type = type,
+                            payMethod = if (installmentOn) "PayPal" else expense.payMethod,
+                            installmentNo = if (installmentOn) installmentNo else expense.installmentNo,
+                            installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL
+                            else expense.installmentTotal
                         ) ?: ExpenseEntity(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
@@ -1568,7 +1631,10 @@ private fun EditExpenseDialog(
                             sourcePackage = source,
                             rawText = null,
                             timestamp = selectedDateMillis,
-                            type = type
+                            type = type,
+                            payMethod = if (installmentOn || source == "paypal") "PayPal" else null,
+                            installmentNo = if (installmentOn) installmentNo else null,
+                            installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null
                         )
                     )
                 }
@@ -1591,6 +1657,153 @@ private fun EditExpenseDialog(
             }
         )
     }
+}
+
+private val shortDate = DateTimeFormatter.ofPattern("d MMM", Locale("es", "ES"))
+
+/** Interruptor "Pago a plazos" + qué plazo es + fechas de los siguientes. */
+@Composable
+private fun InstallmentSection(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    number: Int,
+    onNumberChange: (Int) -> Unit,
+    amountText: String,
+    dateMillis: Long
+) {
+    val total = InstallmentPlans.DEFAULT_TOTAL
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onEnabledChange(!enabled) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Pago a plazos (PayPal)")
+            Switch(checked = enabled, onCheckedChange = onEnabledChange)
+        }
+        if (enabled) {
+            Text(
+                "Este pago es el",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..total).forEach { n ->
+                    FilterChip(
+                        selected = number == n,
+                        onClick = { onNumberChange(n) },
+                        label = { Text("$n/$total") }
+                    )
+                }
+            }
+            NotificationParser.toCents(amountText.replace("€", "").trim())
+                ?.takeIf { it > 0 }
+                ?.let {
+                    Text(
+                        "Total del plan: ≈ ${formatCents(it * total)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            val base = Instant.ofEpochMilli(dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+            val next = InstallmentPlans.dueDates(base, number, total)
+            Text(
+                if (next.isEmpty()) "Es el último plazo"
+                else "Próximos: " + next.joinToString(" · ") { it.second.format(shortDate) },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** Plazos pendientes de este mes y el siguiente. */
+@Composable
+private fun UpcomingInstallmentsCard(
+    items: List<InstallmentEntity>,
+    onAsk: (InstallmentEntity) -> Unit
+) {
+    val endThisMonth = MonthStats.range(0).second
+    val thisMonth = items.filter { it.dueDate <= endThisMonth }.sumOf { it.amountCents }
+    val nextMonth = items.filter { it.dueDate > endThisMonth }.sumOf { it.amountCents }
+    val now = System.currentTimeMillis()
+    ChartCard(title = "Próximos plazos") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Este mes: ${formatCents(thisMonth)} · Mes que viene: ${formatCents(nextMonth)}",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            items.forEach { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${item.merchant ?: "PayPal"} · ${item.number}/${item.total}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            Instant.ofEpochMilli(item.dueDate)
+                                .atZone(ZoneId.systemDefault())
+                                .format(shortDate),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (InstallmentPlans.isDue(item.copy(remindAfter = null), now)) {
+                        TextButton(onClick = { onAsk(item) }) { Text("¿Se cobró?") }
+                    }
+                    Text(
+                        formatCents(item.amountCents, item.currency),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstallmentAskDialog(
+    item: InstallmentEntity,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    onSnooze: (Int) -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Plazo pendiente",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(InstallmentReminders.question(item))
+                OutlinedButton(onClick = onConfirm, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sí, se cobró")
+                }
+                OutlinedButton(onClick = { onSnooze(3) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Recordar en 3 días")
+                }
+                OutlinedButton(onClick = { onSnooze(5) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Recordar en 5 días")
+                }
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    Text("No, anular plazo")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
 }
 
 private fun createTicketImageUri(context: android.content.Context): Uri {
@@ -1631,7 +1844,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -1663,6 +1876,8 @@ private fun TicketConfirmDialog(
         )
     }
     var source by remember { mutableStateOf("ticket-scan") }
+    var installmentOn by remember { mutableStateOf(false) }
+    var installmentNo by remember { mutableStateOf(1) }
     var pickingDate by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
@@ -1679,7 +1894,10 @@ private fun TicketConfirmDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 SourceCardRow(TICKET_SOURCE_OPTIONS, source) { source = it }
                 OutlinedTextField(
                     value = merchant,
@@ -1748,6 +1966,13 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
+                if (source == "paypal") {
+                    InstallmentSection(
+                        installmentOn, { installmentOn = it },
+                        installmentNo, { installmentNo = it },
+                        amountText, selectedDateMillis
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1768,7 +1993,8 @@ private fun TicketConfirmDialog(
                         currency,
                         selectedCategory?.id,
                         timestamp,
-                        source
+                        source,
+                        if (installmentOn) installmentNo else null
                     )
                 }
             }) { Text("Guardar") }

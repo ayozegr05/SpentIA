@@ -53,6 +53,10 @@
         </service>
 
         <receiver
+            android:name=".core.InstallmentReminders$ActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.SpentIAWidgetReceiver"
             android:exported="true">
             <intent-filter>

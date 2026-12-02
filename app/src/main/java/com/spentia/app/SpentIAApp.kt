@@ -1,6 +1,7 @@
 package com.spentia.app
 
 import android.app.Application
+import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
@@ -26,5 +27,6 @@ class SpentIAApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appScope.launch { database.expenseDao().clearLegacyScanNotes() }
+        InstallmentReminders.schedule(this)
     }
 }
