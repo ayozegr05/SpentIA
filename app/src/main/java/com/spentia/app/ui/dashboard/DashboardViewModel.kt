@@ -216,9 +216,9 @@ class DashboardViewModel(
         expenseRepository.deleteById(id)
     }
 
-    fun updateExpense(expense: ExpenseEntity) = viewModelScope.launch {
+    fun updateExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
         expenseRepository.update(expense)
-        InstallmentPlans.openPlan(app.database, expense)
+        InstallmentPlans.openPlan(app.database, expense, chargeDay)
     }
 
     fun confirmInstallment(item: InstallmentEntity) = viewModelScope.launch {
@@ -235,9 +235,9 @@ class DashboardViewModel(
     }
 
     /** Gasto nuevo: abre plan si se marcó plazo, si no busca su plazo pendiente. */
-    private suspend fun addAndLink(expense: ExpenseEntity) {
+    private suspend fun addAndLink(expense: ExpenseEntity, chargeDay: Int? = null) {
         val saved = expense.copy(id = expenseRepository.add(expense))
-        if (saved.installmentNo != null) InstallmentPlans.openPlan(app.database, saved)
+        if (saved.installmentNo != null) InstallmentPlans.openPlan(app.database, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(app.database, saved)
         SpentIAWidget.updateAll(app)
     }
@@ -279,7 +279,8 @@ class DashboardViewModel(
         timestamp: Long,
         note: String?,
         sourcePackage: String = "ticket-scan",
-        installmentNo: Int? = null
+        installmentNo: Int? = null,
+        chargeDay: Int? = null
     ) = viewModelScope.launch {
         addAndLink(
             ExpenseEntity(
@@ -294,12 +295,12 @@ class DashboardViewModel(
                 payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
                 installmentNo = installmentNo,
                 installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL }
-            )
+            ), chargeDay
         )
     }
 
-    fun addExpense(expense: ExpenseEntity) = viewModelScope.launch {
-        addAndLink(expense)
+    fun addExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
+        addAndLink(expense, chargeDay)
     }
 
     companion object {

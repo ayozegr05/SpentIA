@@ -7,6 +7,7 @@ import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.InstallmentStatus
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import kotlin.math.abs
 
@@ -41,9 +42,15 @@ object InstallmentPlans {
     fun dueDates(
         base: LocalDate,
         thisNo: Int,
-        total: Int = DEFAULT_TOTAL
-    ): List<Pair<Int, LocalDate>> =
-        ((thisNo + 1)..total).map { n -> n to base.plusMonths((n - thisNo).toLong()) }
+        total: Int = DEFAULT_TOTAL,
+        chargeDay: Int = base.dayOfMonth
+    ): List<Pair<Int, LocalDate>> {
+        val anchor = YearMonth.from(base)
+        return ((thisNo + 1)..total).map { n ->
+            val ym = anchor.plusMonths((n - thisNo).toLong())
+            n to ym.atDay(minOf(chargeDay, ym.lengthOfMonth()))
+        }
+    }
 
     fun dueMillis(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
         date.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
@@ -70,7 +77,11 @@ object InstallmentPlans {
             (item.remindAfter == null || now >= item.remindAfter)
 
     /** Gasto recién guardado con plazo N/3 y sin plan: crea los pendientes. */
-    suspend fun openPlan(db: SpentIADatabase, expense: ExpenseEntity): ExpenseEntity {
+    suspend fun openPlan(
+        db: SpentIADatabase,
+        expense: ExpenseEntity,
+        chargeDay: Int? = null
+    ): ExpenseEntity {
         val no = expense.installmentNo ?: return expense
         if (expense.installmentPlanId != null) return expense
         val total = expense.installmentTotal ?: DEFAULT_TOTAL
@@ -79,7 +90,7 @@ object InstallmentPlans {
         val zone = ZoneId.systemDefault()
         val base = Instant.ofEpochMilli(expense.timestamp).atZone(zone).toLocalDate()
         db.installmentDao().insertAll(
-            dueDates(base, no, total).map { (n, date) ->
+            dueDates(base, no, total, chargeDay ?: base.dayOfMonth).map { (n, date) ->
                 InstallmentEntity(
                     planId = expense.id,
                     number = n,

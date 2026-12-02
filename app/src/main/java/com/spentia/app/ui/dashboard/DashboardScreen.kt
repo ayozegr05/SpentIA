@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,7 +63,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -315,8 +315,21 @@ fun DashboardScreen(
 
     // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
     fun requestTrash(uri: Uri): Boolean {
+        // Foto hecha con la cámara de la app: es un archivo temporal de
+        // nuestra caché, no de la galería → se borra directo, sin diálogo.
+        if (uri.authority == "${context.packageName}.fileprovider") {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            return false
+        }
+        val target = resolveMediaUri(uri)
+        // Solo las URIs reales de MediaStore se pueden mandar a papelera;
+        // si no se pudo resolver la del picker, no insistimos.
+        if (!target.path.orEmpty().contains("/images/media/") &&
+            !target.path.orEmpty().contains("/external/")
+        ) {
+            return false
+        }
         val err = runCatching {
-            val target = resolveMediaUri(uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val request = MediaStore.createTrashRequest(
                     context.contentResolver, listOf(target), true
@@ -331,8 +344,8 @@ fun DashboardScreen(
         if (err != null) {
             Toast.makeText(
                 context,
-                "No se pudo borrar: ${err.javaClass.simpleName}: ${err.message}",
-                Toast.LENGTH_LONG
+                "No se pudo mover a la papelera",
+                Toast.LENGTH_SHORT
             ).show()
         }
         return false
@@ -591,13 +604,26 @@ fun DashboardScreen(
 
             if (state.byMerchant.isNotEmpty()) {
                 item { Text("Por comercio", style = MaterialTheme.typography.titleMedium) }
-                items(state.byMerchant) { merch ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("${merch.merchant} (${merch.count})")
-                        Text(formatCents(merch.totalCents), style = MaterialTheme.typography.titleSmall)
+                        state.byMerchant.forEach { merch ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("${merch.merchant} (${merch.count})")
+                                Text(
+                                    formatCents(merch.totalCents),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -657,8 +683,8 @@ fun DashboardScreen(
             expense = null,
             categories = state.categoryList,
             onDismiss = { showAddExpense = false },
-            onSave = {
-                viewModel.addExpense(it)
+            onSave = { entity, chargeDay ->
+                viewModel.addExpense(entity, chargeDay)
                 showAddExpense = false
             }
         )
@@ -684,8 +710,8 @@ fun DashboardScreen(
             expense = expense,
             categories = state.categoryList,
             onDismiss = { editingExpense = null },
-            onSave = { updated ->
-                viewModel.updateExpense(updated)
+            onSave = { updated, chargeDay ->
+                viewModel.updateExpense(updated, chargeDay)
                 editingExpense = null
             }
         )
@@ -729,12 +755,14 @@ fun DashboardScreen(
                 )
             },
             text = {
-                if (scanTotal > 1) {
+                run {
                     // Progreso estimado: la llamada a Gemini es todo-o-nada,
                     // así que el segmento en curso se rellena suave hasta
                     // el 90% mientras se espera la respuesta.
+                    val total = scanTotal.coerceAtLeast(1)
+                    val index = if (scanTotal > 1) scanIndex else 1
                     val segmentProgress = remember { Animatable(0f) }
-                    LaunchedEffect(scanIndex) {
+                    LaunchedEffect(index) {
                         segmentProgress.snapTo(0f)
                         segmentProgress.animateTo(
                             0.9f,
@@ -742,7 +770,7 @@ fun DashboardScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        repeat(scanTotal) { i ->
+                        repeat(total) { i ->
                             Box(
                                 Modifier
                                     .weight(1f)
@@ -753,7 +781,7 @@ fun DashboardScreen(
                                     )
                             ) {
                                 when {
-                                    i < scanIndex - 1 -> Box(
+                                    i < index - 1 -> Box(
                                         Modifier
                                             .fillMaxSize()
                                             .background(
@@ -761,7 +789,7 @@ fun DashboardScreen(
                                                 RoundedCornerShape(3.dp)
                                             )
                                     )
-                                    i == scanIndex - 1 -> Box(
+                                    i == index - 1 -> Box(
                                         Modifier
                                             .fillMaxHeight()
                                             .fillMaxWidth(segmentProgress.value)
@@ -773,14 +801,6 @@ fun DashboardScreen(
                                 }
                             }
                         }
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator()
-                        Text("Gemini está leyendo el ticket")
                     }
                 }
             },
@@ -798,13 +818,15 @@ fun DashboardScreen(
         timestamp: Long,
         source: String,
         sourceUri: Uri?,
-        installmentNo: Int? = null
+        installmentNo: Int? = null,
+        chargeDay: Int? = null
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
             note = null,
             sourcePackage = source,
-            installmentNo = installmentNo
+            installmentNo = installmentNo,
+            chargeDay = chargeDay
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -825,7 +847,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -834,13 +856,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, installmentNo
+                                timestamp, source, imageUri, installmentNo, chargeDay
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, installmentNo
+                            timestamp, source, imageUri, installmentNo, chargeDay
                         )
                     }
                 }
@@ -1446,7 +1468,7 @@ private fun EditExpenseDialog(
     expense: ExpenseEntity?,
     categories: List<CategoryEntity>,
     onDismiss: () -> Unit,
-    onSave: (ExpenseEntity) -> Unit
+    onSave: (ExpenseEntity, chargeDay: Int?) -> Unit
 ) {
     var amountText by remember {
         mutableStateOf(
@@ -1465,6 +1487,7 @@ private fun EditExpenseDialog(
     var source by remember { mutableStateOf("tarjeta") }
     var installmentOn by remember { mutableStateOf(false) }
     var installmentNo by remember { mutableStateOf(1) }
+    var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
@@ -1601,6 +1624,7 @@ private fun EditExpenseDialog(
                         InstallmentSection(
                             installmentOn, { installmentOn = it },
                             installmentNo, { installmentNo = it },
+                            chargeDayText, { chargeDayText = it },
                             amountText, selectedDateMillis
                         )
                     }
@@ -1635,7 +1659,10 @@ private fun EditExpenseDialog(
                             payMethod = if (installmentOn || source == "paypal") "PayPal" else null,
                             installmentNo = if (installmentOn) installmentNo else null,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null
-                        )
+                        ),
+                        if (installmentOn)
+                            chargeDayText.toIntOrNull()?.coerceIn(1, 31)
+                        else null
                     )
                 }
             }) { Text("Guardar") }
@@ -1668,6 +1695,8 @@ private fun InstallmentSection(
     onEnabledChange: (Boolean) -> Unit,
     number: Int,
     onNumberChange: (Int) -> Unit,
+    chargeDayText: String,
+    onChargeDayChange: (String) -> Unit,
     amountText: String,
     dateMillis: Long
 ) {
@@ -1706,8 +1735,33 @@ private fun InstallmentSection(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Se cobra el día",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = chargeDayText,
+                    onValueChange = {
+                        onChargeDayChange(it.filter(Char::isDigit).take(2))
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(72.dp)
+                )
+                Text(
+                    "de cada mes",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             val base = Instant.ofEpochMilli(dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-            val next = InstallmentPlans.dueDates(base, number, total)
+            val day = chargeDayText.toIntOrNull()?.coerceIn(1, 31) ?: base.dayOfMonth
+            val next = InstallmentPlans.dueDates(base, number, total, day)
             Text(
                 if (next.isEmpty()) "Es el último plazo"
                 else "Próximos: " + next.joinToString(" · ") { it.second.format(shortDate) },
@@ -1734,7 +1788,7 @@ private fun UpcomingInstallmentsCard(
                 "Este mes: ${formatCents(thisMonth)} · Mes que viene: ${formatCents(nextMonth)}",
                 style = MaterialTheme.typography.bodyMedium
             )
-            items.forEach { item ->
+            items.filter { it.dueDate <= endThisMonth }.forEach { item ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1844,7 +1898,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -1878,6 +1932,7 @@ private fun TicketConfirmDialog(
     var source by remember { mutableStateOf("ticket-scan") }
     var installmentOn by remember { mutableStateOf(false) }
     var installmentNo by remember { mutableStateOf(1) }
+    var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
@@ -1970,6 +2025,7 @@ private fun TicketConfirmDialog(
                     InstallmentSection(
                         installmentOn, { installmentOn = it },
                         installmentNo, { installmentNo = it },
+                        chargeDayText, { chargeDayText = it },
                         amountText, selectedDateMillis
                     )
                 }
@@ -1994,7 +2050,10 @@ private fun TicketConfirmDialog(
                         selectedCategory?.id,
                         timestamp,
                         source,
-                        if (installmentOn) installmentNo else null
+                        if (installmentOn) installmentNo else null,
+                        if (installmentOn)
+                            chargeDayText.toIntOrNull()?.coerceIn(1, 31)
+                        else null
                     )
                 }
             }) { Text("Guardar") }
