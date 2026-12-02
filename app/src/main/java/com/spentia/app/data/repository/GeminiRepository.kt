@@ -32,16 +32,21 @@ class GeminiRepository(
         "gemini-3.8-flash"
     )
 
+    var lastModelUsed: String? = null
+        private set
+
     private suspend fun generateWithFallback(
         request: GenerateContentRequest
     ): GenerateContentResponse {
         var lastError: Exception? = null
         modelChain.forEachIndexed { index, model ->
             try {
-                return GeminiClient.api.generateContent(
+                val response = GeminiClient.api.generateContent(
                     "v1beta/models/$model:generateContent",
                     BuildConfig.GEMINI_API_KEY, request
                 )
+                lastModelUsed = model
+                return response
             } catch (e: Exception) {
                 lastError = e
                 if (index < modelChain.lastIndex) delay(400L * (index + 1))
@@ -133,7 +138,7 @@ class GeminiRepository(
 
             val analysis = parseTicketJson(text)
                 ?: return Result.failure(IllegalStateException("No se pudo interpretar el ticket"))
-            Result.success(analysis)
+            Result.success(analysis.copy(modelUsed = lastModelUsed))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -156,7 +161,8 @@ class GeminiRepository(
         val currency: String? = "EUR",
         val date: String? = null,
         val time: String? = null,
-        val category: String? = null
+        val category: String? = null,
+        val modelUsed: String? = null
     )
 
     private fun buildContext(

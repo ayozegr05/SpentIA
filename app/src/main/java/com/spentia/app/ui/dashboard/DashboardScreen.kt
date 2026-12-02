@@ -236,7 +236,12 @@ fun DashboardScreen(
             val base64 = encodeTicketImage(context, uri)
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
-            result?.onSuccess { scannedAnalysis = it }
+            result?.onSuccess {
+                scannedAnalysis = it
+                Toast.makeText(
+                    context, "Modelo: ${it.modelUsed ?: "?"}", Toast.LENGTH_SHORT
+                ).show()
+            }
                 ?.onFailure {
                     Toast.makeText(
                         context,
