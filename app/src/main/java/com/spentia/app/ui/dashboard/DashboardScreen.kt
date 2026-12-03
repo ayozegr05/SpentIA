@@ -242,8 +242,7 @@ fun DashboardScreen(
         scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
-            // La copia temporal (cache propia de la app o FileProvider)
-            // ya no hace falta: se borra al instante.
+            // 缓存副本和相机临时图是自家文件，用完直接删。
             if (uri.scheme == "file" ||
                 uri.authority == "${context.packageName}.fileprovider"
             ) {
@@ -322,8 +321,8 @@ fun DashboardScreen(
 
     // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
     fun requestTrash(uri: Uri): Boolean {
-        // Archivos de la app (copias en caché, fotos de nuestra cámara):
-        // se borran directo, sin diálogo ni MediaStore.
+        // 自家文件（缓存副本、相机临时图）：
+        // 直接删除，不走 MediaStore。
         if (uri.scheme == "file" ||
             uri.authority == "${context.packageName}.fileprovider"
         ) {
@@ -331,11 +330,8 @@ fun DashboardScreen(
             return false
         }
         val target = resolveMediaUri(uri)
-        val isMedia = target.path.orEmpty().let {
-            it.contains("/images/media/") || it.contains("/external/")
-        }
         val err = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isMedia) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val request = MediaStore.createTrashRequest(
                     context.contentResolver, listOf(target), true
                 )
@@ -346,15 +342,16 @@ fun DashboardScreen(
             }
             if (context.contentResolver.delete(target, null, null) > 0) {
                 scanTrashed++
-                return false
+            } else {
+                throw IllegalStateException("rows=0")
             }
-            throw IllegalStateException("URI no traseable")
         }.exceptionOrNull()
         if (err != null) {
+            //  URI  authority，
             Toast.makeText(
                 context,
-                "La foto original no se puede mandar a papelera",
-                Toast.LENGTH_SHORT
+                "无法移入回收站: ${err.javaClass.simpleName} | ${uri.authority}",
+                Toast.LENGTH_LONG
             ).show()
         }
         return false
