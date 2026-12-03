@@ -34,9 +34,11 @@ class ExpenseRepository(private val dao: ExpenseDao) {
 
     suspend fun getAll(): List<ExpenseEntity> = dao.getAll()
 
-    suspend fun add(expense: ExpenseEntity): Long = dao.insert(expense)
+    suspend fun add(expense: ExpenseEntity): Long =
+        dao.insert(expense.copy(merchant = expense.merchant?.trim()?.ifBlank { null }))
 
-    suspend fun update(expense: ExpenseEntity) = dao.update(expense)
+    suspend fun update(expense: ExpenseEntity) =
+        dao.update(expense.copy(merchant = expense.merchant?.trim()?.ifBlank { null }))
 
     suspend fun deleteById(id: Long) = dao.deleteById(id)
 

@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private val openAddExpense = mutableStateOf(false)
 
     /** Imagen compartida a la app: copia local para analizar + original para borrar. */
-    private val sharedImage = mutableStateOf<Pair<Uri, Uri>?>(null)
+    private val sharedImage = mutableStateOf<List<Pair<Uri, Uri>>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -87,30 +87,37 @@ class MainActivity : ComponentActivity() {
             intent.getLongExtra(com.spentia.app.core.CaptureNotifier.EXTRA_EXPENSE_ID, -1L)
         if (expenseId > 0) highlightExpenseId.longValue = expenseId
         if (intent.action == ACTION_ADD_EXPENSE) openAddExpense.value = true
-        if (intent.action == Intent.ACTION_SEND &&
-            intent.type?.startsWith("image/") == true
-        ) {
-            val source = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            }
-            // El permiso de lectura de la URI es temporal: se copia a caché.
-            source?.let { uri ->
-                lifecycleScope.launch {
-                    copySharedImage(uri)?.let { local ->
-                        sharedImage.value = local to uri
-                    }
+        if (intent.type?.startsWith("image/") != true) return
+        val sources: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-            }
+            )
+            Intent.ACTION_SEND_MULTIPLE ->
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }.orEmpty()
+            else -> emptyList()
+        }
+        if (sources.isEmpty()) return
+        // El permiso de lectura de la URI es temporal: se copia a caché.
+        lifecycleScope.launch {
+            val copies = sources.mapNotNull { uri -> copySharedImage(uri)?.let { it to uri } }
+            if (copies.isNotEmpty()) sharedImage.value = copies
         }
     }
 
     private suspend fun copySharedImage(source: Uri): Uri? = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(cacheDir, "shared").apply { mkdirs() }
-            val file = File(dir, "shared_${System.currentTimeMillis()}.jpg")
+            val file = File(dir, "shared_${System.nanoTime()}.jpg")
             contentResolver.openInputStream(source)?.use { input ->
                 file.outputStream().use { input.copyTo(it) }
             } ?: return@runCatching null
@@ -128,7 +135,7 @@ fun SpentIARoot(
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
-    sharedImage: Pair<Uri, Uri>? = null,
+    sharedImage: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
@@ -184,8 +191,7 @@ fun SpentIARoot(
                     highlightExpenseId = highlightExpenseId,
                     openAddExpense = openAddExpense,
                     onAddExpenseOpened = onAddExpenseOpened,
-                    sharedImageScan = sharedImage?.first,
-                    sharedImageDelete = sharedImage?.second,
+                    sharedImages = sharedImage,
                     onSharedImageConsumed = onSharedImageConsumed
                 )
             }

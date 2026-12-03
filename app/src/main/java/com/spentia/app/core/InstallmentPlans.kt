@@ -185,13 +185,16 @@ object InstallmentPlans {
      * segundo caso se conserva la fecha más tardía, la del día ancla.
      */
     suspend fun dedupePending(db: SpentIADatabase) {
+        db.installmentDao().deleteOrphanPending()
         val pending = db.installmentDao().getPending()
         val dupes = mutableSetOf<Long>()
         pending.groupBy { it.planId to it.number }.values.forEach { group ->
             group.sortedBy { it.id }.drop(1).forEach { dupes += it.id }
         }
         pending.filter { it.id !in dupes }
-            .groupBy { Triple(it.merchant, it.amountCents, it.number) }
+            .groupBy {
+                Triple(it.merchant?.trim()?.lowercase(), it.amountCents, it.number)
+            }
             .values.forEach { group ->
                 group.sortedBy { it.dueDate }.forEach { item ->
                     if (item.id in dupes) return@forEach

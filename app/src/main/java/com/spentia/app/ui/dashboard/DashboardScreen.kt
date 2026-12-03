@@ -185,8 +185,7 @@ fun DashboardScreen(
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
-    sharedImageScan: Uri? = null,
-    sharedImageDelete: Uri? = null,
+    sharedImages: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
 ) {
@@ -211,6 +210,9 @@ fun DashboardScreen(
     var showAddExpense by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     var askingInstallment by remember { mutableStateOf<InstallmentEntity?>(null) }
+    // Plazos ya preguntados en esta sesión (si se cierra sin responder
+    // no vuelve a saltar hasta reabrir la app; la noti diaria sigue).
+    val askedInstallments = remember { mutableSetOf<Long>() }
     var highlightId by remember { mutableStateOf(highlightExpenseId) }
 
     // Al entrar desde una notificación de captura: mes actual y sin
@@ -221,6 +223,19 @@ fun DashboardScreen(
             viewModel.setFilterQuery("")
             viewModel.setFilterCategory(null)
             highlightId = highlightExpenseId
+        }
+    }
+
+    // Plazo vencido sin noticia del cargo: se pregunta con el diálogo
+    // (Sí / 3 días / 5 días / No) en cuanto llega su día, no antes.
+    LaunchedEffect(state.upcomingInstallments, askingInstallment) {
+        if (askingInstallment == null) {
+            state.upcomingInstallments
+                .firstOrNull { InstallmentPlans.isDue(it) && it.id !in askedInstallments }
+                ?.let {
+                    askedInstallments += it.id
+                    askingInstallment = it
+                }
         }
     }
 
@@ -264,13 +279,6 @@ fun DashboardScreen(
 
     // Imagen compartida a la app desde otra app (p.ej. captura de un
     // Bizum en Trade Republic): se analiza como ticket directamente.
-    LaunchedEffect(sharedImageScan) {
-        if (sharedImageScan != null) {
-            scannedSourceUri = sharedImageDelete
-            processTicketImage(sharedImageScan)
-            onSharedImageConsumed()
-        }
-    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
@@ -281,7 +289,8 @@ fun DashboardScreen(
 
     // Cola de imágenes a escanear (multi-selección de galería): se
     // confirman una a una en orden.
-    var pendingImageUris by remember { mutableStateOf(listOf<Uri>()) }
+    // Cada elemento: (imagen a analizar, original a mandar a papelera).
+    var pendingImageUris by remember { mutableStateOf(listOf<Pair<Uri, Uri>>()) }
     var scanTotal by remember { mutableStateOf(0) }
     var scanIndex by remember { mutableStateOf(0) }
     var scanSaved by remember { mutableStateOf(0) }
@@ -366,15 +375,15 @@ fun DashboardScreen(
         scanTrashed = 0
     }
 
-    fun enqueueImages(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        scanTotal = uris.size
+    fun enqueueImages(items: List<Pair<Uri, Uri>>) {
+        if (items.isEmpty()) return
+        scanTotal = items.size
         scanIndex = 1
         scanSaved = 0
         scanTrashed = 0
-        pendingImageUris = uris.drop(1)
-        scannedSourceUri = uris.first()
-        processTicketImage(uris.first())
+        pendingImageUris = items.drop(1)
+        scannedSourceUri = items.first().second
+        processTicketImage(items.first().first)
     }
 
     fun advanceImageQueue() {
@@ -382,8 +391,8 @@ fun DashboardScreen(
         pendingImageUris = pendingImageUris.drop(1)
         if (next != null) {
             scanIndex++
-            scannedSourceUri = next
-            processTicketImage(next)
+            scannedSourceUri = next.second
+            processTicketImage(next.first)
         } else {
             finishScan()
         }
@@ -396,7 +405,16 @@ fun DashboardScreen(
 
     val pickImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris -> enqueueImages(uris) }
+    ) { uris -> enqueueImages(uris.map { it to it }) }
+
+    // Imágenes compartidas desde otra app (una o varias): misma cola
+    // que la multifoto; se analiza la copia y se ofrece borrar el original.
+    LaunchedEffect(sharedImages) {
+        if (!sharedImages.isNullOrEmpty()) {
+            enqueueImages(sharedImages)
+            onSharedImageConsumed()
+        }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -487,9 +505,7 @@ fun DashboardScreen(
 
             if (state.monthOffset == 0L && state.upcomingInstallments.isNotEmpty()) {
                 item {
-                    UpcomingInstallmentsCard(state.upcomingInstallments) {
-                        askingInstallment = it
-                    }
+                    UpcomingInstallmentsCard(state.upcomingInstallments)
                 }
             }
 
@@ -1768,10 +1784,7 @@ private fun InstallmentSection(
 
 /** Plazos pendientes de este mes y el siguiente. */
 @Composable
-private fun UpcomingInstallmentsCard(
-    items: List<InstallmentEntity>,
-    onAsk: (InstallmentEntity) -> Unit
-) {
+private fun UpcomingInstallmentsCard(items: List<InstallmentEntity>) {
     val endThisMonth = MonthStats.range(0).second
     val thisMonth = items.filter { it.dueDate <= endThisMonth }.sumOf { it.amountCents }
     val nextMonth = items.filter { it.dueDate > endThisMonth }.sumOf { it.amountCents }
@@ -1801,7 +1814,6 @@ private fun UpcomingInstallmentsCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    TextButton(onClick = { onAsk(item) }) { Text("¿Se cobró?") }
                     Text(
                         formatCents(item.amountCents, item.currency),
                         style = MaterialTheme.typography.titleSmall

@@ -28,6 +28,13 @@ interface InstallmentDao {
     @Query("DELETE FROM installments WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    /** Pendientes cuyo gasto de origen (el que abrió el plan) ya no existe. */
+    @Query(
+        "DELETE FROM installments WHERE status = 'PENDING' " +
+            "AND planId NOT IN (SELECT id FROM expenses)"
+    )
+    suspend fun deleteOrphanPending(): Int
+
     @Query("SELECT * FROM installments WHERE status = 'PENDING' ORDER BY dueDate")
     fun observePending(): Flow<List<InstallmentEntity>>
 

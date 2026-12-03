@@ -20,7 +20,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,16 +57,14 @@ fun RulesScreen(
             TopAppBar(
                 title = { Text("Reglas de comercio") },
                 actions = {
+                    IconButton(onClick = { showAddDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Añadir regla")
+                    }
                     IconButton(onClick = onManageCategories) {
                         Icon(Icons.Default.Category, contentDescription = "Gestionar categorías")
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Añadir regla")
-            }
         }
     ) { padding ->
         if (state.rules.isEmpty()) {
@@ -91,7 +88,7 @@ fun RulesScreen(
                     .padding(padding)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 96.dp)
+                contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(state.rules, key = { it.id }) { rule ->
                     RuleRow(

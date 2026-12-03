@@ -214,11 +214,19 @@ class DashboardViewModel(
 
     fun deleteExpense(id: Long) = viewModelScope.launch {
         expenseRepository.deleteById(id)
+        // Si ese gasto abrió un plan, sus plazos pendientes se van con él.
+        app.database.installmentDao().deletePendingForPlan(id)
     }
 
     fun updateExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
-        expenseRepository.update(expense)
-        InstallmentPlans.openPlan(app.database, expense, chargeDay)
+        // El diálogo trabaja con una copia que puede no tener aún el plan:
+        // se conserva el de la BD para no reabrirlo (duplicaba plazos).
+        val current = app.database.expenseDao().getById(expense.id)
+        val merged = expense.copy(
+            installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
+        )
+        expenseRepository.update(merged)
+        InstallmentPlans.openPlan(app.database, merged, chargeDay)
     }
 
     fun confirmInstallment(item: InstallmentEntity) = viewModelScope.launch {
