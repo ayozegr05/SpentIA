@@ -242,6 +242,13 @@ fun DashboardScreen(
         scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
+            // La copia temporal (cache propia de la app o FileProvider)
+            // ya no hace falta: se borra al instante.
+            if (uri.scheme == "file" ||
+                uri.authority == "${context.packageName}.fileprovider"
+            ) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
             result?.onSuccess { scannedAnalysis = it }
@@ -315,22 +322,20 @@ fun DashboardScreen(
 
     // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
     fun requestTrash(uri: Uri): Boolean {
-        // Foto hecha con la cámara de la app: es un archivo temporal de
-        // nuestra caché, no de la galería → se borra directo, sin diálogo.
-        if (uri.authority == "${context.packageName}.fileprovider") {
+        // Archivos de la app (copias en caché, fotos de nuestra cámara):
+        // se borran directo, sin diálogo ni MediaStore.
+        if (uri.scheme == "file" ||
+            uri.authority == "${context.packageName}.fileprovider"
+        ) {
             runCatching { context.contentResolver.delete(uri, null, null) }
             return false
         }
         val target = resolveMediaUri(uri)
-        // Solo las URIs reales de MediaStore se pueden mandar a papelera;
-        // si no se pudo resolver la del picker, no insistimos.
-        if (!target.path.orEmpty().contains("/images/media/") &&
-            !target.path.orEmpty().contains("/external/")
-        ) {
-            return false
+        val isMedia = target.path.orEmpty().let {
+            it.contains("/images/media/") || it.contains("/external/")
         }
         val err = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isMedia) {
                 val request = MediaStore.createTrashRequest(
                     context.contentResolver, listOf(target), true
                 )
@@ -339,12 +344,16 @@ fun DashboardScreen(
                 )
                 return true
             }
-            if (context.contentResolver.delete(target, null, null) > 0) scanTrashed++
+            if (context.contentResolver.delete(target, null, null) > 0) {
+                scanTrashed++
+                return false
+            }
+            throw IllegalStateException("URI no traseable")
         }.exceptionOrNull()
         if (err != null) {
             Toast.makeText(
                 context,
-                "No se pudo mover a la papelera",
+                "La foto original no se puede mandar a papelera",
                 Toast.LENGTH_SHORT
             ).show()
         }
