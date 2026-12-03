@@ -110,7 +110,15 @@ class GeminiRepository(
                 "el importe TOTAL pagado, \"currency\": \"EUR|USD|GBP\", " +
                 "\"date\": \"YYYY-MM-DD o null\", \"time\": \"HH:MM en 24h o null\", " +
                 "\"category\": \"una de estas: " +
-                "$categoryNames o null\"}. Si un campo no es legible, usa null. " +
+                "$categoryNames o null\", " +
+                "\"payMethod\": \"paypal si la imagen es un pago o captura de " +
+                "PayPal (logo PayPal, 'Paga con PayPal', 'PayPal Checkout'), " +
+                "bizum si la imagen es un envío o cobro de Bizum (palabra " +
+                "'Bizum', importe con teléfono), en otro caso null\", " +
+                "\"installment\": true si la imagen muestra " +
+                "un pago a plazos ('Paga en 3 plazos', 'Pay in 3', 'cuotas', " +
+                "'installment'), en otro caso false}. Si un campo no es legible, " +
+                "usa null. " +
                 "Para date: es la fecha de COMPRA/emisión del ticket (suele estar " +
                 "junto al total o a la hora). IGNORA fechas de caducidad de la " +
                 "tarjeta, promociones o programas de fidelidad. Si el ticket no " +
@@ -165,6 +173,8 @@ class GeminiRepository(
         val date: String? = null,
         val time: String? = null,
         val category: String? = null,
+        val payMethod: String? = null,
+        val installment: Boolean? = null,
         val modelUsed: String? = null
     )
 

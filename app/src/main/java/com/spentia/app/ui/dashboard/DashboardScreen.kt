@@ -242,7 +242,7 @@ fun DashboardScreen(
         scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
-            // 缓存副本和相机临时图是自家文件，用完直接删。
+            // La copia en cache ya no hace falta: se borra al instante.
             if (uri.scheme == "file" ||
                 uri.authority == "${context.packageName}.fileprovider"
             ) {
@@ -321,16 +321,8 @@ fun DashboardScreen(
 
     // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
     fun requestTrash(uri: Uri): Boolean {
-        // 自家文件（缓存副本、相机临时图）：
-        // 直接删除，不走 MediaStore。
-        if (uri.scheme == "file" ||
-            uri.authority == "${context.packageName}.fileprovider"
-        ) {
-            runCatching { context.contentResolver.delete(uri, null, null) }
-            return false
-        }
-        val target = resolveMediaUri(uri)
         val err = runCatching {
+            val target = resolveMediaUri(uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val request = MediaStore.createTrashRequest(
                     context.contentResolver, listOf(target), true
@@ -340,17 +332,12 @@ fun DashboardScreen(
                 )
                 return true
             }
-            if (context.contentResolver.delete(target, null, null) > 0) {
-                scanTrashed++
-            } else {
-                throw IllegalStateException("rows=0")
-            }
+            if (context.contentResolver.delete(target, null, null) > 0) scanTrashed++
         }.exceptionOrNull()
         if (err != null) {
-            //  URI  authority，
             Toast.makeText(
                 context,
-                "无法移入回收站: ${err.javaClass.simpleName} | ${uri.authority}",
+                "No se pudo borrar: ${err.javaClass.simpleName}: ${err.message}",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -1935,8 +1922,15 @@ private fun TicketConfirmDialog(
                 .coerceAtMost(System.currentTimeMillis())
         )
     }
-    var source by remember { mutableStateOf("ticket-scan") }
-    var installmentOn by remember { mutableStateOf(false) }
+    var source by remember {
+        mutableStateOf(
+            if (analysis.installment == true) "paypal"
+            else analysis.payMethod?.takeIf { pm ->
+                TICKET_SOURCE_OPTIONS.any { it.value == pm }
+            } ?: "ticket-scan"
+        )
+    }
+    var installmentOn by remember { mutableStateOf(analysis.installment == true) }
     var installmentNo by remember { mutableStateOf(1) }
     var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
