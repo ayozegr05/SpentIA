@@ -106,7 +106,8 @@ class GeminiRepository(
         val prompt =
             "Analiza esta imagen de un ticket de compra y responde SOLO con un JSON " +
                 "válido, sin markdown ni texto extra, con esta estructura exacta: " +
-                "{\"merchant\": \"nombre del comercio\", \"total\": número decimal con " +
+                "{\"merchant\": \"nombre del comercio (si es un ingreso, " +
+                "el nombre de quien envía el dinero)\", \"total\": número decimal con " +
                 "el importe TOTAL pagado, \"currency\": \"EUR|USD|GBP\", " +
                 "\"date\": \"YYYY-MM-DD o null\", \"time\": \"HH:MM en 24h o null\", " +
                 "\"category\": \"una de estas: " +
@@ -115,6 +116,10 @@ class GeminiRepository(
                 "PayPal (logo PayPal, 'Paga con PayPal', 'PayPal Checkout'), " +
                 "bizum si la imagen es un envío o cobro de Bizum (palabra " +
                 "'Bizum', importe con teléfono), en otro caso null\", " +
+                "\"direction\": \"INCOME si el dinero ENTRA al usuario " +
+                "('Has recibido', 'Te han enviado', 'Remitente', 'Ingreso', " +
+                "'Abono', 'Devolución', 'Reembolso'), EXPENSE si sale (compra, " +
+                "pago, envío, ticket)\", " +
                 "\"installment\": true si la imagen muestra " +
                 "un pago a plazos ('Paga en 3 plazos', 'Pay in 3', 'cuotas', " +
                 "'installment'), en otro caso false}. Si un campo no es legible, " +
@@ -175,6 +180,7 @@ class GeminiRepository(
         val category: String? = null,
         val payMethod: String? = null,
         val installment: Boolean? = null,
+        val direction: String? = null,
         val modelUsed: String? = null
     )
 

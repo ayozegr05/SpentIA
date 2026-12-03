@@ -12,6 +12,7 @@ import com.spentia.app.data.analysis.RecurringCandidate
 import com.spentia.app.data.analysis.RecurringDetector
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
@@ -288,10 +289,12 @@ class DashboardViewModel(
         note: String?,
         sourcePackage: String = "ticket-scan",
         installmentNo: Int? = null,
-        chargeDay: Int? = null
+        chargeDay: Int? = null,
+        type: String = ExpenseType.EXPENSE
     ) = viewModelScope.launch {
         addAndLink(
             ExpenseEntity(
+                type = type,
                 amountCents = amountCents,
                 currency = currency,
                 merchant = merchant.ifBlank { "Ticket escaneado" },

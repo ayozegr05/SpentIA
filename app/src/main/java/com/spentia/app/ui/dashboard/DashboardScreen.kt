@@ -829,14 +829,16 @@ fun DashboardScreen(
         source: String,
         sourceUri: Uri?,
         installmentNo: Int? = null,
-        chargeDay: Int? = null
+        chargeDay: Int? = null,
+        type: String = ExpenseType.EXPENSE
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
             note = null,
             sourcePackage = source,
             installmentNo = installmentNo,
-            chargeDay = chargeDay
+            chargeDay = chargeDay,
+            type = type
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -857,7 +859,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -866,13 +868,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, installmentNo, chargeDay
+                                timestamp, source, imageUri, installmentNo, chargeDay, type
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, installmentNo, chargeDay
+                            timestamp, source, imageUri, installmentNo, chargeDay, type
                         )
                     }
                 }
@@ -1902,10 +1904,16 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
+    var type by remember {
+        mutableStateOf(
+            if (analysis.direction.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
+            else ExpenseType.EXPENSE
+        )
+    }
     var amountText by remember {
         mutableStateOf(
             analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
@@ -1964,11 +1972,26 @@ private fun TicketConfirmDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilterChip(
+                        selected = type == ExpenseType.EXPENSE,
+                        onClick = { type = ExpenseType.EXPENSE },
+                        label = { Text("Gasto") }
+                    )
+                    FilterChip(
+                        selected = type == ExpenseType.INCOME,
+                        onClick = { type = ExpenseType.INCOME },
+                        label = { Text("Ingreso") }
+                    )
+                }
                 SourceCardRow(TICKET_SOURCE_OPTIONS, source) { source = it }
                 OutlinedTextField(
                     value = merchant,
                     onValueChange = { merchant = it },
-                    label = { Text("Comercio") },
+                    label = { Text(if (type == ExpenseType.INCOME) "Remitente" else "Comercio") },
                     singleLine = true
                 )
                 OutlinedTextField(
@@ -2032,7 +2055,7 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
-                if (source == "paypal") {
+                if (source == "paypal" && type == ExpenseType.EXPENSE) {
                     InstallmentSection(
                         installmentOn, { installmentOn = it },
                         installmentNo, { installmentNo = it },
@@ -2061,10 +2084,11 @@ private fun TicketConfirmDialog(
                         selectedCategory?.id,
                         timestamp,
                         source,
-                        if (installmentOn) installmentNo else null,
-                        if (installmentOn)
+                        if (installmentOn && type == ExpenseType.EXPENSE) installmentNo else null,
+                        if (installmentOn && type == ExpenseType.EXPENSE)
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
-                        else null
+                        else null,
+                        type
                     )
                 }
             }) { Text("Guardar") }
