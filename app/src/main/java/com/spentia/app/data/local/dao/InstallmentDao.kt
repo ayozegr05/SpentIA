@@ -22,6 +22,12 @@ interface InstallmentDao {
     @Query("SELECT * FROM installments WHERE status = 'PENDING' ORDER BY dueDate")
     suspend fun getPending(): List<InstallmentEntity>
 
+    @Query("SELECT * FROM installments WHERE planId = :planId ORDER BY number")
+    suspend fun getByPlan(planId: Long): List<InstallmentEntity>
+
+    @Query("DELETE FROM installments WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("SELECT * FROM installments WHERE status = 'PENDING' ORDER BY dueDate")
     fun observePending(): Flow<List<InstallmentEntity>>
 

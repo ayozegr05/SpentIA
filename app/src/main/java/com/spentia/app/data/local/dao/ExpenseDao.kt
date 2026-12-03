@@ -33,6 +33,9 @@ interface ExpenseDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(expenses: List<ExpenseEntity>)
 
+    @Query("SELECT * FROM expenses WHERE id = :id")
+    suspend fun getById(id: Long): ExpenseEntity?
+
     @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
     suspend fun getAll(): List<ExpenseEntity>
 

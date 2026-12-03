@@ -160,6 +160,7 @@ object NotificationParser {
         "has recibido", "te han enviado", "te ha enviado", "recibiste",
         "transferencia recibida", "bizum recibido", "ingreso recibido",
         "abono", "reembolso", "devolución", "devolucion",
+        "se ha cancelado", "ha sido cancelad", "cancelled",
         "you received", "refund"
     )
 

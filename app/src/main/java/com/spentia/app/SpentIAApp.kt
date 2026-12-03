@@ -27,6 +27,9 @@ class SpentIAApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appScope.launch { database.expenseDao().clearLegacyScanNotes() }
+        appScope.launch {
+            com.spentia.app.core.InstallmentPlans.dedupePending(database)
+        }
         InstallmentReminders.schedule(this)
     }
 }

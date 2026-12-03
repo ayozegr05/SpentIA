@@ -59,11 +59,13 @@ object InstallmentPlans {
         pending: List<InstallmentEntity>,
         cents: Long,
         currency: String,
-        timestamp: Long
+        timestamp: Long,
+        number: Int? = null
     ): InstallmentEntity? =
         pending
             .filter {
                 it.status == InstallmentStatus.PENDING &&
+                    (number == null || it.number == number) &&
                     abs(it.amountCents - cents) <= CENTS_TOLERANCE &&
                     it.currency == currency &&
                     timestamp in (it.dueDate - MATCH_BEFORE_MS)..(it.dueDate + MATCH_AFTER_MS)
@@ -83,27 +85,124 @@ object InstallmentPlans {
         chargeDay: Int? = null
     ): ExpenseEntity {
         val no = expense.installmentNo ?: return expense
-        if (expense.installmentPlanId != null) return expense
         val total = expense.installmentTotal ?: DEFAULT_TOTAL
-        val planned = expense.copy(installmentPlanId = expense.id, installmentTotal = total)
+
+        // Manda la fila real en BD: un objeto "viejo" con planId aún a
+        // null no debe reabrir el plan (antes duplicaba los pendientes).
+        val fresh = db.expenseDao().getById(expense.id) ?: expense
+        if (fresh.installmentPlanId != null) return fresh
+
+        // Si ya existe el mismo pendiente en otro plan (mismo número,
+        // importe y fecha), el gasto se enlaza ahí en vez de abrir uno.
+        findMatch(
+            db.installmentDao().getPending(),
+            fresh.amountCents, fresh.currency, fresh.timestamp, no
+        )?.let { match ->
+            val linked = fresh.copy(
+                installmentPlanId = match.planId,
+                installmentNo = match.number,
+                installmentTotal = match.total,
+                payMethod = fresh.payMethod ?: "PayPal"
+            )
+            db.expenseDao().update(linked)
+            db.installmentDao().update(
+                match.copy(status = InstallmentStatus.PAID, expenseId = fresh.id)
+            )
+            return linked
+        }
+
+        val planned = fresh.copy(installmentPlanId = fresh.id, installmentTotal = total)
         db.expenseDao().update(planned)
         val zone = ZoneId.systemDefault()
-        val base = Instant.ofEpochMilli(expense.timestamp).atZone(zone).toLocalDate()
+        val base = Instant.ofEpochMilli(planned.timestamp).atZone(zone).toLocalDate()
+
+        // Idempotente: solo se insertan los números que falten.
+        val existing = db.installmentDao().getByPlan(fresh.id).map { it.number }
         db.installmentDao().insertAll(
-            dueDates(base, no, total, chargeDay ?: base.dayOfMonth).map { (n, date) ->
-                InstallmentEntity(
-                    planId = expense.id,
-                    number = n,
-                    total = total,
-                    amountCents = expense.amountCents,
-                    currency = expense.currency,
-                    merchant = expense.merchant,
-                    categoryId = expense.categoryId,
-                    dueDate = dueMillis(date, zone)
-                )
-            }
+            dueDates(base, no, total, chargeDay ?: base.dayOfMonth)
+                .filter { (n, _) -> n !in existing }
+                .map { (n, date) ->
+                    InstallmentEntity(
+                        planId = fresh.id,
+                        number = n,
+                        total = total,
+                        amountCents = fresh.amountCents,
+                        currency = fresh.currency,
+                        merchant = fresh.merchant,
+                        categoryId = fresh.categoryId,
+                        dueDate = dueMillis(date, zone)
+                    )
+                }
         )
+        backfillPast(db, planned)
         return planned
+    }
+
+    /**
+     * Los pendientes ya vencidos se enlazan con gastos que ya existían
+     * en el historial (el cargo ocurrió antes de marcar el plan).
+     */
+    private suspend fun backfillPast(db: SpentIADatabase, plan: ExpenseEntity) {
+        val planId = plan.installmentPlanId ?: return
+        val now = System.currentTimeMillis()
+        val pendings = db.installmentDao().getByPlan(planId)
+            .filter { it.status == InstallmentStatus.PENDING && it.dueDate < now }
+        if (pendings.isEmpty()) return
+        val from = pendings.minOf { it.dueDate } - MATCH_BEFORE_MS
+        val candidates = db.expenseDao().getBetween(from, now)
+            .filter {
+                it.id != plan.id && it.type != ExpenseType.INCOME &&
+                    it.installmentPlanId == null
+            }
+        pendings.forEach { item ->
+            val match = candidates.firstOrNull {
+                it.id != item.expenseId &&
+                    abs(it.amountCents - item.amountCents) <= CENTS_TOLERANCE &&
+                    it.currency == item.currency &&
+                    it.timestamp in
+                        (item.dueDate - MATCH_BEFORE_MS)..(item.dueDate + MATCH_AFTER_MS)
+            } ?: return@forEach
+            db.expenseDao().update(
+                match.copy(
+                    installmentPlanId = planId,
+                    installmentNo = item.number,
+                    installmentTotal = item.total,
+                    payMethod = match.payMethod ?: "PayPal",
+                    merchant = match.merchant ?: item.merchant,
+                    categoryId = match.categoryId ?: item.categoryId
+                )
+            )
+            db.installmentDao().update(
+                item.copy(status = InstallmentStatus.PAID, expenseId = match.id)
+            )
+        }
+    }
+
+    /**
+     * Limpieza de pendientes duplicados: mismo plan y número repetido,
+     * o el mismo cobro abierto desde planes distintos (mismo comercio,
+     * importe y número a menos de una semana de distancia). En el
+     * segundo caso se conserva la fecha más tardía, la del día ancla.
+     */
+    suspend fun dedupePending(db: SpentIADatabase) {
+        val pending = db.installmentDao().getPending()
+        val dupes = mutableSetOf<Long>()
+        pending.groupBy { it.planId to it.number }.values.forEach { group ->
+            group.sortedBy { it.id }.drop(1).forEach { dupes += it.id }
+        }
+        pending.filter { it.id !in dupes }
+            .groupBy { Triple(it.merchant, it.amountCents, it.number) }
+            .values.forEach { group ->
+                group.sortedBy { it.dueDate }.forEach { item ->
+                    if (item.id in dupes) return@forEach
+                    val sameCharge = group.any {
+                        it.id != item.id && it.id !in dupes &&
+                            abs(it.dueDate - item.dueDate) <= 7 * DAY_MS
+                    }
+                    if (sameCharge) dupes += item.id
+                }
+            }
+        dupes.forEach { db.installmentDao().deleteById(it) }
     }
 
     /** Enlaza un gasto nuevo (capturado o a mano) con su plazo pendiente. */

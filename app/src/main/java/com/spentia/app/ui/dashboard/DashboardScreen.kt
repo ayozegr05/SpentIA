@@ -220,6 +220,7 @@ fun DashboardScreen(
             viewModel.setMonthOffset(0)
             viewModel.setFilterQuery("")
             viewModel.setFilterCategory(null)
+            highlightId = highlightExpenseId
         }
     }
 
@@ -1800,9 +1801,7 @@ private fun UpcomingInstallmentsCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (InstallmentPlans.isDue(item.copy(remindAfter = null), now)) {
-                        TextButton(onClick = { onAsk(item) }) { Text("¿Se cobró?") }
-                    }
+                    TextButton(onClick = { onAsk(item) }) { Text("¿Se cobró?") }
                     Text(
                         formatCents(item.amountCents, item.currency),
                         style = MaterialTheme.typography.titleSmall
