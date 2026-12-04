@@ -68,10 +68,17 @@ object NotificationParser {
         "oferta", "promo", "promoción", "promocion", "consigue",
         "invita", "chollo", "descuento", "cashback", "gratis",
         "sorteo", "premio", "regalo", "condiciones", "date de alta",
-        "contrata", "suscríbete", "suscribete", "publicidad",
+        "contrata", "suscríbete", "suscribete", "publicidad", "publi",
         "custodia", "custodía", "riesgos", "etf", "acciones",
         "inversión", "inversion", "invierte", "comprar o vender",
-        "tú eliges", "tu eliges", "bróker", "broker"
+        "tú eliges", "tu eliges", "bróker", "broker",
+        // Marketing bancario: ofertas de depósitos, cuentas remuneradas
+        // y captación de nómina. "ingreso mensual"/"mín. X€" en estos
+        // textos colaban como movimiento real.
+        "tae", "depósito", "deposito", "ahorr", "rentabilidad",
+        "remunerad", "descubre", "nómina domiciliada", "nomina domiciliada",
+        "trae tu nómina", "trae tu nomina", "domicilia tu",
+        "fondo de inversión", "plan de pensiones"
     )
 
     /** True si el texto huele a marketing y no a un movimiento real. */

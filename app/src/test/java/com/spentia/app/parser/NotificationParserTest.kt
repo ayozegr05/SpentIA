@@ -4,6 +4,8 @@ import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.parser.NotificationParser.ParsedAmount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class NotificationParserTest {
@@ -122,5 +124,19 @@ class NotificationParserTest {
             4299L,
             NotificationParser.extractAmountCents("Se ha realizado un cargo de 42,99 EUR en NETFLIX")
         )
+    }
+
+    @Test
+    fun `publicidad bancaria con importe no cuenta como movimiento`() {
+        val publi = "Tu mejor eleccion: 3,25% TAE Para todo el dinero que " +
+            "traigas a Openbank con el deposito a 6 meses por tener tu nomina " +
+            "domiciliada o un ingreso mensual (min. 900€). Empieza a ahorrar " +
+            "desde hoy *Publi"
+        assertTrue(NotificationParser.isPromotion(publi))
+    }
+
+    @Test
+    fun `un recibo domiciliado real no es promo`() {
+        assertFalse(NotificationParser.isPromotion("Recibo domiciliado: 45,00€"))
     }
 }
