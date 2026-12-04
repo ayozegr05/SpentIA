@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.spentia.app.SpentIAApp
 import com.spentia.app.core.InstallmentPlans
+import com.spentia.app.core.PayMethods
 import com.spentia.app.data.analysis.PatternAnalyzer
 import com.spentia.app.data.analysis.RecurringCandidate
 import com.spentia.app.data.analysis.RecurringDetector
@@ -48,11 +49,13 @@ data class CategoryTotal(
 data class MerchantTotal(
     val merchant: String,
     val totalCents: Long,
-    val count: Int
+    val count: Int,
+    val colorHex: String = "#9E9E9E"
 )
 
 data class ExpenseFilters(
     val categoryId: Long? = null,
+    val payMethod: String? = null,
     val query: String = "",
     val fromTs: Long? = null,
     val toTs: Long? = null,
@@ -126,8 +129,11 @@ class DashboardViewModel(
 
         val filtered = expenses
             .filter { f.categoryId == null || it.categoryId == f.categoryId }
+            .filter { f.payMethod == null || PayMethods.of(it) == f.payMethod }
             .filter {
                 f.query.isBlank() ||
+                    (PayMethods.label(it) ?: "").contains(f.query, ignoreCase = true) ||
+                    (it.note ?: "").contains(f.query, ignoreCase = true) ||
                     (it.merchant ?: "").contains(f.query, ignoreCase = true) ||
                     (it.rawText ?: "").contains(f.query, ignoreCase = true) ||
                     (catMap[it.categoryId]?.name ?: "").contains(f.query, ignoreCase = true)
@@ -162,9 +168,18 @@ class DashboardViewModel(
                     )
                 }
                 .sortedByDescending { it.totalCents },
-            byMerchant = expensesOnly.groupBy { it.merchant ?: "Desconocido" }
-                .map { (merchant, list) ->
-                    MerchantTotal(merchant, list.sumOf { it.amountCents }, list.size)
+            byMerchant = expensesOnly
+                .groupBy { (it.merchant?.trim() ?: "Desconocido").lowercase() }
+                .map { (_, list) ->
+                    // Color de la categoría donde más se gasta en ese comercio.
+                    val mainCat = list.groupBy { it.categoryId }
+                        .maxByOrNull { (_, l) -> l.sumOf { it.amountCents } }?.key
+                    MerchantTotal(
+                        merchant = list.first().merchant?.trim() ?: "Desconocido",
+                        totalCents = list.sumOf { it.amountCents },
+                        count = list.size,
+                        colorHex = catMap[mainCat]?.colorHex ?: "#9E9E9E"
+                    )
                 }
                 .sortedByDescending { it.totalCents },
             weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset),
@@ -201,6 +216,10 @@ class DashboardViewModel(
 
     fun setFilterCategory(categoryId: Long?) {
         filters.value = filters.value.copy(categoryId = categoryId)
+    }
+
+    fun setFilterPayMethod(method: String?) {
+        filters.value = filters.value.copy(payMethod = method)
     }
 
     fun setFilterQuery(query: String) {

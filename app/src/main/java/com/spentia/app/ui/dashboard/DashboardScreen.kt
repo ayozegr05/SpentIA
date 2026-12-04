@@ -3,6 +3,7 @@ package com.spentia.app.ui.dashboard
 import com.spentia.app.R
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.InstallmentReminders
+import com.spentia.app.core.PayMethods
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
@@ -43,8 +44,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -222,6 +227,7 @@ fun DashboardScreen(
             viewModel.setMonthOffset(0)
             viewModel.setFilterQuery("")
             viewModel.setFilterCategory(null)
+            viewModel.setFilterPayMethod(null)
             highlightId = highlightExpenseId
         }
     }
@@ -462,7 +468,7 @@ fun DashboardScreen(
             }
             if (state.insights.isNotEmpty()) i++
             if (state.recurring.isNotEmpty()) i++
-            if (state.byMerchant.isNotEmpty()) i += 1 + state.byMerchant.size
+            if (state.byMerchant.isNotEmpty()) i++
             i
         }
 
@@ -613,27 +619,10 @@ fun DashboardScreen(
             }
 
             if (state.byMerchant.isNotEmpty()) {
-                item { Text("Por comercio", style = MaterialTheme.typography.titleMedium) }
                 item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        state.byMerchant.forEach { merch ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("${merch.merchant} (${merch.count})")
-                                Text(
-                                    formatCents(merch.totalCents),
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                            }
-                        }
+                    MerchantCard(state.byMerchant) { name ->
+                        viewModel.setFilterQuery(name)
+                        scope.launch { listState.animateScrollToItem(filterIndex) }
                     }
                 }
             }
@@ -655,6 +644,21 @@ fun DashboardScreen(
                             viewModel.setAdvancedFilters(from, to, min, max)
                         }
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        PayMethods.ALL.forEach { (value, label) ->
+                            val on = state.filters.payMethod == value
+                            FilterChip(
+                                selected = on,
+                                onClick = { viewModel.setFilterPayMethod(if (on) null else value) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "Movimientos (${state.count})",
@@ -830,11 +834,12 @@ fun DashboardScreen(
         sourceUri: Uri?,
         installmentNo: Int? = null,
         chargeDay: Int? = null,
-        type: String = ExpenseType.EXPENSE
+        type: String = ExpenseType.EXPENSE,
+        note: String? = null
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
-            note = null,
+            note = note,
             sourcePackage = source,
             installmentNo = installmentNo,
             chargeDay = chargeDay,
@@ -859,7 +864,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -868,13 +873,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, installmentNo, chargeDay, type
+                                timestamp, source, imageUri, installmentNo, chargeDay, type, note
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, installmentNo, chargeDay, type
+                            timestamp, source, imageUri, installmentNo, chargeDay, type, note
                         )
                     }
                 }
@@ -1013,6 +1018,92 @@ private fun ChartCard(title: String, content: @Composable () -> Unit) {
     }
 }
 
+/** Ranking de comercios: inicial con color de categoría + barra de peso. */
+@Composable
+private fun MerchantCard(items: List<MerchantTotal>, onSelect: (String) -> Unit) {
+    var showAll by remember { mutableStateOf(false) }
+    val max = items.maxOf { it.totalCents }.coerceAtLeast(1)
+    val visible = if (showAll) items else items.take(5)
+    ChartCard(title = "Por comercio") {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            visible.forEach { m ->
+                val color = CategoryColors.parse(m.colorHex)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(m.merchant) }
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(color.copy(alpha = 0.22f))
+                    ) {
+                        Text(
+                            m.merchant.firstOrNull { it.isLetterOrDigit() }
+                                ?.uppercase() ?: "?",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = color
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                m.merchant,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                formatCents(m.totalCents),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (m.count == 1) "1 movimiento" else "${m.count} movimientos",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(96.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(m.totalCents.toFloat() / max)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(color)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (items.size > 5) {
+                TextButton(
+                    onClick = { showAll = !showAll },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(if (showAll) "Ver menos ▴" else "Ver todos (${items.size}) ▾")
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun BudgetRow(cat: CategoryTotal) {
     val ratio = cat.spentRatio ?: return
@@ -1122,7 +1213,7 @@ private fun FilterRow(
                 .weight(1f)
                 .height(56.dp)
                 .onFocusChanged { if (it.isFocused) onSearchFocused() },
-            placeholder = { Text("Buscar comercio") },
+            placeholder = { Text("Buscar") },
             singleLine = true,
             trailingIcon = {
                 if (state.filters.query.isNotEmpty()) {
@@ -1904,10 +1995,11 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
+    var noteText by remember { mutableStateOf("") }
     var type by remember {
         mutableStateOf(
             if (analysis.direction.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
@@ -2055,6 +2147,12 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Nota (opcional)") },
+                    singleLine = true
+                )
                 if (source == "paypal" && type == ExpenseType.EXPENSE) {
                     InstallmentSection(
                         installmentOn, { installmentOn = it },
@@ -2088,7 +2186,8 @@ private fun TicketConfirmDialog(
                         if (installmentOn && type == ExpenseType.EXPENSE)
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null,
-                        type
+                        type,
+                        noteText.trim().ifBlank { null }
                     )
                 }
             }) { Text("Guardar") }
