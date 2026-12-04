@@ -98,6 +98,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -468,7 +469,6 @@ fun DashboardScreen(
             }
             if (state.insights.isNotEmpty()) i++
             if (state.recurring.isNotEmpty()) i++
-            if (state.byMerchant.isNotEmpty()) i++
             i
         }
 
@@ -540,17 +540,41 @@ fun DashboardScreen(
 
             if (state.byCategory.isNotEmpty()) {
                 item {
-                    ChartCard(title = "Por categoría") {
-                        CategoryDonut(
-                            slices = state.byCategory.map {
-                                DonutSlice(
-                                    color = CategoryColors.parse(it.colorHex),
-                                    valueCents = it.totalCents,
-                                    label = it.name
-                                )
-                            },
-                            centerLabel = formatCents(state.totalCents)
-                        )
+                    var byMerchant by rememberSaveable { mutableStateOf(false) }
+                    ChartCard(title = "Gasto por") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilterChip(
+                                selected = !byMerchant,
+                                onClick = { byMerchant = false },
+                                label = { Text("Categorías") }
+                            )
+                            FilterChip(
+                                selected = byMerchant,
+                                onClick = { byMerchant = true },
+                                label = { Text("Comercios") }
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        if (byMerchant) {
+                            MerchantList(state.byMerchant) { name ->
+                                viewModel.setFilterQuery(name)
+                                scope.launch { listState.animateScrollToItem(filterIndex) }
+                            }
+                        } else {
+                            CategoryDonut(
+                                slices = state.byCategory.map {
+                                    DonutSlice(
+                                        color = CategoryColors.parse(it.colorHex),
+                                        valueCents = it.totalCents,
+                                        label = it.name
+                                    )
+                                },
+                                centerLabel = formatCents(state.totalCents)
+                            )
+                        }
                     }
                 }
             }
@@ -618,14 +642,6 @@ fun DashboardScreen(
                 }
             }
 
-            if (state.byMerchant.isNotEmpty()) {
-                item {
-                    MerchantCard(state.byMerchant) { name ->
-                        viewModel.setFilterQuery(name)
-                        scope.launch { listState.animateScrollToItem(filterIndex) }
-                    }
-                }
-            }
 
             stickyHeader {
                 Column(
@@ -1018,13 +1034,17 @@ private fun ChartCard(title: String, content: @Composable () -> Unit) {
     }
 }
 
-/** Ranking de comercios: inicial con color de categoría + barra de peso. */
+/**
+ * Ranking de comercios: inicial con color de categoría + barra de peso.
+ * La inicial se sustituirá por el icono del comercio cuando lo haya.
+ */
 @Composable
-private fun MerchantCard(items: List<MerchantTotal>, onSelect: (String) -> Unit) {
+private fun MerchantList(items: List<MerchantTotal>, onSelect: (String) -> Unit) {
+    if (items.isEmpty()) return
     var showAll by remember { mutableStateOf(false) }
     val max = items.maxOf { it.totalCents }.coerceAtLeast(1)
     val visible = if (showAll) items else items.take(5)
-    ChartCard(title = "Por comercio") {
+    run {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             visible.forEach { m ->
                 val color = CategoryColors.parse(m.colorHex)
