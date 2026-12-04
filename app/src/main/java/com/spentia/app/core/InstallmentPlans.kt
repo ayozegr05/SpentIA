@@ -186,6 +186,7 @@ object InstallmentPlans {
      */
     suspend fun dedupePending(db: SpentIADatabase) {
         db.installmentDao().deleteOrphanPending()
+        db.installmentDao().resyncPendingFromPlans()
         val pending = db.installmentDao().getPending()
         val dupes = mutableSetOf<Long>()
         pending.groupBy { it.planId to it.number }.values.forEach { group ->

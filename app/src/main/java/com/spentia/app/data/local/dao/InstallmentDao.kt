@@ -28,6 +28,38 @@ interface InstallmentDao {
     @Query("DELETE FROM installments WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    /**
+     * Al editar el gasto que abrió el plan, los plazos pendientes se
+     * ponen al día con su comercio, categoría, importe y moneda.
+     */
+    @Query(
+        "UPDATE installments SET merchant = :merchant, categoryId = :categoryId, " +
+            "amountCents = :amountCents, currency = :currency " +
+            "WHERE planId = :planId AND status = 'PENDING'"
+    )
+    suspend fun syncPendingForPlan(
+        planId: Long,
+        merchant: String?,
+        categoryId: Long?,
+        amountCents: Long,
+        currency: String
+    )
+
+    /**
+     * Repara pendientes creados antes de que el gasto origen tuviera el
+     * comercio correcto (p.ej. "Ticket escaneado"): copian de él
+     * comercio, categoría, importe y moneda.
+     */
+    @Query(
+        "UPDATE installments SET " +
+            "merchant = (SELECT merchant FROM expenses WHERE expenses.id = installments.planId), " +
+            "categoryId = (SELECT categoryId FROM expenses WHERE expenses.id = installments.planId), " +
+            "amountCents = (SELECT amountCents FROM expenses WHERE expenses.id = installments.planId), " +
+            "currency = (SELECT currency FROM expenses WHERE expenses.id = installments.planId) " +
+            "WHERE status = 'PENDING' AND planId IN (SELECT id FROM expenses)"
+    )
+    suspend fun resyncPendingFromPlans(): Int
+
     /** Pendientes cuyo gasto de origen (el que abrió el plan) ya no existe. */
     @Query(
         "DELETE FROM installments WHERE status = 'PENDING' " +

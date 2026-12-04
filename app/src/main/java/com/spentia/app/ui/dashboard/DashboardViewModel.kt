@@ -246,6 +246,14 @@ class DashboardViewModel(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
         expenseRepository.update(merged)
+        // Si este gasto es el origen del plan, los plazos pendientes
+        // heredan el nombre/importe nuevos (antes quedaban congelados).
+        if (merged.installmentPlanId == merged.id) {
+            app.database.installmentDao().syncPendingForPlan(
+                merged.id, merged.merchant, merged.categoryId,
+                merged.amountCents, merged.currency
+            )
+        }
         InstallmentPlans.openPlan(app.database, merged, chargeDay)
     }
 
