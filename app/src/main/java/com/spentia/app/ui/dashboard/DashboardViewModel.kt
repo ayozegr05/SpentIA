@@ -302,7 +302,7 @@ class DashboardViewModel(
         return expenseRepository.getAll().any {
             it.amountCents == amountCents &&
                 it.timestamp in dayStart..(dayStart + 86_399_999L) &&
-                (it.merchant ?: "").equals(merchant, ignoreCase = true)
+                (it.merchant ?: "").trim().equals(merchant.trim(), ignoreCase = true)
         }
     }
 

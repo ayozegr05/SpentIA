@@ -839,6 +839,7 @@ fun DashboardScreen(
     }
 
     var pendingDupSave by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingDupImageUri by remember { mutableStateOf<Uri?>(null) }
 
     fun performTicketSave(
         merchant: String,
@@ -886,6 +887,7 @@ fun DashboardScreen(
                 scannedAnalysis = null
                 scope.launch {
                     if (viewModel.isDuplicateExpense(merchant, cents, timestamp)) {
+                        pendingDupImageUri = imageUri
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
@@ -906,8 +908,10 @@ fun DashboardScreen(
     pendingDupSave?.let { save ->
         AlertDialog(
             onDismissRequest = {
+                val uri = pendingDupImageUri
                 pendingDupSave = null
-                advanceImageQueue()
+                pendingDupImageUri = null
+                if (uri == null || !requestTrash(uri)) advanceImageQueue()
             },
             title = { Text("Posible duplicado") },
             text = { Text("Ya existe un gasto igual ese día (mismo comercio e importe). ¿Guardar de todas formas?") },
@@ -919,8 +923,10 @@ fun DashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
+                    val uri = pendingDupImageUri
                     pendingDupSave = null
-                    advanceImageQueue()
+                    pendingDupImageUri = null
+                    if (uri == null || !requestTrash(uri)) advanceImageQueue()
                 }) { Text("Cancelar") }
             }
         )
