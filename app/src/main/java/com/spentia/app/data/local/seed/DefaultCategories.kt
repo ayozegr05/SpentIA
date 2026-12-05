@@ -17,7 +17,7 @@ object DefaultCategories {
         CategoryEntity(name = "Ropa", icon = "dry_cleaning", colorHex = "#D81B60"),
         CategoryEntity(name = "Intereses", icon = "percent", colorHex = "#00ACC1"),
         CategoryEntity(name = "Estudios", icon = "school", colorHex = "#00796B"),
-        CategoryEntity(name = "Viajes", icon = "flight", colorHex = "#F4511E"),
+        CategoryEntity(name = "Viajes", icon = "flight", colorHex = "#29B6F6"),
         CategoryEntity(name = "Otros", icon = "category", colorHex = "#546E7A")
     )
 }
