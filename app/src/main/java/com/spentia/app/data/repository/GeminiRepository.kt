@@ -209,7 +209,13 @@ class GeminiRepository(
             return "Contexto: el usuario aún no tiene movimientos registrados."
         }
         val monthFmt = DateTimeFormatter.ofPattern("MM/yyyy")
+        val dayFmt = DateTimeFormatter.ofPattern("dd/MM/yy")
         val zone = ZoneId.systemDefault()
+        fun monthOf(ts: Long) = Instant.ofEpochMilli(ts).atZone(zone).format(monthFmt)
+        fun dayOf(ts: Long) = Instant.ofEpochMilli(ts).atZone(zone).format(dayFmt)
+        val monthOrder = compareByDescending<String> {
+            it.substring(3) + it.substring(0, 2)
+        }
         val lines = expenses.joinToString("\n") { e ->
             val date = Instant.ofEpochMilli(e.timestamp)
                 .atZone(zone)
@@ -221,21 +227,52 @@ class GeminiRepository(
             "- $date | ${e.merchant ?: "?"} | $sign${"%.2f".format(e.amountCents / 100.0)} € | $category$note$trip"
         }
         val byMonth = expenses
-            .groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).format(monthFmt) }
-            .toSortedMap(compareByDescending {
-                it.substring(3) + it.substring(0, 2)
-            })
+            .groupBy { monthOf(it.timestamp) }
+            .toSortedMap(monthOrder)
             .entries
             .joinToString("\n") { (month, list) ->
                 val spent = list.filter { it.type != "INCOME" }.sumOf { it.amountCents } / 100.0
                 val earned = list.filter { it.type == "INCOME" }.sumOf { it.amountCents } / 100.0
                 "- $month: gastado ${"%.2f".format(spent)} €, ingresado ${"%.2f".format(earned)} € (${list.size} movimientos)"
             }
+        // Gasto por categoría dentro de cada mes, ya sumado: el modelo
+        // no tiene que hacer aritmética sobre las líneas sueltas.
+        val byMonthCategory = expenses
+            .filter { it.type != "INCOME" }
+            .groupBy { monthOf(it.timestamp) }
+            .toSortedMap(monthOrder)
+            .entries
+            .joinToString("\n") { (month, list) ->
+                val cats = list.groupBy { it.categoryId }
+                    .map { (cid, l) ->
+                        Triple(
+                            categories[cid]?.name ?: "Sin categoría",
+                            l.sumOf { it.amountCents },
+                            l.size
+                        )
+                    }
+                    .sortedByDescending { it.second }
+                    .joinToString(", ") {
+                        "${it.first} ${"%.2f".format(it.second / 100.0)} €"
+                    }
+                "- $month: $cats"
+            }
+        val tripsSection = trips.values
+            .sortedByDescending { it.startDate }
+            .joinToString("\n") { t ->
+                val own = expenses.filter { it.tripId == t.id && it.type != "INCOME" }
+                "- ${t.name} (${dayOf(t.startDate)}–${dayOf(t.endDate)}): " +
+                    "${"%.2f".format(own.sumOf { it.amountCents } / 100.0)} € " +
+                    "en ${own.size} gastos"
+            }
         return "Contexto: TODOS los movimientos del usuario, con su fecha " +
             "(los gastos van con -, los ingresos con +). HOY es ${LocalDate.now()}. " +
             "El usuario puede preguntar por cualquier mes, año, categoría, " +
-            "comercio o texto de nota.\n" +
-            "Totales por mes:\n$byMonth\n\nMovimientos:\n$lines"
+            "comercio, viaje o texto de nota.\n" +
+            "Totales por mes:\n$byMonth\n\n" +
+            "Gasto por categoría y mes:\n$byMonthCategory\n\n" +
+            "Viajes:\n$tripsSection\n\n" +
+            "Movimientos:\n$lines"
     }
 
     companion object {
@@ -247,7 +284,11 @@ class GeminiRepository(
                 "Para preguntas por periodo (mes, año, semana) suma solo los " +
                 "movimientos de ese periodo según su fecha; para preguntas por " +
                 "concepto (un viaje, un comercio) filtra por comercio, categoría " +
-                "y texto de la nota. Si detectas patrones (comercios recurrentes, " +
-                "picos de gasto), menciónalo. Los importes están en euros."
+                "y texto de la nota. IMPORTANTE: para totales por mes o por " +
+                "categoría usa SIEMPRE los agregados ya calculados del contexto " +
+                "(totales por mes, gasto por categoría y mes, viajes); no sumes " +
+                "las líneas tú mismo. Las líneas detalladas sirven para " +
+                "comercios concretos y notas. Si detectas patrones (comercios " +
+                "recurrentes, picos de gasto), menciónalo. Los importes están en euros."
     }
 }
