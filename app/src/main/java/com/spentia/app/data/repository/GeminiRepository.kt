@@ -297,7 +297,14 @@ class GeminiRepository(
                 "categoría usa SIEMPRE los agregados ya calculados del contexto " +
                 "(totales por mes, gasto por categoría y mes, viajes); no sumes " +
                 "las líneas tú mismo. Las líneas detalladas sirven para " +
-                "comercios concretos y notas. Si detectas patrones (comercios " +
-                "recurrentes, picos de gasto), menciónalo. Los importes están en euros."
+                "comercios concretos y notas. Para preguntas sobre un viaje o " +
+                "concepto concreto (ej. 'la graciosa') cuenta los movimientos " +
+                "etiquetados con 'viaje:' y también los que lleven el nombre en " +
+                "la nota, aunque sean de otro mes. REGLA DE ORO: al dar un " +
+                "total, balance o suma de un conjunto de movimientos, muestra " +
+                "SIEMPRE los sumandos con su importe y la suma paso a paso " +
+                "antes del resultado final; nunca des un total sin mostrarlo. " +
+                "Si detectas patrones (comercios recurrentes, picos de gasto), " +
+                "menciónalo. Los importes están en euros."
     }
 }
