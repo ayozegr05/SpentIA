@@ -59,7 +59,7 @@ import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -445,7 +445,7 @@ fun DashboardScreen(
                 title = { Text("SpentIA") },
                 actions = {
                     IconButton(onClick = onOpenTrips) {
-                        Icon(Icons.Default.Luggage, contentDescription = "Viajes")
+                        Icon(Icons.Default.Flight, contentDescription = "Viajes")
                     }
                     IconButton(onClick = { showTicketChooser = true }) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
@@ -1985,7 +1985,7 @@ private fun ActiveTripCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    Icons.Default.Luggage,
+                    Icons.Default.Flight,
                     contentDescription = null,
                     tint = CategoryColors.parse("#29B6F6"),
                     modifier = Modifier.size(28.dp)

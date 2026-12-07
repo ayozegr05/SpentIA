@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
         InstallmentEntity::class, TripEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -193,6 +193,16 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Salud: el edificio de farmacia pasa a una cruz limpia.
+                db.execSQL(
+                    "UPDATE categories SET icon = 'add' " +
+                        "WHERE name = 'Salud' AND icon = 'local_pharmacy'"
+                )
+            }
+        }
+
         private val MIGRATION_17_18 = object : Migration(17, 18) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Viajes programados: agrupan los gastos de un rango de
@@ -263,7 +273,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                         MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
                         MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
                         MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
-                        MIGRATION_16_17, MIGRATION_17_18
+                        MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19
                     )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()

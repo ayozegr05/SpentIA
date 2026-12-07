@@ -1,6 +1,7 @@
 package com.spentia.app.ui.util
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.BakeryDining
 import androidx.compose.material.icons.filled.Category
@@ -59,6 +60,7 @@ object CategoryIcons {
         Entry("school", Icons.Filled.School),
         Entry("medical_services", Icons.Filled.MedicalServices),
         Entry("local_pharmacy", Icons.Filled.LocalPharmacy),
+        Entry("add", Icons.Filled.Add),
         Entry("pets", Icons.Filled.Pets),
         Entry("music_note", Icons.Filled.MusicNote),
         Entry("menu_book", Icons.AutoMirrored.Filled.MenuBook),

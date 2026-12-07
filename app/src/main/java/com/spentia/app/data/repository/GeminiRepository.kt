@@ -12,6 +12,7 @@ import com.spentia.app.data.remote.GenerateContentResponse
 import com.spentia.app.data.remote.InlineData
 import com.spentia.app.data.remote.Part
 import kotlinx.coroutines.delay
+import retrofit2.HttpException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -41,17 +42,27 @@ class GeminiRepository(
     ): GenerateContentResponse {
         var lastError: Exception? = null
         modelChain.forEachIndexed { index, model ->
-            try {
-                val response = GeminiClient.api.generateContent(
-                    "v1beta/models/$model:generateContent",
-                    BuildConfig.GEMINI_API_KEY, request
-                )
-                lastModelUsed = model
-                return response
-            } catch (e: Exception) {
-                lastError = e
-                if (index < modelChain.lastIndex) delay(400L * (index + 1))
+            // Un 503 es saturación momentánea: se reintenta con espera
+            // creciente antes de saltar al siguiente modelo. Los 4xx no
+            // mejoran reintentando, así que se salta directo.
+            var attempt = 0
+            var retryable = true
+            while (attempt < 3 && retryable) {
+                try {
+                    val response = GeminiClient.api.generateContent(
+                        "v1beta/models/$model:generateContent",
+                        BuildConfig.GEMINI_API_KEY, request
+                    )
+                    lastModelUsed = model
+                    return response
+                } catch (e: Exception) {
+                    lastError = e
+                    retryable = e is HttpException && e.code() >= 500
+                    attempt++
+                    if (retryable) delay(700L * attempt)
+                }
             }
+            if (index < modelChain.lastIndex) delay(400L * (index + 1))
         }
         throw lastError ?: IllegalStateException("Todos los modelos fallaron")
     }
@@ -83,7 +94,11 @@ class GeminiRepository(
                 ?.firstOrNull()?.text
                 ?: "El modelo no devolvió respuesta."
         } catch (e: Exception) {
-            "Error al consultar Gemini: ${e.localizedMessage ?: e.javaClass.simpleName}"
+            if (e is HttpException && e.code() >= 500)
+                "Gemini está saturado ahora mismo (error ${e.code()}). " +
+                    "Prueba de nuevo en unos segundos."
+            else
+                "Error al consultar Gemini: ${e.localizedMessage ?: e.javaClass.simpleName}"
         }
     }
 
