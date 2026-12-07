@@ -1657,7 +1657,7 @@ private fun EditExpenseDialog(
     val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
     val chipTrip = trips.firstOrNull { it.id == tripId } ?: tripForDate
     val effTripId =
-        if (type == ExpenseType.EXPENSE && !installmentOn) {
+        if (!installmentOn) {
             tripId ?: if (tripOff) null else chipTrip?.id
         } else null
 
@@ -1779,7 +1779,7 @@ private fun EditExpenseDialog(
                     label = { Text("Nota") },
                     singleLine = true
                 )
-                if (chipTrip != null && type == ExpenseType.EXPENSE && !installmentOn) {
+                if (chipTrip != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,
                         onClick = {
@@ -2192,8 +2192,7 @@ private fun TicketConfirmDialog(
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
     val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
     val effTripId =
-        if (type == ExpenseType.EXPENSE && !installmentOn && !tripOff) tripForDate?.id
-        else null
+        if (!installmentOn && !tripOff) tripForDate?.id else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2299,7 +2298,7 @@ private fun TicketConfirmDialog(
                     label = { Text("Nota (opcional)") },
                     singleLine = true
                 )
-                if (tripForDate != null && type == ExpenseType.EXPENSE && !installmentOn) {
+                if (tripForDate != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,
                         onClick = { tripOff = !tripOff },

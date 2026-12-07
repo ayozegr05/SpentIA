@@ -165,19 +165,24 @@ class DashboardViewModel(
             incomeCents = incomeTotal,
             categories = catMap,
             categoryList = categories,
-            byCategory = expensesOnly.groupBy { it.categoryId }
+            byCategory = expenses.groupBy { it.categoryId }
                 .map { (catId, list) ->
+                    // Neto: los ingresos de una categoría restan de su
+                    // gasto (una devolución de Viajes baja el gasto en Viajes).
+                    val spent = list.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                    val refunded = list.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                     val cat = catMap[catId]
                     CategoryTotal(
                         categoryId = catId,
                         name = cat?.name ?: "Sin categoría",
                         colorHex = cat?.colorHex ?: "#9E9E9E",
                         icon = cat?.icon ?: "category",
-                        totalCents = list.sumOf { it.amountCents },
+                        totalCents = spent - refunded,
                         count = list.size,
                         budgetCents = cat?.budgetCents
                     )
                 }
+                .filter { it.totalCents > 0 }
                 .sortedByDescending { it.totalCents },
             byMerchant = expensesOnly
                 .groupBy { (it.merchant?.trim() ?: "Desconocido").lowercase() }
@@ -217,8 +222,9 @@ class DashboardViewModel(
                 val t = trips.firstOrNull {
                     System.currentTimeMillis() in it.startDate..it.endDate
                 }
-                allExpenses.filter { it.tripId == t?.id && it.type != "INCOME" }
-                    .sumOf { it.amountCents }
+                val own = allExpenses.filter { it.tripId == t?.id }
+                own.filter { it.type != "INCOME" }.sumOf { it.amountCents } -
+                    own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
             },
             activeTripCount = run {
                 val t = trips.firstOrNull {
@@ -369,7 +375,7 @@ class DashboardViewModel(
                 payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
                 installmentNo = installmentNo,
                 installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL },
-                tripId = if (type == ExpenseType.EXPENSE && installmentNo == null) tripId else null
+                tripId = if (installmentNo == null) tripId else null
             ), chargeDay
         )
     }

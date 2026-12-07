@@ -235,35 +235,44 @@ class GeminiRepository(
                 val earned = list.filter { it.type == "INCOME" }.sumOf { it.amountCents } / 100.0
                 "- $month: gastado ${"%.2f".format(spent)} €, ingresado ${"%.2f".format(earned)} € (${list.size} movimientos)"
             }
-        // Gasto por categoría dentro de cada mes, ya sumado: el modelo
+        // Gasto por categoría dentro de cada mes, ya sumado y en NETO
+        // (los ingresos de una categoría restan de su gasto): el modelo
         // no tiene que hacer aritmética sobre las líneas sueltas.
         val byMonthCategory = expenses
-            .filter { it.type != "INCOME" }
             .groupBy { monthOf(it.timestamp) }
             .toSortedMap(monthOrder)
             .entries
             .joinToString("\n") { (month, list) ->
                 val cats = list.groupBy { it.categoryId }
                     .map { (cid, l) ->
+                        val spent = l.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                        val back = l.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                         Triple(
                             categories[cid]?.name ?: "Sin categoría",
-                            l.sumOf { it.amountCents },
-                            l.size
+                            spent - back,
+                            back
                         )
                     }
                     .sortedByDescending { it.second }
                     .joinToString(", ") {
-                        "${it.first} ${"%.2f".format(it.second / 100.0)} €"
+                        "${it.first} ${"%.2f".format(it.second / 100.0)} €" +
+                            if (it.third > 0)
+                                " (${"%.2f".format(it.third / 100.0)} € devueltos)"
+                            else ""
                     }
                 "- $month: $cats"
             }
         val tripsSection = trips.values
             .sortedByDescending { it.startDate }
             .joinToString("\n") { t ->
-                val own = expenses.filter { it.tripId == t.id && it.type != "INCOME" }
+                val own = expenses.filter { it.tripId == t.id }
+                val spent = own.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                val back = own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                 "- ${t.name} (${dayOf(t.startDate)}–${dayOf(t.endDate)}): " +
-                    "${"%.2f".format(own.sumOf { it.amountCents } / 100.0)} € " +
-                    "en ${own.size} gastos"
+                    "neto ${"%.2f".format((spent - back) / 100.0)} € " +
+                    "(gastado ${"%.2f".format(spent / 100.0)} €, " +
+                    "devueltos ${"%.2f".format(back / 100.0)} €, " +
+                    "${own.size} movimientos)"
             }
         return "Contexto: TODOS los movimientos del usuario, con su fecha " +
             "(los gastos van con -, los ingresos con +). HOY es ${LocalDate.now()}. " +

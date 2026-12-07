@@ -100,10 +100,10 @@ class TripsViewModel(
     ) { trips, expenses ->
         TripsUiState(
             trips = trips.map { trip ->
-                val own = expenses.filter {
-                    it.tripId == trip.id && it.type != "INCOME"
-                }
-                TripUi(trip, own.sumOf { it.amountCents }, own.size, own)
+                val own = expenses.filter { it.tripId == trip.id }
+                val net = own.filter { it.type != "INCOME" }.sumOf { it.amountCents } -
+                    own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                TripUi(trip, net, own.count { it.type != "INCOME" }, own)
             }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TripsUiState())
@@ -321,6 +321,7 @@ private fun TripCard(
                     )
                 } else {
                     item.expenses.forEach { e ->
+                        val isIncome = e.type == "INCOME"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -333,7 +334,8 @@ private fun TripCard(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                formatCents(e.amountCents, e.currency),
+                                (if (isIncome) "+" else "") +
+                                    formatCents(e.amountCents, e.currency),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
