@@ -5,5 +5,6 @@ sealed class Screen(val route: String, val label: String) {
     data object Rules : Screen("rules", "Reglas")
     data object Chat : Screen("chat", "Asistente")
     data object Categories : Screen("categories", "Categorías")
+    data object Trips : Screen("trips", "Viajes")
     data object Ajustes : Screen("ajustes", "Ajustes")
 }

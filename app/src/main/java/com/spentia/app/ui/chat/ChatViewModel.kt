@@ -22,8 +22,9 @@ data class ChatMessage(
 data class ChatUiState(
     val messages: List<ChatMessage> = listOf(
         ChatMessage(
-            text = "¡Hola! Soy SpentIA. Pregúntame lo que quieras sobre tus gastos: " +
-                "\"¿cuánto llevo gastado este mes?\", \"¿en qué gasto más?\"...",
+            text = "¡Hola! Soy SpentIA. Veo todo tu historial, pregúntame lo que " +
+                "quieras: \"¿cuánto gasté en noviembre?\", \"¿cuánto llevo en el " +
+                "viaje de La Graciosa?\", \"¿en qué gasto más este año?\"...",
             isUser = false
         )
     ),
@@ -62,9 +63,7 @@ class ChatViewModel(
         val Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                ChatViewModel(
-                    GeminiRepository(app.expenseRepository, app.categoryRepository)
-                )
+                ChatViewModel(app.geminiRepository)
             }
         }
     }

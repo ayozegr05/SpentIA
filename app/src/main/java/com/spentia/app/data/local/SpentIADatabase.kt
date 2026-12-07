@@ -10,10 +10,12 @@ import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.dao.InstallmentDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
+import com.spentia.app.data.local.dao.TripDao
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.local.seed.DefaultCategories
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,9 +25,9 @@ import kotlinx.coroutines.launch
 @Database(
     entities = [
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
-        InstallmentEntity::class
+        InstallmentEntity::class, TripEntity::class
     ],
-    version = 16,
+    version = 18,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -34,6 +36,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun merchantRuleDao(): MerchantRuleDao
     abstract fun categoryDao(): CategoryDao
     abstract fun installmentDao(): InstallmentDao
+    abstract fun tripDao(): TripDao
 
     companion object {
         @Volatile
@@ -190,6 +193,31 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Viajes programados: agrupan los gastos de un rango de
+                // fechas (p.ej. "La Graciosa, 3-8 dic").
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS trips (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "name TEXT NOT NULL, startDate INTEGER NOT NULL, " +
+                        "endDate INTEGER NOT NULL)"
+                )
+                db.execSQL("ALTER TABLE expenses ADD COLUMN tripId INTEGER")
+            }
+        }
+
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Nueva categoria "Inversiones" para instalaciones existentes.
+                db.execSQL(
+                    "INSERT INTO categories (name, icon, colorHex) " +
+                        "SELECT 'Inversiones', 'savings', '#F48FB1' " +
+                        "WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name = 'Inversiones')"
+                )
+            }
+        }
+
         private val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Viajes: naranja -> azul cielo (salía del cluster naranja).
@@ -234,7 +262,8 @@ abstract class SpentIADatabase : RoomDatabase() {
                         MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
                         MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
                         MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
+                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
+                        MIGRATION_16_17, MIGRATION_17_18
                     )
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()

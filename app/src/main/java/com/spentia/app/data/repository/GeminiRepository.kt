@@ -19,11 +19,12 @@ import java.time.format.DateTimeFormatter
 
 class GeminiRepository(
     private val expenseRepository: ExpenseRepository,
-    private val categoryRepository: CategoryRepository
+    private val categoryRepository: CategoryRepository,
+    private val tripRepository: TripRepository
 ) {
 
     private val dateFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("dd/MM HH:mm")
+        DateTimeFormatter.ofPattern("dd/MM/yy HH:mm")
 
     private val modelChain = listOf(
         "gemini-3.1-flash-lite",
@@ -61,10 +62,10 @@ class GeminiRepository(
                 "y añádela en local.properties, luego recompila la app."
         }
 
-        val expenses = expenseRepository.getCurrentMonth()
-            .filter { it.type != "INCOME" }
+        val expenses = expenseRepository.getAll()
         val categories = categoryRepository.getAll().associateBy { it.id }
-        val context = buildContext(expenses, categories)
+        val trips = tripRepository.getAll().associateBy { it.id }
+        val context = buildContext(expenses, categories, trips)
 
         return try {
             val request = GenerateContentRequest(
@@ -186,27 +187,52 @@ class GeminiRepository(
 
     private fun buildContext(
         expenses: List<ExpenseEntity>,
-        categories: Map<Long, CategoryEntity>
+        categories: Map<Long, CategoryEntity>,
+        trips: Map<Long, com.spentia.app.data.local.entity.TripEntity>
     ): String {
         if (expenses.isEmpty()) {
-            return "Contexto: el usuario aún no tiene gastos registrados este mes."
+            return "Contexto: el usuario aún no tiene movimientos registrados."
         }
-        val totalCents = expenses.sumOf { it.amountCents }
+        val monthFmt = DateTimeFormatter.ofPattern("MM/yyyy")
+        val zone = ZoneId.systemDefault()
         val lines = expenses.joinToString("\n") { e ->
             val date = Instant.ofEpochMilli(e.timestamp)
-                .atZone(ZoneId.systemDefault())
+                .atZone(zone)
                 .format(dateFormatter)
             val category = categories[e.categoryId]?.name ?: "Sin categoría"
-            "- $date | ${e.merchant ?: "?"} | ${"%.2f".format(e.amountCents / 100.0)} € | $category"
+            val sign = if (e.type == "INCOME") "+" else "-"
+            val note = e.note?.takeIf { it.isNotBlank() }?.let { " | nota: $it" } ?: ""
+            val trip = trips[e.tripId]?.let { " | viaje: ${it.name}" } ?: ""
+            "- $date | ${e.merchant ?: "?"} | $sign${"%.2f".format(e.amountCents / 100.0)} € | $category$note$trip"
         }
-        return "Contexto: gastos del mes actual (total: ${"%.2f".format(totalCents / 100.0)} €)\n$lines"
+        val byMonth = expenses
+            .groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).format(monthFmt) }
+            .toSortedMap(compareByDescending {
+                it.substring(3) + it.substring(0, 2)
+            })
+            .entries
+            .joinToString("\n") { (month, list) ->
+                val spent = list.filter { it.type != "INCOME" }.sumOf { it.amountCents } / 100.0
+                val earned = list.filter { it.type == "INCOME" }.sumOf { it.amountCents } / 100.0
+                "- $month: gastado ${"%.2f".format(spent)} €, ingresado ${"%.2f".format(earned)} € (${list.size} movimientos)"
+            }
+        return "Contexto: TODOS los movimientos del usuario, con su fecha " +
+            "(los gastos van con -, los ingresos con +). HOY es ${LocalDate.now()}. " +
+            "El usuario puede preguntar por cualquier mes, año, categoría, " +
+            "comercio o texto de nota.\n" +
+            "Totales por mes:\n$byMonth\n\nMovimientos:\n$lines"
     }
 
     companion object {
         private const val SYSTEM_PROMPT =
             "Eres SpentIA, un asistente de finanzas personales. Respondes SIEMPRE en español, " +
-                "de forma clara, breve y cercana. Solo respondes sobre los datos de gasto " +
-                "proporcionados en el contexto. Si detectas patrones (horarios, comercios " +
-                "recurrentes, picos de gasto), menciónalo. Los importes están en euros."
+                "de forma clara, breve y cercana. Solo respondes sobre los datos " +
+                "proporcionados en el contexto, que cubren TODO el historial del " +
+                "usuario (todos los meses, gastos e ingresos, con categorías y notas). " +
+                "Para preguntas por periodo (mes, año, semana) suma solo los " +
+                "movimientos de ese periodo según su fecha; para preguntas por " +
+                "concepto (un viaje, un comercio) filtra por comercio, categoría " +
+                "y texto de la nota. Si detectas patrones (comercios recurrentes, " +
+                "picos de gasto), menciónalo. Los importes están en euros."
     }
 }

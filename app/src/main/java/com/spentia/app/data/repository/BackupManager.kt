@@ -6,6 +6,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.TripEntity
 
 /**
  * Exporta e importa toda la base de datos en JSON.
@@ -25,7 +26,8 @@ object BackupManager {
         val exportedAt: Long = 0L,
         val categories: List<CategoryEntity>? = null,
         val rules: List<MerchantRuleEntity>? = null,
-        val expenses: List<ExpenseEntity>? = null
+        val expenses: List<ExpenseEntity>? = null,
+        val trips: List<TripEntity>? = null
     )
 
     suspend fun export(db: SpentIADatabase): String {
@@ -34,7 +36,8 @@ object BackupManager {
             exportedAt = System.currentTimeMillis(),
             categories = db.categoryDao().getAll(),
             rules = db.merchantRuleDao().getAll(),
-            expenses = db.expenseDao().getAll()
+            expenses = db.expenseDao().getAll(),
+            trips = db.tripDao().getAll()
         )
         return gson.toJson(data)
     }
@@ -50,7 +53,9 @@ object BackupManager {
                 // Orden: primero hijas (FK), luego padres
                 db.expenseDao().deleteAll()
                 db.merchantRuleDao().deleteAll()
+                db.tripDao().deleteAll()
                 db.categoryDao().deleteAll()
+                db.tripDao().insertAll(data.trips.orEmpty())
                 db.categoryDao().insertAll(data.categories.orEmpty())
                 db.merchantRuleDao().insertAll(data.rules.orEmpty())
                 db.expenseDao().insertAll(

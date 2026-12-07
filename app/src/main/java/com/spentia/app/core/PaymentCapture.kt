@@ -155,9 +155,15 @@ object PaymentCapture {
         }
 
         val id = db.expenseDao().insert(expense)
-        return CaptureResult.Inserted(
-            InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
-        )
+        var linked = InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
+        // Viaje activo: entra solo el gasto discrecional (fuera ingresos,
+        // plazos, PayPal y recurrentes). Se resuelve después de enlazar
+        // plazos para no contar cuotas.
+        TripLinker.autoTripId(db, linked)?.let { tripId ->
+            linked = linked.copy(tripId = tripId)
+            db.expenseDao().update(linked)
+        }
+        return CaptureResult.Inserted(linked)
     }
 
     /**

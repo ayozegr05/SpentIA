@@ -19,7 +19,8 @@ data class ExpenseEntity(
     val payMethod: String? = null,
     val installmentPlanId: Long? = null,
     val installmentNo: Int? = null,
-    val installmentTotal: Int? = null
+    val installmentTotal: Int? = null,
+    val tripId: Long? = null
 )
 
 object ExpenseType {

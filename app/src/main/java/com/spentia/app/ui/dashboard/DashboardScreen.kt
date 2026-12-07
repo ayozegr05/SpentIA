@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -122,6 +123,7 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
@@ -188,6 +190,7 @@ private fun shareCsv(
 @Composable
 fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
+    onOpenTrips: () -> Unit = {},
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
@@ -441,6 +444,9 @@ fun DashboardScreen(
             TopAppBar(
                 title = { Text("SpentIA") },
                 actions = {
+                    IconButton(onClick = onOpenTrips) {
+                        Icon(Icons.Default.Luggage, contentDescription = "Viajes")
+                    }
                     IconButton(onClick = { showTicketChooser = true }) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
                     }
@@ -461,6 +467,7 @@ fun DashboardScreen(
     ) { padding ->
         val filterIndex = run {
             var i = if (!listenerEnabled) 3 else 2 // banner? + navegador + resumen
+            if (state.monthOffset == 0L && state.activeTrip != null) i++
             if (state.monthlyTotals.any { it.totalCents > 0 }) i++
             if (state.weeklyTotals.any { it > 0 }) i++
             if (state.byCategory.isNotEmpty()) i++
@@ -508,6 +515,19 @@ fun DashboardScreen(
             }
 
             item { SummaryCard(state.totalCents, state.count, state.deltaPercent, state.incomeCents) }
+
+            if (state.monthOffset == 0L) {
+                state.activeTrip?.let { trip ->
+                    item {
+                        ActiveTripCard(
+                            trip = trip,
+                            totalCents = state.activeTripCents,
+                            count = state.activeTripCount,
+                            onClick = onOpenTrips
+                        )
+                    }
+                }
+            }
 
             if (state.monthOffset == 0L && state.upcomingInstallments.isNotEmpty()) {
                 item {
@@ -697,6 +717,7 @@ fun DashboardScreen(
                     ExpenseRow(
                         expense = expense,
                         category = state.categories[expense.categoryId],
+                        tripName = state.tripMap[expense.tripId]?.name,
                         highlighted = expense.id == highlightId,
                         onClick = { editingExpense = expense },
                         onDelete = { viewModel.deleteExpense(expense.id) }
@@ -712,6 +733,7 @@ fun DashboardScreen(
         EditExpenseDialog(
             expense = null,
             categories = state.categoryList,
+            trips = state.trips,
             onDismiss = { showAddExpense = false },
             onSave = { entity, chargeDay ->
                 viewModel.addExpense(entity, chargeDay)
@@ -739,6 +761,7 @@ fun DashboardScreen(
         EditExpenseDialog(
             expense = expense,
             categories = state.categoryList,
+            trips = state.trips,
             onDismiss = { editingExpense = null },
             onSave = { updated, chargeDay ->
                 viewModel.updateExpense(updated, chargeDay)
@@ -852,7 +875,8 @@ fun DashboardScreen(
         installmentNo: Int? = null,
         chargeDay: Int? = null,
         type: String = ExpenseType.EXPENSE,
-        note: String? = null
+        note: String? = null,
+        tripId: Long? = null
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
@@ -860,7 +884,8 @@ fun DashboardScreen(
             sourcePackage = source,
             installmentNo = installmentNo,
             chargeDay = chargeDay,
-            type = type
+            type = type,
+            tripId = tripId
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -875,13 +900,14 @@ fun DashboardScreen(
         TicketConfirmDialog(
             analysis = analysis,
             categories = state.categoryList,
+            trips = state.trips,
             remainingCount = pendingImageUris.size,
             onDismiss = {
                 scannedAnalysis = null
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note, tripId ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -891,13 +917,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, installmentNo, chargeDay, type, note
+                                timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, installmentNo, chargeDay, type, note
+                            timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId
                         )
                     }
                 }
@@ -1525,6 +1551,7 @@ private fun sourceLabel(expense: ExpenseEntity): String? {
 private fun ExpenseRow(
     expense: ExpenseEntity,
     category: CategoryEntity?,
+    tripName: String? = null,
     highlighted: Boolean = false,
     onClick: () -> Unit,
     onDelete: () -> Unit
@@ -1568,6 +1595,7 @@ private fun ExpenseRow(
                 val details = listOfNotNull(
                     sourceLabel(expense),
                     expense.installmentNo?.let { "Plazo $it/${expense.installmentTotal ?: 3}" },
+                    tripName?.let { "✈ $it" },
                     expense.note?.takeIf { it.isNotBlank() }
                 ).joinToString(" · ")
                 if (details.isNotEmpty()) {
@@ -1596,6 +1624,7 @@ private fun ExpenseRow(
 private fun EditExpenseDialog(
     expense: ExpenseEntity?,
     categories: List<CategoryEntity>,
+    trips: List<TripEntity> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ExpenseEntity, chargeDay: Int?) -> Unit
 ) {
@@ -1619,9 +1648,18 @@ private fun EditExpenseDialog(
     var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    var tripId by remember { mutableStateOf(expense?.tripId) }
+    var tripOff by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    // Viaje que cubre la fecha elegida (o el ya vinculado al gasto).
+    val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
+    val chipTrip = trips.firstOrNull { it.id == tripId } ?: tripForDate
+    val effTripId =
+        if (type == ExpenseType.EXPENSE && !installmentOn) {
+            tripId ?: if (tripOff) null else chipTrip?.id
+        } else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1741,6 +1779,21 @@ private fun EditExpenseDialog(
                     label = { Text("Nota") },
                     singleLine = true
                 )
+                if (chipTrip != null && type == ExpenseType.EXPENSE && !installmentOn) {
+                    FilterChip(
+                        selected = effTripId != null,
+                        onClick = {
+                            if (effTripId != null) {
+                                tripId = null
+                                tripOff = true
+                            } else {
+                                tripId = chipTrip.id
+                                tripOff = false
+                            }
+                        },
+                        label = { Text("✈ ${chipTrip.name}") }
+                    )
+                }
                 if (type == ExpenseType.EXPENSE) {
                     val planNo = expense?.installmentNo
                     if (planNo != null) {
@@ -1775,7 +1828,8 @@ private fun EditExpenseDialog(
                             payMethod = if (installmentOn) "PayPal" else expense.payMethod,
                             installmentNo = if (installmentOn) installmentNo else expense.installmentNo,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL
-                            else expense.installmentTotal
+                            else expense.installmentTotal,
+                            tripId = effTripId
                         ) ?: ExpenseEntity(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
@@ -1787,7 +1841,8 @@ private fun EditExpenseDialog(
                             type = type,
                             payMethod = if (installmentOn || source == "paypal") "PayPal" else null,
                             installmentNo = if (installmentOn) installmentNo else null,
-                            installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null
+                            installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null,
+                            tripId = effTripId
                         ),
                         if (installmentOn)
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
@@ -1897,6 +1952,65 @@ private fun InstallmentSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+/** Tarjeta del viaje en curso: total acumulado y días restantes. */
+@Composable
+private fun ActiveTripCard(
+    trip: TripEntity,
+    totalCents: Long,
+    count: Int,
+    onClick: () -> Unit
+) {
+    val zone = ZoneId.systemDefault()
+    val start = Instant.ofEpochMilli(trip.startDate).atZone(zone).format(shortDate)
+    val end = Instant.ofEpochMilli(trip.endDate).atZone(zone).format(shortDate)
+    val daysLeft = ChronoUnit.DAYS.between(
+        LocalDate.now(),
+        Instant.ofEpochMilli(trip.endDate).atZone(zone).toLocalDate()
+    )
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.Luggage,
+                    contentDescription = null,
+                    tint = CategoryColors.parse("#29B6F6"),
+                    modifier = Modifier.size(28.dp)
+                )
+                Column {
+                    Text(
+                        trip.name,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        "$start – $end · " +
+                            if (daysLeft > 0) "quedan $daysLeft días" else "último día",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(formatCents(totalCents), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "$count gastos",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -2019,9 +2133,10 @@ private fun encodeTicketImage(context: android.content.Context, uri: Uri): Strin
 private fun TicketConfirmDialog(
     analysis: TicketAnalysis,
     categories: List<CategoryEntity>,
+    trips: List<TripEntity> = emptyList(),
     remainingCount: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -2071,9 +2186,14 @@ private fun TicketConfirmDialog(
     var installmentNo by remember { mutableStateOf(1) }
     var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
+    var tripOff by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
+    val effTripId =
+        if (type == ExpenseType.EXPENSE && !installmentOn && !tripOff) tripForDate?.id
+        else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2179,6 +2299,13 @@ private fun TicketConfirmDialog(
                     label = { Text("Nota (opcional)") },
                     singleLine = true
                 )
+                if (tripForDate != null && type == ExpenseType.EXPENSE && !installmentOn) {
+                    FilterChip(
+                        selected = effTripId != null,
+                        onClick = { tripOff = !tripOff },
+                        label = { Text("✈ ${tripForDate.name}") }
+                    )
+                }
                 if (source == "paypal" && type == ExpenseType.EXPENSE) {
                     InstallmentSection(
                         installmentOn, { installmentOn = it },
@@ -2213,7 +2340,8 @@ private fun TicketConfirmDialog(
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null,
                         type,
-                        noteText.trim().ifBlank { null }
+                        noteText.trim().ifBlank { null },
+                        effTripId
                     )
                 }
             }) { Text("Guardar") }

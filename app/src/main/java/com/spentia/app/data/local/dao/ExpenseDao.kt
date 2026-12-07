@@ -60,6 +60,9 @@ interface ExpenseDao {
     @Query("UPDATE expenses SET categoryId = NULL WHERE categoryId = :categoryId")
     suspend fun clearCategory(categoryId: Long)
 
+    @Query("UPDATE expenses SET tripId = NULL WHERE tripId = :tripId")
+    suspend fun clearTrip(tripId: Long)
+
     @Query(
         "UPDATE expenses SET categoryId = :categoryId " +
             "WHERE merchant LIKE '%' || :keyword || '%' OR rawText LIKE '%' || :keyword || '%'"

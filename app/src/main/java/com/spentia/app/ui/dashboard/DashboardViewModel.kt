@@ -15,6 +15,7 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
@@ -86,7 +87,12 @@ data class DashboardUiState(
     val filters: ExpenseFilters = ExpenseFilters(),
     val maxForwardOffset: Long = 0,
     val incomeCents: Long = 0,
-    val upcomingInstallments: List<InstallmentEntity> = emptyList()
+    val upcomingInstallments: List<InstallmentEntity> = emptyList(),
+    val trips: List<TripEntity> = emptyList(),
+    val tripMap: Map<Long, TripEntity> = emptyMap(),
+    val activeTrip: TripEntity? = null,
+    val activeTripCents: Long = 0,
+    val activeTripCount: Int = 0
 )
 
 class DashboardViewModel(
@@ -99,13 +105,18 @@ class DashboardViewModel(
     private val monthOffset = MutableStateFlow(0L)
     private val filters = MutableStateFlow(ExpenseFilters())
 
+    private val extras = combine(
+        app.database.installmentDao().observePending(),
+        app.database.tripDao().observeAll()
+    ) { pending, trips -> pending to trips }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         expenseRepository.observeAll(),
         categoryRepository.observeAll(),
         monthOffset,
         filters,
-        app.database.installmentDao().observePending()
-    ) { allExpenses, categories, offset, f, pendingInstallments ->
+        extras
+    ) { allExpenses, categories, offset, f, (pendingInstallments, trips) ->
         val catMap = categories.associateBy { it.id }
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
@@ -196,6 +207,24 @@ class DashboardViewModel(
             maxForwardOffset = maxForward,
             upcomingInstallments = pendingInstallments.filter {
                 it.dueDate <= MonthStats.range(1).second
+            },
+            trips = trips,
+            tripMap = trips.associateBy { it.id },
+            activeTrip = trips.firstOrNull {
+                System.currentTimeMillis() in it.startDate..it.endDate
+            },
+            activeTripCents = run {
+                val t = trips.firstOrNull {
+                    System.currentTimeMillis() in it.startDate..it.endDate
+                }
+                allExpenses.filter { it.tripId == t?.id && it.type != "INCOME" }
+                    .sumOf { it.amountCents }
+            },
+            activeTripCount = run {
+                val t = trips.firstOrNull {
+                    System.currentTimeMillis() in it.startDate..it.endDate
+                }
+                allExpenses.count { it.tripId == t?.id && it.type != "INCOME" }
             }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardUiState())
@@ -242,9 +271,15 @@ class DashboardViewModel(
         // El diálogo trabaja con una copia que puede no tener aún el plan:
         // se conserva el de la BD para no reabrirlo (duplicaba plazos).
         val current = app.database.expenseDao().getById(expense.id)
-        val merged = expense.copy(
+        var merged = expense.copy(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
+        // Si la fecha nueva ya no cae dentro de su viaje, se desvincula.
+        if (merged.tripId != null &&
+            app.database.tripDao().activeAt(merged.timestamp)?.id != merged.tripId
+        ) {
+            merged = merged.copy(tripId = null)
+        }
         expenseRepository.update(merged)
         // Si este gasto es el origen del plan, los plazos pendientes
         // heredan el nombre/importe nuevos (antes quedaban congelados).
@@ -317,7 +352,8 @@ class DashboardViewModel(
         sourcePackage: String = "ticket-scan",
         installmentNo: Int? = null,
         chargeDay: Int? = null,
-        type: String = ExpenseType.EXPENSE
+        type: String = ExpenseType.EXPENSE,
+        tripId: Long? = null
     ) = viewModelScope.launch {
         addAndLink(
             ExpenseEntity(
@@ -332,7 +368,8 @@ class DashboardViewModel(
                 note = note,
                 payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
                 installmentNo = installmentNo,
-                installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL }
+                installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL },
+                tripId = if (type == ExpenseType.EXPENSE && installmentNo == null) tripId else null
             ), chargeDay
         )
     }
