@@ -139,4 +139,34 @@ class NotificationParserTest {
     fun `un recibo domiciliado real no es promo`() {
         assertFalse(NotificationParser.isPromotion("Recibo domiciliado: 45,00€"))
     }
+
+    @Test
+    fun `pago de Revolut con has pagado se captura`() {
+        // Texto real de la noti de Revolut (titulo + texto) que se perdia.
+        val youtube = "YouTube Has pagado 6,75 € (7,29 US\$) en YouTube 🍿\n" +
+            "⚠️ Saldo del Pocket EUR: 8,22 €"
+        assertFalse(NotificationParser.isPromotion(youtube))
+        assertTrue(NotificationParser.hasTransactionHint(youtube))
+        assertEquals(ParsedAmount(675, "EUR"), NotificationParser.extractAmount(youtube))
+        assertEquals(
+            NotificationParser.Direction.EXPENSE,
+            NotificationParser.detectDirection(youtube)
+        )
+    }
+
+    @Test
+    fun `participios y preteritos de pago cuentan como movimiento`() {
+        listOf(
+            "Has pagado 12,00 € en Mercadona",
+            "Has gastado 8,50 € en Amazon",
+            "Compraste por 20,00 € en Zara",
+            "Te han cobrado 9,99 € de Spotify",
+            "Se ha abonado 50,00 € en tu cuenta",
+            "Has transferido 30,00 € a Juan",
+            "Pago realizado: 4,20 €",
+            "Cobro de 15,00 € de Netflix"
+        ).forEach {
+            assertTrue("Debe detectarse: $it", NotificationParser.hasTransactionHint(it))
+        }
+    }
 }

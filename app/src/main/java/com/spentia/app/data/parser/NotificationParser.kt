@@ -114,6 +114,10 @@ object NotificationParser {
         "ingreso", "abono", "reembolso", "devoluci", "envia", "recibid",
         "recibis", "autorizad", "completad", "domiciliaci", "inter[ée]s",
         "obtuviste", "n[óo]mina", "tarjeta", "cajero",
+        // Participios/pretéritos: "Has pagado" (Revolut), "Has gastado",
+        // "Compraste", "Te han cobrado"... no casaban con "pago"/"compra".
+        "pagad", "gastad", "compraste", "cobrad", "cobro\\b", "abonad",
+        "transferid", "retirad",
         "paid", "payment", "purchase", "spent", "charged", "received",
         "sent\\b", "transfer\\b", "withdraw", "debit", "refund",
         "bezahlt", "zahlung", "überweisung", "lastschrift", "abgehoben"
