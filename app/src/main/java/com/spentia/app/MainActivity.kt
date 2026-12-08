@@ -45,6 +45,7 @@ import com.spentia.app.ui.onboarding.OnboardingScreen
 import com.spentia.app.ui.rules.RulesScreen
 import com.spentia.app.ui.settings.AjustesScreen
 import com.spentia.app.ui.trips.TripsScreen
+import com.spentia.app.ui.annual.AnnualScreen
 import com.spentia.app.ui.theme.SpentIATheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -277,6 +278,7 @@ fun SpentIARoot(
                 DashboardScreen(
                     onOpenSettings = { navController.navigate(Screen.Ajustes.route) },
                     onOpenTrips = { navController.navigate(Screen.Trips.route) },
+                    onOpenAnnual = { navController.navigate(Screen.Annual.route) },
                     highlightExpenseId = highlightExpenseId,
                     openAddExpense = openAddExpense,
                     onAddExpenseOpened = onAddExpenseOpened,
@@ -295,6 +297,9 @@ fun SpentIARoot(
             }
             composable(Screen.Trips.route) {
                 TripsScreen(onBack = { navController.popBackStack() })
+            }
+            composable(Screen.Annual.route) {
+                AnnualScreen(onBack = { navController.popBackStack() })
             }
             composable(Screen.Ajustes.route) {
                 AjustesScreen(onBack = { navController.popBackStack() })

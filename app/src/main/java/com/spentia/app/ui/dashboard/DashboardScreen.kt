@@ -191,6 +191,7 @@ private fun shareCsv(
 fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
     onOpenTrips: () -> Unit = {},
+    onOpenAnnual: () -> Unit = {},
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
@@ -519,11 +520,9 @@ fun DashboardScreen(
             item {
                 MonthNavigator(
                     label = state.monthLabel,
-                    yearMode = state.yearMode,
                     canGoForward = state.monthOffset < state.maxForwardOffset,
                     onPrev = { viewModel.previousMonth() },
-                    onNext = { viewModel.nextMonth() },
-                    onModeChange = { viewModel.setYearMode(it) }
+                    onNext = { viewModel.nextMonth() }
                 )
             }
 
@@ -556,15 +555,16 @@ fun DashboardScreen(
                             selectedOffset = state.monthOffset,
                             onSelect = { viewModel.setMonthOffset(it) }
                         )
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            TextButton(onClick = onOpenAnnual) { Text("Ver resumen anual →") }
+                        }
                     }
                 }
             }
 
             if (state.weeklyTotals.any { it > 0 }) {
                 item {
-                    ChartCard(
-                        title = if (state.yearMode) "Gasto por mes" else "Gasto por semana"
-                    ) {
+                    ChartCard(title = "Gasto por semana") {
                         WeeklyBarChart(
                             totalsCents = state.weeklyTotals,
                             labels = state.weeklyLabels
@@ -980,11 +980,9 @@ fun DashboardScreen(
 @Composable
 private fun MonthNavigator(
     label: String,
-    yearMode: Boolean,
     canGoForward: Boolean,
     onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onModeChange: (Boolean) -> Unit
+    onNext: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -992,31 +990,11 @@ private fun MonthNavigator(
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onPrev) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = "Periodo anterior"
-            )
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Mes anterior")
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.clickable { onModeChange(!yearMode) }
-            ) {
-                Text(
-                    if (yearMode) "Mes" else "Año",
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
+        Text(label, style = MaterialTheme.typography.titleMedium)
         IconButton(onClick = onNext, enabled = canGoForward) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Periodo siguiente"
-            )
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
         }
     }
 }

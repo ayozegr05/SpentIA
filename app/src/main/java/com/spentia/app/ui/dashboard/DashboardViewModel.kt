@@ -29,7 +29,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
-import java.time.Year
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -70,7 +69,6 @@ data class ExpenseFilters(
 
 data class DashboardUiState(
     val monthOffset: Long = 0,
-    val yearMode: Boolean = false,
     val monthLabel: String = "",
     val totalCents: Long = 0,
     val prevMonthTotalCents: Long = 0,
@@ -106,10 +104,7 @@ class DashboardViewModel(
 ) : ViewModel() {
 
     private val monthOffset = MutableStateFlow(0L)
-    private val yearMode = MutableStateFlow(false)
     private val filters = MutableStateFlow(ExpenseFilters())
-
-    private val period = combine(monthOffset, yearMode) { o, y -> o to y }
 
     private val extras = combine(
         app.database.installmentDao().observePending(),
@@ -119,13 +114,13 @@ class DashboardViewModel(
     val uiState: StateFlow<DashboardUiState> = combine(
         expenseRepository.observeAll(),
         categoryRepository.observeAll(),
-        period,
+        monthOffset,
         filters,
         extras
-    ) { allExpenses, categories, (offset, yearMode), f, (pendingInstallments, trips) ->
+    ) { allExpenses, categories, offset, f, (pendingInstallments, trips) ->
         val catMap = categories.associateBy { it.id }
-        val (from, to) = if (yearMode) MonthStats.yearRange(offset) else MonthStats.range(offset)
-        val (prevFrom, prevTo) = if (yearMode) MonthStats.yearRange(offset - 1) else MonthStats.range(offset - 1)
+        val (from, to) = MonthStats.range(offset)
+        val (prevFrom, prevTo) = MonthStats.range(offset - 1)
         val expenses = allExpenses.filter { it.timestamp in from..to }
         // Solo los gastos cuentan para totales, gráficas y categorías;
         // los ingresos se muestran aparte.
@@ -134,22 +129,14 @@ class DashboardViewModel(
         val prevTotal = prevExpenses.sumOf { it.amountCents }
         val total = expensesOnly.sumOf { it.amountCents }
         val incomeTotal = expenses.filter { it.type == "INCOME" }.sumOf { it.amountCents }
-        val monthLabel =
-            if (yearMode) MonthStats.yearLabel(offset) else MonthStats.label(offset)
+        val monthLabel = MonthStats.label(offset)
 
         val maxForward = allExpenses
             .maxOfOrNull {
-                if (yearMode) {
-                    ChronoUnit.YEARS.between(
-                        Year.now(),
-                        Year.from(Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()))
-                    )
-                } else {
-                    ChronoUnit.MONTHS.between(
-                        YearMonth.now(),
-                        YearMonth.from(Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()))
-                    )
-                }
+                ChronoUnit.MONTHS.between(
+                    YearMonth.now(),
+                    YearMonth.from(Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()))
+                )
             }?.coerceAtLeast(0) ?: 0
 
         val filtered = expenses
@@ -170,7 +157,6 @@ class DashboardViewModel(
 
         DashboardUiState(
             monthOffset = offset,
-            yearMode = yearMode,
             monthLabel = monthLabel,
             totalCents = total,
             prevMonthTotalCents = prevTotal,
@@ -221,16 +207,8 @@ class DashboardViewModel(
                     )
                 }
                 .sortedByDescending { it.totalCents },
-            weeklyTotals = if (yearMode) {
-                MonthStats.monthlyBucketsOfYear(expensesOnly, offset)
-            } else {
-                MonthStats.weeklyTotals(expensesOnly, offset)
-            },
-            weeklyLabels = if (yearMode) {
-                MonthStats.yearMonthLabels()
-            } else {
-                MonthStats.weeklyLabels(offset)
-            },
+            weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset),
+            weeklyLabels = MonthStats.weeklyLabels(offset),
             recurring = RecurringDetector.detect(allExpenses.filter { it.type != "INCOME" }),
             monthlyTotals = MonthStats.monthlyTotals(allExpenses.filter { it.type != "INCOME" }, 6),
             insights = PatternAnalyzer.analyze(
@@ -278,14 +256,6 @@ class DashboardViewModel(
 
     fun setMonthOffset(offset: Long) {
         monthOffset.value = offset.coerceAtMost(uiState.value.maxForwardOffset)
-        yearMode.value = false
-    }
-
-    fun setYearMode(enabled: Boolean) {
-        if (yearMode.value != enabled) {
-            yearMode.value = enabled
-            monthOffset.value = 0L
-        }
     }
 
     fun setFilterCategory(categoryId: Long?) {
