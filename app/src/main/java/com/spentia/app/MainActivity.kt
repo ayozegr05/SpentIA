@@ -1,10 +1,16 @@
 package com.spentia.app
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.padding
@@ -52,6 +58,20 @@ class MainActivity : ComponentActivity() {
 
     /** Imagen compartida a la app: copia local para analizar + original para borrar. */
     private val sharedImage = mutableStateOf<List<Pair<Uri, Uri>>?>(null)
+
+    // Imágenes compartidas a la espera del permiso de fotos (necesario
+    // para localizar el original en la galería y poder borrarlo).
+    private var pendingShared: List<Uri>? = null
+
+    private val imagePermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            pendingShared?.let { processShared(it) }
+            pendingShared = null
+        }
+
+    private val imagePermission =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
+        else Manifest.permission.READ_EXTERNAL_STORAGE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -108,11 +128,78 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
         if (sources.isEmpty()) return
-        // El permiso de lectura de la URI es temporal: se copia a caché.
+        val needsLookup = sources.any { quickMediaUri(it) == null }
+        if (needsLookup &&
+            checkSelfPermission(imagePermission) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingShared = sources
+            imagePermLauncher.launch(imagePermission)
+        } else {
+            processShared(sources)
+        }
+    }
+
+    // El permiso de lectura de la URI es temporal: se copia a caché y se
+    // resuelve ya la URI real de MediaStore del original (para papelera).
+    private fun processShared(sources: List<Uri>) {
         lifecycleScope.launch {
-            val copies = sources.mapNotNull { uri -> copySharedImage(uri)?.let { it to uri } }
+            val copies = sources.mapNotNull { uri ->
+                copySharedImage(uri)?.let { copy ->
+                    copy to (withContext(Dispatchers.IO) { resolveOriginal(uri) } ?: uri)
+                }
+            }
             if (copies.isNotEmpty()) sharedImage.value = copies
         }
+    }
+
+    /**
+     * URI de MediaStore sin consultar la galería: ya es de MediaStore, o
+     * la app que comparte la lleva codificada dentro (Google Fotos).
+     */
+    private fun quickMediaUri(uri: Uri): Uri? {
+        if (uri.authority == MediaStore.AUTHORITY) return uri
+        return Regex("""content://media/[^/]+/images/media/\d+""")
+            .find(Uri.decode(uri.toString()))?.value?.let(Uri::parse)
+    }
+
+    /**
+     * Galerías de fabricante (vivo, Samsung...) comparten con enlaces
+     * propios que MediaStore no acepta para borrar: se busca en la galería
+     * la foto con el mismo nombre y tamaño. Solo vale si hay UNA
+     * coincidencia exacta, para no mandar nunca otra foto a la papelera.
+     */
+    private fun resolveOriginal(uri: Uri): Uri? {
+        quickMediaUri(uri)?.let { return it }
+        return runCatching {
+            var name: String? = null
+            var size: Long? = null
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    name = c.getString(0)
+                    size = if (c.isNull(1)) null else c.getLong(1)
+                }
+            }
+            val n = name ?: return null
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val sel = if (size != null)
+                "${MediaStore.Images.Media.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.SIZE} = ?"
+            else "${MediaStore.Images.Media.DISPLAY_NAME} = ?"
+            val args = listOfNotNull(n, size?.toString()).toTypedArray()
+            contentResolver.query(
+                collection, arrayOf(MediaStore.Images.Media._ID), sel, args, null
+            )?.use { c ->
+                if (c.count == 1 && c.moveToFirst()) {
+                    ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0)
+                    )
+                } else null
+            }
+        }.getOrNull()
     }
 
     private suspend fun copySharedImage(source: Uri): Uri? = withContext(Dispatchers.IO) {

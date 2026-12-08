@@ -331,7 +331,9 @@ fun DashboardScreen(
                 .getOrNull()?.let { return it }
         }
         // Fallback: la URI del picker suele terminar en el ID de MediaStore.
-        uri.lastPathSegment?.toLongOrNull()?.let { id ->
+        // Solo en URIs de MediaStore: en enlaces de otras apps el último
+        // número no es el ID y podría señalar OTRA foto.
+        if (uri.authority == MediaStore.AUTHORITY) uri.lastPathSegment?.toLongOrNull()?.let { id ->
             return ContentUris.withAppendedId(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id
             )
@@ -341,8 +343,17 @@ fun DashboardScreen(
 
     // true si se lanzó el diálogo del sistema (hay que esperar respuesta).
     fun requestTrash(uri: Uri): Boolean {
+        val target = resolveMediaUri(uri)
+        if (target.authority != MediaStore.AUTHORITY) {
+            Toast.makeText(
+                context,
+                "No encontré la foto original en la galería. Da permiso de " +
+                    "Fotos a SpentIA en Ajustes del móvil para poder borrarla.",
+                Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
         val err = runCatching {
-            val target = resolveMediaUri(uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val request = MediaStore.createTrashRequest(
                     context.contentResolver, listOf(target), true
