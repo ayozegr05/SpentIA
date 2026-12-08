@@ -986,18 +986,18 @@ private fun MonthNavigator(
                 contentDescription = "Periodo anterior"
             )
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FilterChip(
-                    selected = !yearMode,
-                    onClick = { onModeChange(false) },
-                    label = { Text("Mes") }
-                )
-                FilterChip(
-                    selected = yearMode,
-                    onClick = { onModeChange(true) },
-                    label = { Text("Año") }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.clickable { onModeChange(!yearMode) }
+            ) {
+                Text(
+                    if (yearMode) "Mes" else "Año",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }

@@ -40,15 +40,22 @@ class PaymentNotificationListener : NotificationListenerService() {
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)
             )?.toString()
 
-        NotificationLogger.log(applicationContext, sbn.packageName, title, text)
+        val logTs = NotificationLogger.log(applicationContext, sbn.packageName, title, text)
 
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
-            when (
-                val result = PaymentCapture.process(
-                    db, sbn.packageName, title, text, settings.ignoreKeywords.value
-                )
-            ) {
+            val result = PaymentCapture.process(
+                db, sbn.packageName, title, text, settings.ignoreKeywords.value
+            )
+            NotificationLogger.setResult(
+                applicationContext, logTs,
+                when (result) {
+                    is PaymentCapture.CaptureResult.Inserted -> "✓ capturado"
+                    is PaymentCapture.CaptureResult.Merged -> "⇄ fusionado"
+                    is PaymentCapture.CaptureResult.Discarded -> "✗ ${result.reason}"
+                }
+            )
+            when (result) {
                 is PaymentCapture.CaptureResult.Inserted -> {
                     CaptureNotifier.notify(applicationContext, result.expense)
                     BudgetAlerts.checkAndNotify(applicationContext, db, result.expense)

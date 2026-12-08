@@ -362,6 +362,15 @@ fun AjustesScreen(
                                     "${e.title ?: ""} — ${e.text ?: ""}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                e.result?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (it.startsWith("✗"))
+                                            MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
                             }
                         }
                     }

@@ -29,7 +29,7 @@ object PaymentCapture {
     sealed class CaptureResult {
         data class Inserted(val expense: ExpenseEntity) : CaptureResult()
         data class Merged(val expense: ExpenseEntity) : CaptureResult()
-        object Discarded : CaptureResult()
+        data class Discarded(val reason: String) : CaptureResult()
     }
 
     suspend fun process(
@@ -40,15 +40,16 @@ object PaymentCapture {
         ignoreKeywords: Set<String> = emptySet()
     ): CaptureResult {
         // Las notis propias (avisos "Nuevo gasto...") nunca se procesan.
-        if (packageName == "com.spentia.app") return CaptureResult.Discarded
+        if (packageName == "com.spentia.app") return CaptureResult.Discarded("notificación propia")
         val content = listOfNotNull(title, text).joinToString(" ").trim()
-        if (content.isBlank()) return CaptureResult.Discarded
+        if (content.isBlank()) return CaptureResult.Discarded("vacía")
         // Palabras ignoradas por el usuario (Saveback, transferencias
         // entre cuentas propias, publi recurrente...).
-        if (ignoreKeywords.any { content.contains(it, ignoreCase = true) }) {
-            return CaptureResult.Discarded
+        ignoreKeywords.firstOrNull { content.contains(it, ignoreCase = true) }
+            ?.let { return CaptureResult.Discarded("palabra ignorada: $it") }
+        if (NotificationParser.isPromotion(content)) {
+            return CaptureResult.Discarded("publicidad")
         }
-        if (NotificationParser.isPromotion(content)) return CaptureResult.Discarded
 
         // Una noti con importe pero sin vocabulario de transacción es
         // casi seguro marketing ("1.200 ETFs... 1€ de comisión"). Se
@@ -57,10 +58,11 @@ object PaymentCapture {
         if (packageName != "com.google.android.apps.walletnfcrel" &&
             !NotificationParser.hasTransactionHint(content)
         ) {
-            return CaptureResult.Discarded
+            return CaptureResult.Discarded("sin vocabulario de transacción")
         }
 
-        val parsed = NotificationParser.extractAmount(content) ?: return CaptureResult.Discarded
+        val parsed = NotificationParser.extractAmount(content)
+            ?: return CaptureResult.Discarded("sin importe reconocible")
 
         // PayPal "se ha completado" es ambiguo: puede ser el resumen del
         // TOTAL de un plan a plazos (llega una cuota de OTRO importe) o un
@@ -89,7 +91,7 @@ object PaymentCapture {
                         db.expenseDao().update(it.copy(merchant = merchant))
                     }
                 }
-                return CaptureResult.Discarded
+                return CaptureResult.Discarded("total informativo de plan a plazos")
             }
         }
 
@@ -137,7 +139,7 @@ object PaymentCapture {
                     db.expenseDao().update(enriched)
                     CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, enriched))
                 } else {
-                    CaptureResult.Discarded
+                    CaptureResult.Discarded("duplicado: ya registrado por otra app")
                 }
             }
             val isPaypal = packageName == PAYPAL_PKG

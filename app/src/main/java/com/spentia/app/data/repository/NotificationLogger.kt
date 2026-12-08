@@ -19,15 +19,29 @@ object NotificationLogger {
         val ts: Long,
         val pkg: String,
         val title: String?,
-        val text: String?
+        val text: String?,
+        val result: String? = null
     )
 
-    fun log(context: Context, pkg: String, title: String?, text: String?) {
+    fun log(context: Context, pkg: String, title: String?, text: String?): Long {
+        val ts = System.currentTimeMillis()
         val entries = getAll(context).toMutableList()
-        entries.add(0, Entry(System.currentTimeMillis(), pkg, title, text))
+        entries.add(0, Entry(ts, pkg, title, text))
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY, Gson().toJson(entries.take(MAX)))
+            .apply()
+        return ts
+    }
+
+    fun setResult(context: Context, ts: Long, result: String) {
+        val entries = getAll(context).toMutableList()
+        val idx = entries.indexOfFirst { it.ts == ts }
+        if (idx < 0) return
+        entries[idx] = entries[idx].copy(result = result)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY, Gson().toJson(entries))
             .apply()
     }
 
