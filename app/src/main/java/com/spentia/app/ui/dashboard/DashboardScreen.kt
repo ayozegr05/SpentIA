@@ -508,9 +508,11 @@ fun DashboardScreen(
             item {
                 MonthNavigator(
                     label = state.monthLabel,
+                    yearMode = state.yearMode,
                     canGoForward = state.monthOffset < state.maxForwardOffset,
                     onPrev = { viewModel.previousMonth() },
-                    onNext = { viewModel.nextMonth() }
+                    onNext = { viewModel.nextMonth() },
+                    onModeChange = { viewModel.setYearMode(it) }
                 )
             }
 
@@ -549,7 +551,9 @@ fun DashboardScreen(
 
             if (state.weeklyTotals.any { it > 0 }) {
                 item {
-                    ChartCard(title = "Gasto por semana") {
+                    ChartCard(
+                        title = if (state.yearMode) "Gasto por mes" else "Gasto por semana"
+                    ) {
                         WeeklyBarChart(
                             totalsCents = state.weeklyTotals,
                             labels = state.weeklyLabels
@@ -965,9 +969,11 @@ fun DashboardScreen(
 @Composable
 private fun MonthNavigator(
     label: String,
+    yearMode: Boolean,
     canGoForward: Boolean,
     onPrev: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    onModeChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -975,11 +981,31 @@ private fun MonthNavigator(
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onPrev) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Mes anterior")
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Periodo anterior"
+            )
         }
-        Text(label, style = MaterialTheme.typography.titleMedium)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(
+                    selected = !yearMode,
+                    onClick = { onModeChange(false) },
+                    label = { Text("Mes") }
+                )
+                FilterChip(
+                    selected = yearMode,
+                    onClick = { onModeChange(true) },
+                    label = { Text("Año") }
+                )
+            }
+        }
         IconButton(onClick = onNext, enabled = canGoForward) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Periodo siguiente"
+            )
         }
     }
 }

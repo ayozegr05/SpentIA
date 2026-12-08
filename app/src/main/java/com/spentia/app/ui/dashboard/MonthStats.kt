@@ -2,6 +2,8 @@ package com.spentia.app.ui.dashboard
 
 import com.spentia.app.data.local.entity.ExpenseEntity
 import java.time.Instant
+import java.time.Month
+import java.time.Year
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -29,6 +31,41 @@ object MonthStats {
     fun label(offset: Long, zone: ZoneId = ZoneId.systemDefault()): String =
         month(offset, zone).format(monthFormatter)
             .replaceFirstChar { it.uppercaseChar() }
+
+    fun yearRange(yearOffset: Long, zone: ZoneId = ZoneId.systemDefault()): Pair<Long, Long> {
+        val year = Year.now(zone).plusYears(yearOffset)
+        val from = year.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val to = year.atDay(year.length()).atTime(23, 59, 59, 999_999_999)
+            .atZone(zone).toInstant().toEpochMilli()
+        return from to to
+    }
+
+    fun yearLabel(yearOffset: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        Year.now(zone).plusYears(yearOffset).toString()
+
+    /** 12 buckets (ene-dic) del año indicado por offset. */
+    fun monthlyBucketsOfYear(
+        expenses: List<ExpenseEntity>,
+        yearOffset: Long,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<Long> {
+        val (from, to) = yearRange(yearOffset, zone)
+        val buckets = LongArray(12)
+        expenses.forEach { e ->
+            if (e.timestamp in from..to) {
+                val m = Instant.ofEpochMilli(e.timestamp).atZone(zone).monthValue
+                buckets[m - 1] += e.amountCents
+            }
+        }
+        return buckets.toList()
+    }
+
+    fun yearMonthLabels(zone: ZoneId = ZoneId.systemDefault()): List<String> =
+        (1..12).map {
+            Month.of(it).getDisplayName(
+                java.time.format.TextStyle.SHORT, Locale("es", "ES")
+            )
+        }
 
     /**
      * Buckets semanales por día del mes: 1-7, 8-14, 15-21, 22-28 y 29-fin.
