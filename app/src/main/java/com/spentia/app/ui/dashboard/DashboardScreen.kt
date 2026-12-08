@@ -734,6 +734,7 @@ fun DashboardScreen(
             expense = null,
             categories = state.categoryList,
             trips = state.trips,
+            noteSuggestions = state.noteSuggestions,
             onDismiss = { showAddExpense = false },
             onSave = { entity, chargeDay ->
                 viewModel.addExpense(entity, chargeDay)
@@ -762,6 +763,7 @@ fun DashboardScreen(
             expense = expense,
             categories = state.categoryList,
             trips = state.trips,
+            noteSuggestions = state.noteSuggestions,
             onDismiss = { editingExpense = null },
             onSave = { updated, chargeDay ->
                 viewModel.updateExpense(updated, chargeDay)
@@ -902,6 +904,7 @@ fun DashboardScreen(
             categories = state.categoryList,
             trips = state.trips,
             remainingCount = pendingImageUris.size,
+            noteSuggestions = state.noteSuggestions,
             onDismiss = {
                 scannedAnalysis = null
                 scannedSourceUri = null
@@ -1619,12 +1622,38 @@ private fun ExpenseRow(
     }
 }
 
+@Composable
+private fun NoteSuggestions(
+    noteText: String,
+    onPick: (String) -> Unit,
+    suggestions: List<String>
+) {
+    val matches = suggestions
+        .filter { it != noteText }
+        .filter { noteText.isBlank() || it.contains(noteText, ignoreCase = true) }
+        .take(6)
+    if (matches.isEmpty()) return
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState())
+    ) {
+        matches.forEach { s ->
+            FilterChip(
+                selected = false,
+                onClick = { onPick(s) },
+                label = { Text(s) }
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditExpenseDialog(
     expense: ExpenseEntity?,
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
+    noteSuggestions: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ExpenseEntity, chargeDay: Int?) -> Unit
 ) {
@@ -1779,6 +1808,7 @@ private fun EditExpenseDialog(
                     label = { Text("Nota") },
                     singleLine = true
                 )
+                NoteSuggestions(noteText, { noteText = it }, noteSuggestions)
                 if (chipTrip != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,
@@ -2135,6 +2165,7 @@ private fun TicketConfirmDialog(
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
     remainingCount: Int = 0,
+    noteSuggestions: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?) -> Unit
 ) {
@@ -2298,6 +2329,7 @@ private fun TicketConfirmDialog(
                     label = { Text("Nota (opcional)") },
                     singleLine = true
                 )
+                NoteSuggestions(noteText, { noteText = it }, noteSuggestions)
                 if (tripForDate != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,

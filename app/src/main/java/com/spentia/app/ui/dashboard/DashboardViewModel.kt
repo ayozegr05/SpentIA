@@ -92,7 +92,8 @@ data class DashboardUiState(
     val tripMap: Map<Long, TripEntity> = emptyMap(),
     val activeTrip: TripEntity? = null,
     val activeTripCents: Long = 0,
-    val activeTripCount: Int = 0
+    val activeTripCount: Int = 0,
+    val noteSuggestions: List<String> = emptyList()
 )
 
 class DashboardViewModel(
@@ -162,6 +163,14 @@ class DashboardViewModel(
             deltaPercent = MonthStats.deltaPercent(total, prevTotal),
             count = filtered.size,
             expenses = filtered,
+            noteSuggestions = allExpenses
+                .mapNotNull { it.note?.trim() }
+                .filter {
+                    it.isNotBlank() &&
+                        it != "Escaneado de ticket" && it != "Escaneado de captura"
+                }
+                .distinct()
+                .take(12),
             incomeCents = incomeTotal,
             categories = catMap,
             categoryList = categories,
