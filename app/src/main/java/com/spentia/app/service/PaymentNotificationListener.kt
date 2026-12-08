@@ -44,9 +44,17 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         scope.launch {
             val db = SpentIADatabase.get(applicationContext)
-            val result = PaymentCapture.process(
-                db, sbn.packageName, title, text, settings.ignoreKeywords.value
-            )
+            val result = try {
+                PaymentCapture.process(
+                    db, sbn.packageName, title, text, settings.ignoreKeywords.value
+                )
+            } catch (e: Exception) {
+                NotificationLogger.setResult(
+                    applicationContext, logTs,
+                    "✗ error interno: ${e.javaClass.simpleName}"
+                )
+                return@launch
+            }
             NotificationLogger.setResult(
                 applicationContext, logTs,
                 when (result) {
