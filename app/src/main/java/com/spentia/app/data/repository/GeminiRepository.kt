@@ -37,27 +37,34 @@ class GeminiRepository(
         "gemini-3.8-flash"
     )
 
+    // Para el chat se invierte el orden: los modelos mas capaces primero.
+    // El escaner sigue con modelChain (lites primero: mas cuota y mas rapidos).
+    private val chatGeminiChain = modelChain.asReversed()
+
     // El chat prueba primero OpenRouter (modelos gratuitos capaces) y cae
     // a Gemini si falla o se agota el cupo diario del free tier.
     private val openRouterChain = listOf(
-        "openrouter/free",
-        "google/gemma-4-31b-it:free"
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "google/gemma-4-31b-it:free",
+        "openrouter/free"
     )
 
     var lastModelUsed: String? = null
         private set
 
     private suspend fun generateWithFallback(
-        request: GenerateContentRequest
+        request: GenerateContentRequest,
+        models: List<String> = modelChain
     ): GenerateContentResponse {
         var lastError: Exception? = null
-        modelChain.forEachIndexed { index, model ->
+        models.forEachIndexed { index, model ->
             // Un 503 es saturación momentánea: se reintenta con espera
             // creciente antes de saltar al siguiente modelo. Los 4xx no
             // mejoran reintentando, así que se salta directo.
             var attempt = 0
             var retryable = true
             while (attempt < 3 && retryable) {
+
                 try {
                     val response = GeminiClient.api.generateContent(
                         "v1beta/models/$model:generateContent",
@@ -72,7 +79,7 @@ class GeminiRepository(
                     if (retryable) delay(700L * attempt)
                 }
             }
-            if (index < modelChain.lastIndex) delay(400L * (index + 1))
+            if (index < models.lastIndex) delay(400L * (index + 1))
         }
         throw lastError ?: IllegalStateException("Todos los modelos fallaron")
     }
@@ -149,7 +156,7 @@ class GeminiRepository(
                     )
                 )
             )
-            val response = generateWithFallback(request)
+            val response = generateWithFallback(request, chatGeminiChain)
             response.candidates
                 ?.firstOrNull()?.content?.parts
                 ?.firstOrNull()?.text
