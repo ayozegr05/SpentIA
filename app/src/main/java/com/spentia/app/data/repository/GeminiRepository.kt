@@ -5,11 +5,14 @@ import com.google.gson.JsonSyntaxException
 import com.spentia.app.BuildConfig
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.remote.ChatMessage
+import com.spentia.app.data.remote.ChatRequest
 import com.spentia.app.data.remote.Content
 import com.spentia.app.data.remote.GenerateContentRequest
 import com.spentia.app.data.remote.GeminiClient
 import com.spentia.app.data.remote.GenerateContentResponse
 import com.spentia.app.data.remote.InlineData
+import com.spentia.app.data.remote.OpenRouterClient
 import com.spentia.app.data.remote.Part
 import kotlinx.coroutines.delay
 import retrofit2.HttpException
@@ -32,6 +35,13 @@ class GeminiRepository(
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
         "gemini-3.8-flash"
+    )
+
+    // El chat prueba primero OpenRouter (modelos gratuitos capaces) y cae
+    // a Gemini si falla o se agota el cupo diario del free tier.
+    private val openRouterChain = listOf(
+        "openrouter/free",
+        "google/gemma-4-31b-it:free"
     )
 
     var lastModelUsed: String? = null
@@ -67,9 +77,47 @@ class GeminiRepository(
         throw lastError ?: IllegalStateException("Todos los modelos fallaron")
     }
 
+    private suspend fun generateWithOpenRouter(userText: String): String {
+        var lastError: Exception? = null
+        for (model in openRouterChain) {
+            var attempt = 0
+            var retryable = true
+            while (attempt < 2 && retryable) {
+                try {
+                    val response = OpenRouterClient.api.chat(
+                        "Bearer ${BuildConfig.OPENROUTER_API_KEY}",
+                        ChatRequest(
+                            model = model,
+                            messages = listOf(
+                                ChatMessage("system", SYSTEM_PROMPT),
+                                ChatMessage("user", userText)
+                            )
+                        )
+                    )
+                    val text = response.choices?.firstOrNull()?.message?.content
+                    if (!text.isNullOrBlank()) {
+                        lastModelUsed = model
+                        return text
+                    }
+                    lastError = IllegalStateException("Respuesta vacía de $model")
+                    retryable = false
+                } catch (e: Exception) {
+                    lastError = e
+                    retryable = e is HttpException && e.code() >= 500
+                    attempt++
+                    if (retryable) delay(600L * attempt)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("OpenRouter sin respuesta")
+    }
+
     suspend fun ask(question: String): String {
-        if (BuildConfig.GEMINI_API_KEY.isBlank()) {
-            return "Falta la GEMINI_API_KEY. Sácala gratis en aistudio.google.com " +
+        if (BuildConfig.GEMINI_API_KEY.isBlank() &&
+            BuildConfig.OPENROUTER_API_KEY.isBlank()
+        ) {
+            return "Falta la API key. Saca GEMINI_API_KEY gratis en " +
+                "aistudio.google.com u OPENROUTER_API_KEY en openrouter.ai " +
                 "y añádela en local.properties, luego recompila la app."
         }
 
@@ -77,6 +125,19 @@ class GeminiRepository(
         val categories = categoryRepository.getAll().associateBy { it.id }
         val trips = tripRepository.getAll().associateBy { it.id }
         val context = buildContext(expenses, categories, trips)
+        val prompt = "$context\n\nPregunta del usuario: $question"
+
+        if (BuildConfig.OPENROUTER_API_KEY.isNotBlank()) {
+            try {
+                return generateWithOpenRouter(prompt)
+            } catch (_: Exception) {
+                // OpenRouter caído o cupo diario agotado: cadena Gemini
+            }
+        }
+        if (BuildConfig.GEMINI_API_KEY.isBlank()) {
+            return "OpenRouter falló y no hay GEMINI_API_KEY de respaldo. " +
+                "Prueba de nuevo en unos segundos."
+        }
 
         return try {
             val request = GenerateContentRequest(
@@ -84,7 +145,7 @@ class GeminiRepository(
                 contents = listOf(
                     Content(
                         role = "user",
-                        parts = listOf(Part("$context\n\nPregunta del usuario: $question"))
+                        parts = listOf(Part(prompt))
                     )
                 )
             )
@@ -304,6 +365,8 @@ class GeminiRepository(
                 "total, balance o suma de un conjunto de movimientos, muestra " +
                 "SIEMPRE los sumandos con su importe y la suma paso a paso " +
                 "antes del resultado final; nunca des un total sin mostrarlo. " +
+                "Si pide un balance o resumen, muestra SIEMPRE gastos, ingresos " +
+                "y neto (gastos - ingresos) por separado; no des solo gastos. " +
                 "Si detectas patrones (comercios recurrentes, picos de gasto), " +
                 "menciónalo. Los importes están en euros."
     }
