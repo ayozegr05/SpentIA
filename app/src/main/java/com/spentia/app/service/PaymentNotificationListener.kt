@@ -40,6 +40,12 @@ class PaymentNotificationListener : NotificationListenerService() {
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)
             )?.toString()
 
+        // De Gmail solo interesan los correos de PayPal: el resto ni se
+        // registra para no llenar la bitácora de correo personal.
+        if (sbn.packageName == PaymentCapture.GMAIL_PKG &&
+            !PaymentCapture.isPaypalMail(sbn.packageName, title)
+        ) return
+
         val logTs = NotificationLogger.log(applicationContext, sbn.packageName, title, text)
 
         scope.launch {

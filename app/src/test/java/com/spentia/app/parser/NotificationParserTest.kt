@@ -169,4 +169,23 @@ class NotificationParserTest {
             assertTrue("Debe detectarse: $it", NotificationParser.hasTransactionHint(it))
         }
     }
+
+    @Test
+    fun `correo de PayPal de plazo procesado se captura como cuota`() {
+        // Noti real de Gmail (remitente + asunto + extracto).
+        val mail = "servicio@paypal.es Se ha procesado tu pago de Paga en 3 plazos\n" +
+            "Ayoze Gómez Rosa, estamos procesando el pago.\n" +
+            "Hola, Ayoze Gómez Rosa\nTu pago se está procesando.\n" +
+            "Has realizado un pago de 26,66 € EUR correspondiente a tu plan de Paga en 3"
+        assertFalse(NotificationParser.isPromotion(mail))
+        assertTrue(NotificationParser.hasTransactionHint(mail))
+        assertFalse(NotificationParser.isInstallmentPlanTotal(mail))
+        assertEquals(ParsedAmount(2666, "EUR"), NotificationParser.extractAmount(mail))
+        assertEquals(
+            NotificationParser.Direction.EXPENSE,
+            NotificationParser.detectDirection(mail)
+        )
+        assertTrue(com.spentia.app.core.PaymentCapture.isPaypalMail("com.google.android.gm", "servicio@paypal.es"))
+        assertFalse(com.spentia.app.core.PaymentCapture.isPaypalMail("com.google.android.gm", "Amazon.es"))
+    }
 }

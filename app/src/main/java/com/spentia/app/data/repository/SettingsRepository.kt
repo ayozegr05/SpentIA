@@ -98,6 +98,7 @@ class SettingsRepository(context: Context) {
             "com.revolut.revolut" to "Revolut",
             "de.number26.android" to "N26",
             "com.paypal.android.p2pmobile" to "PayPal",
+            "com.google.android.gm" to "Gmail (solo correos de PayPal)",
             "com.samsung.android.spay" to "Samsung Pay",
             "com.transferwise.android" to "Wise",
             "com.vivid.money" to "Vivid",

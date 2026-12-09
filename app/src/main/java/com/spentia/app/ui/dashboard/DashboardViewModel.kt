@@ -93,7 +93,10 @@ data class DashboardUiState(
     val activeTrip: TripEntity? = null,
     val activeTripCents: Long = 0,
     val activeTripCount: Int = 0,
-    val noteSuggestions: List<String> = emptyList()
+    val noteSuggestions: List<String> = emptyList(),
+    val year: Int = YearMonth.now().year,
+    val yearSpentCents: Long = 0,
+    val yearIncomeCents: Long = 0
 )
 
 class DashboardViewModel(
@@ -122,6 +125,11 @@ class DashboardViewModel(
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
         val expenses = allExpenses.filter { it.timestamp in from..to }
+        val thisYear = YearMonth.now().year.let { y ->
+            allExpenses.filter {
+                Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()).year == y
+            }
+        }
         // Solo los gastos cuentan para totales, gráficas y categorías;
         // los ingresos se muestran aparte.
         val expensesOnly = expenses.filter { it.type != "INCOME" }
@@ -172,6 +180,8 @@ class DashboardViewModel(
                 .distinct()
                 .take(12),
             incomeCents = incomeTotal,
+            yearSpentCents = thisYear.filter { it.type != "INCOME" }.sumOf { it.amountCents },
+            yearIncomeCents = thisYear.filter { it.type == "INCOME" }.sumOf { it.amountCents },
             categories = catMap,
             categoryList = categories,
             byCategory = expenses.groupBy { it.categoryId }

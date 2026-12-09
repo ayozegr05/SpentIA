@@ -23,6 +23,16 @@ object PaymentCapture {
 
     private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
+    const val GMAIL_PKG = "com.google.android.gm"
+    private const val DAY_MS = 86_400_000L
+
+    /**
+     * Gmail solo cuenta si el remitente (título de la noti) es PayPal:
+     * los cargos de "Paga en 3 plazos" se avisan por correo días antes
+     * de que el banco los notifique.
+     */
+    fun isPaypalMail(packageName: String, title: String?): Boolean =
+        packageName == GMAIL_PKG && title?.contains("paypal", ignoreCase = true) == true
     private const val PLAN_CHECK_DELAY_MS = 20_000L
     private const val PLAN_CHECK_LOOKBACK_MS = 90_000L
 
@@ -43,6 +53,10 @@ object PaymentCapture {
         if (packageName == "com.spentia.app") return CaptureResult.Discarded("notificación propia")
         val content = listOfNotNull(title, text).joinToString(" ").trim()
         if (content.isBlank()) return CaptureResult.Discarded("vacía")
+        if (packageName == GMAIL_PKG && !isPaypalMail(packageName, title)) {
+            return CaptureResult.Discarded("correo que no es de PayPal")
+        }
+        val paypalLike = packageName == PAYPAL_PKG || packageName == GMAIL_PKG
         // Palabras ignoradas por el usuario (Saveback, transferencias
         // entre cuentas propias, publi recurrente...).
         ignoreKeywords.firstOrNull { content.contains(it, ignoreCase = true) }
@@ -69,7 +83,7 @@ object PaymentCapture {
         // pago real (llega el cargo del MISMO importe -> la dedup fusiona).
         // Se espera a ver qué cargo llega: si aparece uno de otro importe,
         // el total era informativo y se descarta.
-        if (packageName == PAYPAL_PKG &&
+        if (paypalLike &&
             NotificationParser.isInstallmentPlanTotal(content)
         ) {
             delay(PLAN_CHECK_DELAY_MS)
@@ -100,7 +114,8 @@ object PaymentCapture {
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
 
-        val merchant = rule?.merchantName ?: extractMerchant(content)
+        val merchant = rule?.merchantName
+            ?: if (packageName == GMAIL_PKG) "PayPal" else extractMerchant(content)
         val expense = ExpenseEntity(
             amountCents = parsed.cents,
             currency = parsed.currency,
@@ -109,7 +124,7 @@ object PaymentCapture {
             sourcePackage = packageName,
             rawText = content,
             type = NotificationParser.detectDirection(content).name,
-            payMethod = if (packageName == PAYPAL_PKG ||
+            payMethod = if (paypalLike ||
                 merchant.equals("PayPal", ignoreCase = true)
             ) "PayPal" else null
         )
@@ -120,6 +135,8 @@ object PaymentCapture {
             InstallmentPlans.absorbIntoConfirmed(
                 db, packageName, content, parsed.cents, parsed.currency
             )?.let { return CaptureResult.Merged(it) }
+            absorbProvisional(db, packageName, content, expense)
+                ?.let { return it }
         }
 
         // Dedup entre fuentes: mismo importe, ventana reciente, otro paquete.
@@ -142,7 +159,7 @@ object PaymentCapture {
                     CaptureResult.Discarded("duplicado: ya registrado por otra app")
                 }
             }
-            val isPaypal = packageName == PAYPAL_PKG
+            val isPaypal = paypalLike
             val merged = dup.copy(
                 merchant = expense.merchant ?: dup.merchant,
                 categoryId = expense.categoryId ?: dup.categoryId,
@@ -169,12 +186,59 @@ object PaymentCapture {
     }
 
     /**
+     * Gmail es provisional: el correo de PayPal llega días antes que el
+     * cargo del banco, más allá de la ventana normal de dedup.
+     * - Banco tras correo: el cargo sustituye al provisional (mismo id,
+     *   conserva plazo/categoría) en vez de duplicar.
+     * - Correo tras banco: el cargo ya está, el correo se descarta.
+     */
+    private suspend fun absorbProvisional(
+        db: SpentIADatabase,
+        packageName: String,
+        content: String,
+        expense: ExpenseEntity
+    ): CaptureResult? {
+        val now = System.currentTimeMillis()
+        val since = now - PROVISIONAL_WINDOW_MS
+        fun ExpenseEntity.sameCharge() = type != "INCOME" &&
+            kotlin.math.abs(amountCents - expense.amountCents) <= 1 &&
+            currency == expense.currency
+        if (packageName == GMAIL_PKG) {
+            val already = db.expenseDao().findRecentFromOtherSources(since, GMAIL_PKG)
+                .any {
+                    it.sameCharge() && (it.payMethod == "PayPal" ||
+                        it.installmentPlanId != null ||
+                        it.rawText?.contains("paypal", ignoreCase = true) == true)
+                }
+            return if (already) CaptureResult.Discarded("duplicado: el banco ya lo registró") else null
+        }
+        val provisional = db.expenseDao().getBySourceSince(GMAIL_PKG, since)
+            .filter { it.sameCharge() }
+            .minByOrNull { now - it.timestamp }
+            ?: return null
+        // La app de PayPal tampoco es el banco: el gasto sigue provisional
+        // hasta que llegue el cargo real.
+        val merged = provisional.copy(
+            sourcePackage = if (packageName == PAYPAL_PKG) GMAIL_PKG else packageName,
+            rawText = content,
+            amountCents = expense.amountCents,
+            categoryId = provisional.categoryId ?: expense.categoryId,
+            payMethod = "PayPal"
+        )
+        db.expenseDao().update(merged)
+        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged))
+    }
+
+    private const val PROVISIONAL_WINDOW_MS = 10 * DAY_MS
+
+    /**
      * Ranking de fuente: el banco real trae mejor comercio que Google
      * Wallet ("MULTIDULCE" vs "Republic Visa Card") y PayPal nombra el
      * comercio real ("Tu compra en AliExpress" vs "en PayPal").
      * A mayor rango, mejor fuente para fusionar.
      */
     private fun sourceRank(pkg: String): Int = when (pkg) {
+        GMAIL_PKG -> 0
         "com.google.android.apps.walletnfcrel" -> 1
         PAYPAL_PKG -> 3
         else -> 2

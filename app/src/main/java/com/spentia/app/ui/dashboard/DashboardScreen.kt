@@ -54,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
@@ -555,9 +556,6 @@ fun DashboardScreen(
                             selectedOffset = state.monthOffset,
                             onSelect = { viewModel.setMonthOffset(it) }
                         )
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            TextButton(onClick = onOpenAnnual) { Text("Ver resumen anual →") }
-                        }
                     }
                 }
             }
@@ -647,6 +645,15 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                AnnualTeaserCard(
+                    year = state.year,
+                    spentCents = state.yearSpentCents,
+                    incomeCents = state.yearIncomeCents,
+                    onClick = onOpenAnnual
+                )
             }
 
             if (state.recurring.isNotEmpty()) {
@@ -1997,6 +2004,43 @@ private fun InstallmentSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+/** Acceso al resumen anual con el adelanto del año en curso. */
+@Composable
+private fun AnnualTeaserCard(
+    year: Int,
+    spentCents: Long,
+    incomeCents: Long,
+    onClick: () -> Unit
+) {
+    val saved = incomeCents - spentCents
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                Icons.Default.BarChart,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp)
+            )
+            Column(Modifier.weight(1f)) {
+                Text("Resumen $year", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Gastado ${formatCents(spentCents)} · " +
+                        (if (saved >= 0) "Ahorro " else "Déficit ") + formatCents(kotlin.math.abs(saved)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text("→", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
