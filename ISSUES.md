@@ -1,0 +1,40 @@
+# Issues de calidad — SpentIA
+
+Puntos detectados en la revisión de portfolio (dic 2026). Se van cerrando
+y marcando `[x]` conforme se resuelven.
+
+## 1. Higiene del repo
+
+- [ ] Borrar binarios commiteados: `qr_v27.png`…`qr_v45.png`, `paypal_preview.html`, `spentia_qr.png`, APKs sueltos (`spentia_v32.apk`…)
+- [ ] Añadir `qr_*.png`, `*.apk` (ya está), previews HTML a `.gitignore`
+
+## 2. README / presentación
+
+- [ ] Actualizar features: escáner de tickets (visión), viajes, plazos PayPal + fuente provisional Gmail, resumen anual, widget, recordatorios de presupuesto, dedup multi-fuente, cadena de fallback de modelos (OpenRouter → Gemini)
+- [ ] Corregir "gemini-2.5-flash" → describe la cadena real
+- [ ] Añadir capturas de pantalla / GIF (docs/screenshots/) — nadie instala el APK
+- [ ] Sección "Decisiones técnicas": dedup por ventana, provisional de Gmail, neteo de devoluciones por categoría, migraciones Room
+- [ ] Considerar bloque English breve para recruiters internacionales
+
+## 3. Arquitectura / código
+
+- [ ] Trocear `DashboardScreen.kt` (~2.500 líneas): diálogos, tarjetas, charts y filtros a archivos propios en `ui/dashboard/`
+- [ ] Inyección de dependencias: Hilt (o Koin) en vez de factories manuales
+- [ ] Extraer `PaymentCapture`/`NotificationParser` a capa testeable si encaja
+
+## 4. Tests
+
+- [ ] `PaymentCapture` con Room in-memory: dedup entre fuentes, provisional Gmail→banco, absorbIntoConfirmed, palabras ignoradas
+- [ ] Cubrir `InstallmentPlans` (ya hay algo) y ampliar `NotificationParser` con textos reales capturados
+- [ ] (Opcional) test de Compose del dashboard o screenshot test
+
+## 5. Build / release
+
+- [ ] Release firmado (keystore en secrets, `signingConfigs.release`)
+- [ ] ProGuard/R8 + `minifyEnabled` en release
+- [ ] Release automático: push de tag `vN` → CI construye, firma y publica GitHub Release (adiós a subir APK a mano)
+
+## 6. Internacionalización (opcional)
+
+- [ ] README bilingüe
+- [ ] (Solo si se apunta a remoto/internacional) externalizar strings a `strings.xml` con `values-en`

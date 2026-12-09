@@ -12,3 +12,11 @@ app/build
 *.apk
 *.aab
 *.keystore
+
+# Notas locales (nunca subir)
+ENTREVISTA.md
+
+# Artefactos de release locales
+qr_*.png
+spentia_v*.apk
+*_preview.html
