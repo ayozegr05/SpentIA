@@ -27,33 +27,35 @@ Room v20, 53 `@Test` methods across 7 files) — no drift detected.
 - `compileSdk` / `targetSdk` / `minSdk`: `34` / `34` / `26`
 - JDK: local development uses Oracle JDK `17.0.1`; CI is configured for
   Temurin 17.
-- API keys are provided via `local.properties` / GitHub secrets and are **not**
-  required for unit tests or a debug build.
+- API keys are read from `local.properties` only (empty-string defaults when
+  absent). The CI workflow does **not** inject GitHub Secrets; unit tests and
+  the debug build do not require keys.
 
 ## Verification commands and real results
 
 | Command | Result | Notes |
 |---|---|---|
 | `./gradlew :app:testDebugUnitTest` | ✅ **53 tests, 0 failures, 0 skipped** | Includes `PaymentCaptureTest` (Room in-memory + Robolectric); reproduced independently in an isolated worktree |
-| `./gradlew :app:assembleDebug` | ✅ APK produced | Unsigned debug build (no release signing configured); builds with no API keys present |
-| `./gradlew :app:lintDebug` | ❌ **FAIL — 1 error + warnings** | First lint run in project history; CI does not run lint |
+| `./gradlew :app:assembleDebug` | ✅ APK produced | Signed with the Android **debug** certificate (debug-signed ≠ release-signed); builds with no API keys present |
+| `./gradlew :app:lintDebug` | ❌ **FAIL — 1 error + warnings** | As recorded during this review; CI does not run lint |
 
 ### Lint findings (recorded, intentionally not fixed)
 
 - **1 error** — `AddExpenseTileService.kt`:
-  `StartActivityAndCollapseDeprecated`. The tile already dispatches correctly
-  by API level: `PendingIntent` overload on API 34+, the deprecated `Intent`
-  overload only below API 34. **The error is a static-analysis finding on the
-  legacy branch — the version guard prevents invoking it on Android 14+, so
-  no functional defect has been demonstrated** (no on-device smoke test has
-  been run either way).
-- **Warning counts are environment-dependent.** Local run: **42 warnings**
-  (18 `GradleDependency`, 10 `UseKtx`, 5 `IconLauncherShape`, 2 `UnusedResources`,
-  2 `UnusedAttribute`, 2 `MonochromeLauncherIcon`, 1 `SelectedPhotoAccess`,
-  1 `OldTargetApi`, 1 `ObsoleteSdkInt`). Independent isolated run: **40
-  warnings + 13 informational**. `GradleDependency` results vary with the
-  version metadata available to each environment — the count is indicative,
-  not stable.
+  `StartActivityAndCollapseDeprecated`. Per its code, the tile branches by API
+  level: `PendingIntent` overload on API 34+, the deprecated `Intent` overload
+  only below API 34. **The finding is diagnosed as static analysis on the
+  legacy branch; it remains unresolved and is scheduled for F0-02.** No device
+  or emulator smoke test was run during this review, so no claim is made about
+  the end-to-end tile flow.
+- **Warning counts differ between environments.** Local run: **1 error,
+  42 warnings, 13 informational** (18 `GradleDependency`, 10 `UseKtx`,
+  5 `IconLauncherShape`, 2 `UnusedResources`, 2 `UnusedAttribute`,
+  2 `MonochromeLauncherIcon`, 1 `SelectedPhotoAccess`, 1 `OldTargetApi`,
+  1 `ObsoleteSdkInt`). Independent isolated run: **1 error, 40 warnings,
+  13 informational** (16 `GradleDependency`). The version-metadata lookups
+  behind `GradleDependency` depend on each environment's cache/network, a
+  probable contributor to the delta — not proven as the sole cause.
 
 ## CI status
 
@@ -74,8 +76,9 @@ percentages.
   logs, or user data files are tracked.
 - QR images and preview HTML leftovers were previously removed from tracking
   and added to `.gitignore`.
-- Debug APKs attached to GitHub Releases are unsigned debug builds — expected
-  for a personal sideload project, to be addressed by the release pipeline task.
+- APKs attached to GitHub Releases were produced by `assembleDebug`; their
+  signature status was not verified during this review and is tracked under
+  the release pipeline task.
 
 ## Purpose
 
@@ -93,4 +96,5 @@ commit modifies application behaviour.
 - Lint `GradleDependency` counts are not reproducible across environments
   (network/cache dependent).
 - No device or emulator smoke test exists for the Quick Settings tile; the
-  lint error is resolved as a static finding only.
+  lint error is diagnosed as a static finding and remains unresolved pending
+  F0-02.
