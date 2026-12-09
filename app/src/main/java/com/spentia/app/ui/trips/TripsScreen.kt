@@ -48,12 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.ExpenseRepository
@@ -89,7 +88,8 @@ data class TripsUiState(
     val trips: List<TripUi> = emptyList()
 )
 
-class TripsViewModel(
+@HiltViewModel
+class TripsViewModel @Inject constructor(
     private val tripRepository: TripRepository,
     expenseRepository: ExpenseRepository
 ) : ViewModel() {
@@ -116,14 +116,7 @@ class TripsViewModel(
         tripRepository.deleteCascade(trip)
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                TripsViewModel(app.tripRepository, app.expenseRepository)
-            }
-        }
-    }
+
 }
 
 private val rangeFmt = DateTimeFormatter.ofPattern("d MMM", Locale("es", "ES"))
@@ -133,7 +126,7 @@ private val fieldFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 @Composable
 fun TripsScreen(
     onBack: () -> Unit = {},
-    viewModel: TripsViewModel = viewModel(factory = TripsViewModel.Factory)
+    viewModel: TripsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     var editing by remember { mutableStateOf<TripEntity?>(null) }

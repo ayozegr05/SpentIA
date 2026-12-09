@@ -37,6 +37,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.spentia.app.data.repository.SettingsRepository
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import com.spentia.app.ui.categories.CategoriesScreen
 import com.spentia.app.ui.chat.ChatScreen
 import com.spentia.app.ui.dashboard.DashboardScreen
@@ -52,7 +55,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var settingsRepository: SettingsRepository
 
     private val highlightExpenseId = mutableLongStateOf(-1L)
     private val openAddExpense = mutableStateOf(false)
@@ -80,8 +87,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             SpentIATheme {
-                val app = LocalContext.current.applicationContext as SpentIAApp
-                val onboardingDone by app.settingsRepository.onboardingDone.collectAsState()
+                val onboardingDone by settingsRepository.onboardingDone.collectAsState()
                 if (onboardingDone) {
                     SpentIARoot(
                         highlightExpenseId = highlightExpenseId.longValue,
@@ -91,7 +97,7 @@ class MainActivity : ComponentActivity() {
                         onSharedImageConsumed = { sharedImage.value = null }
                     )
                 } else {
-                    OnboardingScreen(onFinish = { app.settingsRepository.setOnboardingDone() })
+                    OnboardingScreen(onFinish = { settingsRepository.setOnboardingDone() })
                 }
             }
         }

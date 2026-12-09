@@ -66,6 +66,8 @@ Scanner (visión) / manual ───┘        │                    │
 ```
 
 - **UI**: Jetpack Compose (Material 3, dynamic color), Navigation Compose, `StateFlow`.
+- **DI**: Dagger Hilt — ViewModels con `@HiltViewModel`, servicio y widget inyectados
+  (`@AndroidEntryPoint` / `@EntryPoint`), módulo `AppModule` para Room y DAOs.
 - **Datos**: Room con 20 migraciones explícitas (nunca destructivas), Coroutines + Flow.
 - **Captura**: pipeline compartida `PaymentCapture` — todas las fuentes convergen en las
   mismas reglas de parseo, dedup, enlace de plazos y auto-vinculación de viajes.

@@ -1,11 +1,12 @@
 package com.spentia.app.ui.dashboard
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import android.content.Context
+import com.spentia.app.data.local.SpentIADatabase
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
 import com.spentia.app.data.analysis.PatternAnalyzer
@@ -99,8 +100,10 @@ data class DashboardUiState(
     val yearIncomeCents: Long = 0
 )
 
-class DashboardViewModel(
-    private val app: SpentIAApp,
+@HiltViewModel
+class DashboardViewModel @Inject constructor(
+    private val db: SpentIADatabase,
+    @ApplicationContext private val context: Context,
     private val expenseRepository: ExpenseRepository,
     private val categoryRepository: CategoryRepository,
     private val geminiRepository: GeminiRepository
@@ -110,8 +113,8 @@ class DashboardViewModel(
     private val filters = MutableStateFlow(ExpenseFilters())
 
     private val extras = combine(
-        app.database.installmentDao().observePending(),
-        app.database.tripDao().observeAll()
+        db.installmentDao().observePending(),
+        db.tripDao().observeAll()
     ) { pending, trips -> pending to trips }
 
     val uiState: StateFlow<DashboardUiState> = combine(
@@ -296,19 +299,19 @@ class DashboardViewModel(
     fun deleteExpense(id: Long) = viewModelScope.launch {
         expenseRepository.deleteById(id)
         // Si ese gasto abrió un plan, sus plazos pendientes se van con él.
-        app.database.installmentDao().deletePendingForPlan(id)
+        db.installmentDao().deletePendingForPlan(id)
     }
 
     fun updateExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
         // El diálogo trabaja con una copia que puede no tener aún el plan:
         // se conserva el de la BD para no reabrirlo (duplicaba plazos).
-        val current = app.database.expenseDao().getById(expense.id)
+        val current = db.expenseDao().getById(expense.id)
         var merged = expense.copy(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
         // Si la fecha nueva ya no cae dentro de su viaje, se desvincula.
         if (merged.tripId != null &&
-            app.database.tripDao().activeAt(merged.timestamp)?.id != merged.tripId
+            db.tripDao().activeAt(merged.timestamp)?.id != merged.tripId
         ) {
             merged = merged.copy(tripId = null)
         }
@@ -316,33 +319,33 @@ class DashboardViewModel(
         // Si este gasto es el origen del plan, los plazos pendientes
         // heredan el nombre/importe nuevos (antes quedaban congelados).
         if (merged.installmentPlanId == merged.id) {
-            app.database.installmentDao().syncPendingForPlan(
+            db.installmentDao().syncPendingForPlan(
                 merged.id, merged.merchant, merged.categoryId,
                 merged.amountCents, merged.currency
             )
         }
-        InstallmentPlans.openPlan(app.database, merged, chargeDay)
+        InstallmentPlans.openPlan(db, merged, chargeDay)
     }
 
     fun confirmInstallment(item: InstallmentEntity) = viewModelScope.launch {
-        InstallmentPlans.confirm(app.database, item)
-        SpentIAWidget.updateAll(app)
+        InstallmentPlans.confirm(db, item)
+        SpentIAWidget.updateAll(context)
     }
 
     fun snoozeInstallment(item: InstallmentEntity, days: Int) = viewModelScope.launch {
-        InstallmentPlans.snooze(app.database, item, days)
+        InstallmentPlans.snooze(db, item, days)
     }
 
     fun cancelInstallment(item: InstallmentEntity) = viewModelScope.launch {
-        InstallmentPlans.cancel(app.database, item)
+        InstallmentPlans.cancel(db, item)
     }
 
     /** Gasto nuevo: abre plan si se marcó plazo, si no busca su plazo pendiente. */
     private suspend fun addAndLink(expense: ExpenseEntity, chargeDay: Int? = null) {
         val saved = expense.copy(id = expenseRepository.add(expense))
-        if (saved.installmentNo != null) InstallmentPlans.openPlan(app.database, saved, chargeDay)
-        else InstallmentPlans.linkIfMatches(app.database, saved)
-        SpentIAWidget.updateAll(app)
+        if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
+        else InstallmentPlans.linkIfMatches(db, saved)
+        SpentIAWidget.updateAll(context)
     }
 
     /**
@@ -410,14 +413,4 @@ class DashboardViewModel(
         addAndLink(expense, chargeDay)
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                DashboardViewModel(
-                    app, app.expenseRepository, app.categoryRepository, app.geminiRepository
-                )
-            }
-        }
-    }
 }

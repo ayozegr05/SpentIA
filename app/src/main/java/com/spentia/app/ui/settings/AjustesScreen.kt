@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
 import com.spentia.app.data.repository.NotificationLogger
@@ -54,7 +55,7 @@ import java.util.Locale
 @Composable
 fun AjustesScreen(
     onBack: () -> Unit,
-    viewModel: AjustesViewModel = viewModel(factory = AjustesViewModel.Factory)
+    viewModel: AjustesViewModel = hiltViewModel()
 ) {
     val packages by viewModel.packages.collectAsState()
     val ignoreKeywords by viewModel.ignoreKeywords.collectAsState()

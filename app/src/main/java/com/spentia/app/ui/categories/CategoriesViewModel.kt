@@ -1,11 +1,9 @@
 package com.spentia.app.ui.categories
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.repository.CategoryRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -14,7 +12,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class CategoriesViewModel(
+@HiltViewModel
+class CategoriesViewModel @Inject constructor(
     private val categoryRepository: CategoryRepository
 ) : ViewModel() {
 
@@ -33,12 +32,5 @@ class CategoriesViewModel(
         categoryRepository.deleteCascade(category)
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                CategoriesViewModel(app.categoryRepository)
-            }
-        }
-    }
+
 }

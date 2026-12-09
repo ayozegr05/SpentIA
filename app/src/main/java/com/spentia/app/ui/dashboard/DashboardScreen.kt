@@ -79,6 +79,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
@@ -113,7 +114,7 @@ fun DashboardScreen(
     onSharedImageConsumed: () -> Unit = {},
     pendingMonthOffset: Long? = null,
     onMonthOffsetConsumed: () -> Unit = {},
-    viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
+    viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current

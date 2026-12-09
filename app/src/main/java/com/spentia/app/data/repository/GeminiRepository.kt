@@ -21,7 +21,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-class GeminiRepository(
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class GeminiRepository @Inject constructor(
     private val expenseRepository: ExpenseRepository,
     private val categoryRepository: CategoryRepository,
     private val tripRepository: TripRepository

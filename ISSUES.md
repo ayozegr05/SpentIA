@@ -19,7 +19,7 @@ y marcando `[x]` conforme se resuelven.
 ## 3. Arquitectura / código
 
 - [x] Trocear `DashboardScreen.kt` (~2.500 → ~930 líneas): `DashboardCards`, `DashboardRows`, `DashboardSources`, `DashboardMedia`, `DashboardDialogsShared`, `EditExpenseDialog`, `TicketConfirmDialog`, `FilterDialogs`
-- [ ] Inyección de dependencias: Hilt (o Koin) en vez de factories manuales
+- [x] Inyección de dependencias: Hilt (7 ViewModels → `@HiltViewModel`, repos `@Singleton @Inject`, listener/widget/MainActivity vía `@AndroidEntryPoint`/`@EntryPoint`, `AppModule` provee Room + DAOs)
 - [ ] Extraer `PaymentCapture`/`NotificationParser` a capa testeable si encaja
 
 ## 4. Tests

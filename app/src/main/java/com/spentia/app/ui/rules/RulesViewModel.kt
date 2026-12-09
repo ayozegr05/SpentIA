@@ -1,11 +1,9 @@
 package com.spentia.app.ui.rules
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.repository.CategoryRepository
@@ -23,7 +21,8 @@ data class RulesUiState(
     val categoriesById: Map<Long, CategoryEntity> = emptyMap()
 )
 
-class RulesViewModel(
+@HiltViewModel
+class RulesViewModel @Inject constructor(
     private val ruleRepository: MerchantRuleRepository,
     private val expenseRepository: ExpenseRepository,
     categoryRepository: CategoryRepository
@@ -62,16 +61,5 @@ class RulesViewModel(
         ruleRepository.delete(rule)
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                RulesViewModel(
-                    app.merchantRuleRepository,
-                    app.expenseRepository,
-                    app.categoryRepository
-                )
-            }
-        }
-    }
+
 }

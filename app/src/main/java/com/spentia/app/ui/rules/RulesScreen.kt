@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
@@ -47,7 +48,7 @@ import com.spentia.app.data.local.entity.MerchantRuleEntity
 @Composable
 fun RulesScreen(
     onManageCategories: () -> Unit = {},
-    viewModel: RulesViewModel = viewModel(factory = RulesViewModel.Factory)
+    viewModel: RulesViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }

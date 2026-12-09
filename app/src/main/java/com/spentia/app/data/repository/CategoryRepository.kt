@@ -6,7 +6,11 @@ import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.entity.CategoryEntity
 import kotlinx.coroutines.flow.Flow
 
-class CategoryRepository(
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class CategoryRepository @Inject constructor(
     private val db: SpentIADatabase,
     private val dao: CategoryDao
 ) {

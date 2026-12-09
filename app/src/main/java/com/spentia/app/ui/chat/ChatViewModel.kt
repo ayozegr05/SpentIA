@@ -1,11 +1,9 @@
 package com.spentia.app.ui.chat
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import com.spentia.app.data.repository.GeminiRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +29,8 @@ data class ChatUiState(
     val isLoading: Boolean = false
 )
 
-class ChatViewModel(
+@HiltViewModel
+class ChatViewModel @Inject constructor(
     private val geminiRepository: GeminiRepository
 ) : ViewModel() {
 
@@ -59,12 +58,5 @@ class ChatViewModel(
         }
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                ChatViewModel(app.geminiRepository)
-            }
-        }
-    }
+
 }

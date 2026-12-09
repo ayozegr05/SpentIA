@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.ui.util.CategoryColors
@@ -56,7 +57,7 @@ import com.spentia.app.ui.util.formatCents
 @Composable
 fun CategoriesScreen(
     onBack: () -> Unit,
-    viewModel: CategoriesViewModel = viewModel(factory = CategoriesViewModel.Factory)
+    viewModel: CategoriesViewModel = hiltViewModel()
 ) {
     val categories by viewModel.categories.collectAsState()
     var editing by remember { mutableStateOf<CategoryEntity?>(null) }

@@ -40,12 +40,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.spentia.app.SpentIAApp
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.repository.CategoryRepository
@@ -90,7 +89,8 @@ data class AnnualUiState(
     val monthsElapsed: Int = 12
 )
 
-class AnnualViewModel(
+@HiltViewModel
+class AnnualViewModel @Inject constructor(
     expenseRepository: ExpenseRepository,
     categoryRepository: CategoryRepository
 ) : ViewModel() {
@@ -160,14 +160,7 @@ class AnnualViewModel(
         selected.value = categoryId
     }
 
-    companion object {
-        val Factory = viewModelFactory {
-            initializer {
-                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as SpentIAApp
-                AnnualViewModel(app.expenseRepository, app.categoryRepository)
-            }
-        }
-    }
+
 }
 
 private val monthNames = (1..12).map {
@@ -180,7 +173,7 @@ private val monthNames = (1..12).map {
 fun AnnualScreen(
     onBack: () -> Unit = {},
     onOpenMonth: (year: Int, monthIndex: Int) -> Unit = { _, _ -> },
-    viewModel: AnnualViewModel = viewModel(factory = AnnualViewModel.Factory)
+    viewModel: AnnualViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     val selected = state.categories.firstOrNull { it.category.id == state.selectedCategoryId }

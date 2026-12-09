@@ -3,7 +3,9 @@ package com.spentia.app.service
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import com.spentia.app.SpentIAApp
+import com.spentia.app.data.repository.SettingsRepository
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.CaptureNotifier
 import com.spentia.app.core.PaymentCapture
@@ -16,12 +18,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+@AndroidEntryPoint
 class PaymentNotificationListener : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Inject
+    lateinit var settings: SettingsRepository
+
+    @Inject
+    lateinit var db: SpentIADatabase
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val settings = (application as? SpentIAApp)?.settingsRepository ?: return
         if (!settings.isPackageEnabled(sbn.packageName)) return
 
         // Las notificaciones propias de captura/alerta llevan importe y se
@@ -49,7 +57,6 @@ class PaymentNotificationListener : NotificationListenerService() {
         val logTs = NotificationLogger.log(applicationContext, sbn.packageName, title, text)
 
         scope.launch {
-            val db = SpentIADatabase.get(applicationContext)
             val result = try {
                 PaymentCapture.process(
                     db, sbn.packageName, title, text, settings.ignoreKeywords.value

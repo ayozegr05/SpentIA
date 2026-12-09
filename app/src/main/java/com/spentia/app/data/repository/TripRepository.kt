@@ -7,7 +7,11 @@ import com.spentia.app.data.local.dao.TripDao
 import com.spentia.app.data.local.entity.TripEntity
 import kotlinx.coroutines.flow.Flow
 
-class TripRepository(
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class TripRepository @Inject constructor(
     private val db: SpentIADatabase,
     private val dao: TripDao
 ) {

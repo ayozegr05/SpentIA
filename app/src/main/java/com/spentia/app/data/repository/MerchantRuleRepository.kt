@@ -4,7 +4,11 @@ import com.spentia.app.data.local.dao.MerchantRuleDao
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import kotlinx.coroutines.flow.Flow
 
-class MerchantRuleRepository(private val dao: MerchantRuleDao) {
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class MerchantRuleRepository @Inject constructor(private val dao: MerchantRuleDao) {
 
     fun observeAll(): Flow<List<MerchantRuleEntity>> = dao.observeAll()
 

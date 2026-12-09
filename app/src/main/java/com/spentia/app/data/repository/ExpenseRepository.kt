@@ -5,7 +5,11 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import kotlinx.coroutines.flow.Flow
 import java.util.Calendar
 
-class ExpenseRepository(private val dao: ExpenseDao) {
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class ExpenseRepository @Inject constructor(private val dao: ExpenseDao) {
 
     fun observeAll(): Flow<List<ExpenseEntity>> = dao.observeAll()
 
