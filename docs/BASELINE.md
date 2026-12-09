@@ -47,7 +47,7 @@ Room v20, 53 `@Test` methods across 7 files) — no drift detected.
   only below API 34. **The finding is diagnosed as static analysis on the
   legacy branch; it remains unresolved and is scheduled for F0-02.** No device
   or emulator smoke test was run during this review, so no claim is made about
-  the end-to-end tile flow.
+  the end-to-end tile flow either way.
 - **Warning counts differ between environments.** Local run: **1 error,
   42 warnings, 13 informational** (18 `GradleDependency`, 10 `UseKtx`,
   5 `IconLauncherShape`, 2 `UnusedResources`, 2 `UnusedAttribute`,
@@ -76,9 +76,9 @@ percentages.
   logs, or user data files are tracked.
 - QR images and preview HTML leftovers were previously removed from tracking
   and added to `.gitignore`.
-- APKs attached to GitHub Releases were produced by `assembleDebug`; their
-  signature status was not verified during this review and is tracked under
-  the release pipeline task.
+- CI uploads an `assembleDebug` artifact; an APK is attached to the GitHub
+  Release for v45. Whether the released APKs come from that same artifact was
+  not verified during this review, nor was their signature status.
 
 ## Purpose
 
@@ -90,11 +90,12 @@ commit modifies application behaviour.
 ## Known limitations
 
 - Lint HTML report lives under `app/build/reports/` (build output, not tracked).
-- `:app:lintDebug` currently fails the build if added to CI until the
-  `StartActivityAndCollapseDeprecated` finding is resolved or a lint baseline
-  file is adopted.
+- `:app:lintDebug` currently fails the build; per the private roadmap, F0-02
+  must resolve the `StartActivityAndCollapseDeprecated` finding and F0-03
+  adds lint to CI afterwards — a lint baseline file is not to be adopted to
+  mask it.
 - Lint `GradleDependency` counts are not reproducible across environments
-  (network/cache dependent).
-- No device or emulator smoke test exists for the Quick Settings tile; the
-  lint error is diagnosed as a static finding and remains unresolved pending
-  F0-02.
+  (a probable metadata cache/network effect, not a proven sole cause).
+- No device or emulator smoke test was run for the Quick Settings tile during
+  this review; the lint error is diagnosed as a static finding and remains
+  unresolved pending F0-02.
