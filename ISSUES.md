@@ -10,15 +10,15 @@ y marcando `[x]` conforme se resuelven.
 
 ## 2. README / presentación
 
-- [ ] Actualizar features: escáner de tickets (visión), viajes, plazos PayPal + fuente provisional Gmail, resumen anual, widget, recordatorios de presupuesto, dedup multi-fuente, cadena de fallback de modelos (OpenRouter → Gemini)
-- [ ] Corregir "gemini-2.5-flash" → describe la cadena real
+- [x] Actualizar features: escáner de tickets (visión), viajes, plazos PayPal + fuente provisional Gmail, resumen anual, widget, recordatorios de presupuesto, dedup multi-fuente, cadena de fallback de modelos (OpenRouter → Gemini)
+- [x] Corregir "gemini-2.5-flash" → describe la cadena real
 - [ ] Añadir capturas de pantalla / GIF (docs/screenshots/) — nadie instala el APK
-- [ ] Sección "Decisiones técnicas": dedup por ventana, provisional de Gmail, neteo de devoluciones por categoría, migraciones Room
+- [x] Sección "Decisiones técnicas": dedup por ventana, provisional de Gmail, neteo de devoluciones por categoría, migraciones Room
 - [ ] Considerar bloque English breve para recruiters internacionales
 
 ## 3. Arquitectura / código
 
-- [ ] Trocear `DashboardScreen.kt` (~2.500 líneas): diálogos, tarjetas, charts y filtros a archivos propios en `ui/dashboard/`
+- [x] Trocear `DashboardScreen.kt` (~2.500 → ~930 líneas): `DashboardCards`, `DashboardRows`, `DashboardSources`, `DashboardMedia`, `DashboardDialogsShared`, `EditExpenseDialog`, `TicketConfirmDialog`, `FilterDialogs`
 - [ ] Inyección de dependencias: Hilt (o Koin) en vez de factories manuales
 - [ ] Extraer `PaymentCapture`/`NotificationParser` a capa testeable si encaja
 

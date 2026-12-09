@@ -1,0 +1,290 @@
+package com.spentia.app.ui.dashboard
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.parser.NotificationParser
+import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TicketConfirmDialog(
+    analysis: TicketAnalysis,
+    categories: List<CategoryEntity>,
+    trips: List<TripEntity> = emptyList(),
+    remainingCount: Int = 0,
+    noteSuggestions: List<String> = emptyList(),
+    onDismiss: () -> Unit,
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?) -> Unit
+) {
+    val context = LocalContext.current
+    var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
+    var noteText by remember { mutableStateOf("") }
+    var type by remember {
+        mutableStateOf(
+            if (analysis.direction.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
+            else ExpenseType.EXPENSE
+        )
+    }
+    var amountText by remember {
+        mutableStateOf(
+            analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
+        )
+    }
+    var selectedCategory by remember {
+        mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var selectedDateMillis by remember {
+        mutableStateOf(
+            (runCatching {
+                val date = analysis.date?.let {
+                    runCatching { LocalDate.parse(it) }.getOrNull()
+                        ?: runCatching {
+                            LocalDate.parse(
+                                it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
+                            )
+                        }.getOrNull()
+                }
+                val time = analysis.time?.let { LocalTime.parse(it) }
+                date?.atTime(time ?: LocalTime.now())
+                    ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+            }.getOrNull() ?: System.currentTimeMillis())
+                .coerceAtMost(System.currentTimeMillis())
+        )
+    }
+    var source by remember {
+        mutableStateOf(
+            if (analysis.installment == true) "paypal"
+            else analysis.payMethod?.takeIf { pm ->
+                TICKET_SOURCE_OPTIONS.any { it.value == pm }
+            } ?: "ticket-scan"
+        )
+    }
+    var installmentOn by remember { mutableStateOf(analysis.installment == true) }
+    var installmentNo by remember { mutableStateOf(1) }
+    var chargeDayText by remember { mutableStateOf("") }
+    var pickingDate by remember { mutableStateOf(false) }
+    var tripOff by remember { mutableStateOf(false) }
+    val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
+    val effTripId =
+        if (!installmentOn && !tripOff) tripForDate?.id else null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Ticket escaneado" +
+                    if (remainingCount > 0) " (+$remainingCount)" else "",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilterChip(
+                        selected = type == ExpenseType.EXPENSE,
+                        onClick = { type = ExpenseType.EXPENSE },
+                        label = { Text("Gasto") }
+                    )
+                    FilterChip(
+                        selected = type == ExpenseType.INCOME,
+                        onClick = { type = ExpenseType.INCOME },
+                        label = { Text("Ingreso") }
+                    )
+                }
+                SourceCardRow(TICKET_SOURCE_OPTIONS, source) { source = it }
+                OutlinedTextField(
+                    value = merchant,
+                    onValueChange = { merchant = it },
+                    label = { Text(if (type == ExpenseType.INCOME) "Remitente" else "Comercio") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Importe (${analysis.currency ?: "EUR"})") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = selectedCategory?.name ?: "Sin categoría",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Categoría") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.exposedDropdownSize()
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sin categoría") },
+                            onClick = {
+                                selectedCategory = null
+                                expanded = false
+                            }
+                        )
+                        categories.forEach { category ->
+                            DropdownMenuItem(
+                                text = { Text(category.name) },
+                                onClick = {
+                                    selectedCategory = category
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Box {
+                    OutlinedTextField(
+                        value = dateLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Fecha") },
+                        trailingIcon = {
+                            Icon(Icons.Default.DateRange, contentDescription = null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clickable { pickingDate = true }
+                    )
+                }
+                NoteAutocompleteField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = "Nota (opcional)",
+                    suggestions = noteSuggestions
+                )
+                if (tripForDate != null && !installmentOn) {
+                    FilterChip(
+                        selected = effTripId != null,
+                        onClick = { tripOff = !tripOff },
+                        label = { Text("✈ ${tripForDate.name}") }
+                    )
+                }
+                if (source == "paypal" && type == ExpenseType.EXPENSE) {
+                    InstallmentSection(
+                        installmentOn, { installmentOn = it },
+                        installmentNo, { installmentNo = it },
+                        chargeDayText, { chargeDayText = it },
+                        amountText, selectedDateMillis
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val cents = NotificationParser.toCents(amountText.replace("€", "").trim())
+                if (cents == null || cents <= 0) {
+                    Toast.makeText(context, "Importe no válido", Toast.LENGTH_SHORT).show()
+                } else {
+                    val timestamp = selectedDateMillis
+                    val currency = when (analysis.currency?.uppercase()?.trim()) {
+                        "USD", "$" -> "USD"
+                        "GBP", "£" -> "GBP"
+                        else -> "EUR"
+                    }
+                    onSave(
+                        merchant,
+                        cents,
+                        currency,
+                        selectedCategory?.id,
+                        timestamp,
+                        source,
+                        if (installmentOn && type == ExpenseType.EXPENSE) installmentNo else null,
+                        if (installmentOn && type == ExpenseType.EXPENSE)
+                            chargeDayText.toIntOrNull()?.coerceIn(1, 31)
+                        else null,
+                        type,
+                        noteText.trim().ifBlank { null }?.let {
+                            noteSuggestions.firstOrNull { s ->
+                                s.equals(it, ignoreCase = true)
+                            } ?: it
+                        },
+                        effTripId
+                    )
+                }
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+
+    if (pickingDate) {
+        SingleDatePickerDialog(
+            initialMillis = selectedDateMillis,
+            onDismiss = { pickingDate = false },
+            onSelected = {
+                it?.let { millis ->
+                    selectedDateMillis = mergeDateKeepingTime(millis, selectedDateMillis)
+                }
+                pickingDate = false
+            }
+        )
+    }
+}

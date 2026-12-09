@@ -1,0 +1,168 @@
+package com.spentia.app.ui.dashboard
+
+import com.spentia.app.core.InstallmentReminders
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import com.spentia.app.data.local.entity.InstallmentEntity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AdvancedFiltersDialog(
+    current: ExpenseFilters,
+    onDismiss: () -> Unit,
+    onApply: (fromTs: Long?, toTs: Long?, minCents: Long?, maxCents: Long?) -> Unit
+) {
+    var fromTs by remember { mutableStateOf(current.fromTs) }
+    var toTs by remember { mutableStateOf(current.toTs) }
+    var minText by remember {
+        mutableStateOf(current.minCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+    }
+    var maxText by remember {
+        mutableStateOf(current.maxCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+    }
+    var pickingFrom by remember { mutableStateOf(false) }
+    var pickingTo by remember { mutableStateOf(false) }
+
+    val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy", Locale("es", "ES")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filtros avanzados") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Rango de fechas", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pickingFrom = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(fromTs?.let { dateFormat.format(Date(it)) } ?: "Desde")
+                    }
+                    OutlinedButton(
+                        onClick = { pickingTo = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(toTs?.let { dateFormat.format(Date(it)) } ?: "Hasta")
+                    }
+                }
+                Text("Importe (€)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = minText,
+                        onValueChange = { minText = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Mín") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                    OutlinedTextField(
+                        value = maxText,
+                        onValueChange = { maxText = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Máx") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onApply(
+                    fromTs,
+                    toTs,
+                    minText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() },
+                    maxText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() }
+                )
+            }) { Text("Aplicar") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                onApply(null, null, null, null)
+            }) { Text("Limpiar") }
+        }
+    )
+
+    if (pickingFrom) {
+        SingleDatePickerDialog(
+            initialMillis = fromTs,
+            onDismiss = { pickingFrom = false },
+            onSelected = { fromTs = it; pickingFrom = false }
+        )
+    }
+    if (pickingTo) {
+        SingleDatePickerDialog(
+            initialMillis = toTs,
+            onDismiss = { pickingTo = false },
+            onSelected = { millis ->
+                // Incluye todo el día seleccionado
+                toTs = millis?.plus(86_399_999L)
+                pickingTo = false
+            }
+        )
+    }
+}
+
+
+@Composable
+internal fun InstallmentAskDialog(
+    item: InstallmentEntity,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    onSnooze: (Int) -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Plazo pendiente",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(InstallmentReminders.question(item))
+                OutlinedButton(onClick = onConfirm, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sí, se cobró")
+                }
+                OutlinedButton(onClick = { onSnooze(3) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Recordar en 3 días")
+                }
+                OutlinedButton(onClick = { onSnooze(5) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Recordar en 5 días")
+                }
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    Text("No, anular plazo")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
+}
