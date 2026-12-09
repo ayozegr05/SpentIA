@@ -2,89 +2,132 @@
 
 [![Android CI](https://github.com/ayozegr05/SpentIA/actions/workflows/android-ci.yml/badge.svg)](https://github.com/ayozegr05/SpentIA/actions/workflows/android-ci.yml)
 
-App Android nativa que **registra tus gastos automáticamente** leyendo las notificaciones de pago
-(Trade Republic, Google Wallet…) y te deja analizarlos en lenguaje natural con un asistente IA
-(Google Gemini). Sin introducir datos a mano.
+App Android nativa que **registra tus gastos automáticamente** leyendo las notificaciones de
+pago de tus apps bancarias (Trade Republic, Revolut, Openbank, Google Wallet, PayPal…), los
+analiza en lenguaje natural con un asistente IA y los organiza en categorías, viajes y
+planes de pago a plazos. 100 % local, sin cuentas y sin tracking.
 
 ## El problema
 
-Los pequeños gastos recurrentes (el café de la gasolinera, la cuota del crossfit, la cena del
-viernes) se acumulan sin que te des cuenta. Las apps de banca te muestran el cargo, pero no te
-responden a *"¿cuánto gasto al mes en gasolina?"* ni te avisan de patrones.
+Los pequeños gastos recurrentes (el café de la gasolinera, la cuota del gimnasio, la cena
+del viernes) se acumulan sin que te des cuenta. La app del banco muestra el cargo, pero no
+responde a *"¿cuánto gasté en viajes este año?"* ni detecta que Netflix subió de precio.
 
-SpentIA lo resuelve en dos pasos:
+SpentIA lo resuelve capturando el gasto **en el momento en que ocurre**:
 
-1. **Captura automática**: un `NotificationListenerService` escucha las notificaciones de tus apps
-   de pago. Si el texto coincide con una regla de comercio que tú definiste (`REPSOL` → Gasolina),
-   extrae el importe con regex y lo guarda en la base de datos local.
-2. **Análisis con IA**: un chat envía tus movimientos del mes como contexto a `gemini-2.5-flash` y
-   te responde en español natural: totales, medias, patrones y sugerencias.
+1. Un `NotificationListenerService` escucha las notificaciones de las apps de pago que el
+   usuario activa. Un parser extrae importe, moneda, comercio y dirección (gasto/ingreso).
+2. Cada movimiento pasa por una **pipeline de deduplicación entre fuentes**: si dos apps
+   notifican el mismo cargo (Google Wallet + banco), se fusionan en un solo gasto.
+3. El usuario puede añadir gastos a mano, escanear tickets con la cámara (visión) o
+   compartir fotos a la app; el asistente responde preguntas en español natural.
+
+## Features
+
+- **Captura automática multi-fuente** — Trade Republic, Revolut, Openbank, N26, Google
+  Wallet, PayPal, Wise, Samsung Pay y más; cada notificación registra su veredicto
+  (`✓ capturado`, `⇄ fusionado`, `✗ motivo`) para diagnóstico.
+- **Pagos a plazos (PayPal "Paga en 3 plazos")** — al marcar un gasto como cuota N/3 se
+  generan los plazos pendientes; los cargos posteriores se enlazan solos por importe y
+  fecha, y si no llegan la app pregunta. El correo de PayPal vía **Gmail actúa como fuente
+  provisional** que el cargo bancario sustituye sin duplicar.
+- **Escáner de tickets** — cámara, galería o fotos compartidas → la visión extrae
+  comercio, total e ítems y propone categoría; soporta compartir varias fotos en cola y
+  enviar el original a la papelera tras guardar.
+- **Viajes** — rango de fechas, auto-vinculación de gastos discrecionales al viaje activo,
+  totales por viaje y badge en el historial.
+- **Resumen anual** — totales gastado/ingresado/ahorro, gasto por mes con barras
+  horizontales y donut anual neto por categoría; tocar un mes salta a ese mes.
+- **Asistente IA** — chat con contexto de tus movimientos; cadena de fallback de modelos
+  (OpenRouter `free` → Gemini Flash/Lite) para sobrevivir a los límites de cada free tier.
+- **Dashboard mensual** — resumen, donut por categoría (neto: las devoluciones restan de
+  su categoría), gasto por semana y por comercio, presupuestos con aviso al 80 %/100 %,
+  suscripciones detectadas e insights locales sin IA.
+- **Widget** de pantalla de inicio (Glance), tile de añadir rápido, export/import JSON
+  completo y export CSV, autocompletado de notas con formas canónicas.
 
 ## Arquitectura
 
-MVVM + Clean Architecture ligera:
+MVVM + capa de dominio ligera, 100 % Kotlin:
 
 ```
-NotificationListenerService ──┐
-                              ├──> PaymentCapture ──> Room (SQLite, 100% local)
-Simulador (notif. / directo) ─┘        │
-                                       ▼
-Dashboard / Reglas / Chat (Compose) <─ ViewModel (StateFlow) <─ Repository
-                                                              │
-                                                              └─> Gemini API (solo al preguntar)
+NotificationListenerService ─┐
+Compartir foto / cámara ─────┼─> PaymentCapture ──> Room (SQLite, 100 % local)
+Scanner (visión) / manual ───┘        │                    │
+                                      ▼                    ▼
+        Dashboard · Viajes · Anual · Chat (Compose) <── ViewModel (StateFlow)
+                                                             │
+                                                     Repositories
+                                                             │
+                                       ┌─────────────────────┤
+                                       ▼                     ▼
+                              OpenRouter / Gemini      PatternAnalyzer
+                              (chat + visión)          (insights locales)
 ```
 
-- **UI**: Jetpack Compose (Material 3), Navigation Compose, `StateFlow`
-- **Datos**: Room (`ExpenseEntity`, `MerchantRuleEntity`, `CategoryEntity`), Coroutines + Flow
-- **Captura**: `NotificationListenerService` nativo + pipeline compartida `PaymentCapture`
-- **IA**: Retrofit → `generateContent` de Gemini; contexto = movimientos del mes formateados
-- **Tests**: JUnit sobre el parser de importes
+- **UI**: Jetpack Compose (Material 3, dynamic color), Navigation Compose, `StateFlow`.
+- **Datos**: Room con 20 migraciones explícitas (nunca destructivas), Coroutines + Flow.
+- **Captura**: pipeline compartida `PaymentCapture` — todas las fuentes convergen en las
+  mismas reglas de parseo, dedup, enlace de plazos y auto-vinculación de viajes.
+- **IA**: Retrofit → OpenRouter (chat, fallback a Gemini) y Gemini (visión de tickets).
+- **Tests**: JUnit sobre el parser de notificaciones, planes de plazos y estadísticas.
 
-## Privacidad
+## Decisiones técnicas
 
-- Toda la base de datos vive en el almacenamiento privado de la app (SQLite vía Room).
-- **Nada sale del dispositivo** salvo cuando preguntas en el chat: ahí se envían los movimientos
-  del mes como contexto a Gemini. No se envía nada automáticamente ni en segundo plano.
-- No hay cuentas, no hay analytics, no hay tracking.
+- **NotificationListenerService** y no accesibilidad/scraping: es la única vía oficial
+  para leer notificaciones ajenas, no requiere credenciales bancarias y no depende del
+  layout de cada app.
+- **Deduplicación por ventana temporal** (10 min entre fuentes, 10 días para fuentes
+  provisionales) en vez de IDs transaccionales: las notificaciones no comparten ID entre
+  apps, así que la correlación es importe + moneda + tiempo + ranking de fuente.
+- **Datos 100 % locales**: Room en almacenamiento privado; solo el chat envía contexto
+  (movimientos del mes) al pedirlo explícitamente. Sin analytics ni backend propio.
+- **Migraciones Room explícitas** y conservadoras: la app lleva 20 versiones de schema
+  sobre datos reales sin perder nada; `fallbackToDestructiveMigration` no está permitido.
+- **Fallback de modelos** en vez de vendor lock-in: cada petición recorre una cadena de
+  modelos gratuitos ordenada por capacidad, degradando graceful ante errores de cuota.
 
 ## Setup
 
 1. Clona el repo y abre el proyecto en Android Studio.
-2. Saca una API key gratuita en [Google AI Studio](https://aistudio.google.com/app/apikey).
-3. Añádela a `local.properties` (ya está en `.gitignore`):
+2. Saca una API key gratuita en [OpenRouter](https://openrouter.ai/keys) o
+   [Google AI Studio](https://aistudio.google.com/app/apikey).
+3. Añádela a `local.properties` (gitignored):
 
    ```properties
-   sdk.dir=C:\\Users\\<tu-usuario>\\AppData\\Local\\Android\\Sdk
-   GEMINI_API_KEY=tu_api_key_aqui
+   sdk.dir=C:\Users\<tu-usuario>\AppData\Local\Android\Sdk
+   OPENROUTER_API_KEY=tu_api_key_aqui
+   GEMINI_API_KEY=tu_api_key_aqui   # opcional, fallback
    ```
 
-4. `./gradlew assembleDebug` e instala en el emulador o tu móvil.
+4. `./gradlew assembleDebug` e instala en tu móvil (o descarga el APK de
+   [Releases](../../releases)).
 
 ## Permisos
 
-Al abrir la app verás un banner si falta el **acceso a notificaciones**:
+- **Acceso a notificaciones**: necesario para la captura automática; la app lo pide con
+  un banner que lleva directo al ajuste del sistema.
+- **Fotos** (`READ_MEDIA_IMAGES`): solo para resolver fotos compartidas al escáner y
+  poder enviarlas a la papelera tras guardar el gasto.
+- **Notificaciones** (Android 13+): avisos de captura, plazos y presupuestos.
 
-- Pulsa "Conceder permiso" → te lleva a *Ajustes → Acceso a notificaciones* → activa SpentIA.
-- Para el simulador en modo "notificación real" también hace falta el permiso POST_NOTIFICATIONS
-  (Android 13+); la app lo pide al usarlo.
+## Privacidad
 
-## Cómo probarla
+- Toda la base de datos vive en el almacenamiento privado de la app (SQLite vía Room).
+- **Nada sale del dispositivo** salvo: preguntas al asistente (movimientos del mes como
+  contexto) y análisis de tickets que tú escaneas. Nada automático ni en segundo plano.
+- No hay cuentas, no hay analytics, no hay tracking.
 
-1. Abre la pestaña **Reglas** → añade una regla: clave `REPSOL`, comercio "Repsol", categoría
-   "Gasolina" (o Café, lo que quieras).
-2. En el **Dashboard**, pulsa el botón **+** → elige una notificación de ejemplo:
-   - *Insertar directo*: ejecuta la pipeline de captura sin notificación (siempre funciona).
-   - *Notificación real*: publica una notificación que el propio listener captura (test
-     end-to-end con el permiso concedido).
-3. Verás el gasto aparecer al instante en el resumen, los desgloses y la lista.
-4. Ve a **Asistente** y pregunta: *"¿cuánto llevo gastado este mes?"*
+## Tests y CI
 
-## Stack
+```bash
+./gradlew testDebugUnitTest   # parser, plazos, estadísticas, exportadores
+./gradlew assembleDebug       # APK debug
+```
 
-Kotlin 2.0 · AGP 8.9 · Gradle 8.11 · Jetpack Compose (BOM 2024.12) · Room 2.6 (KSP) ·
-Retrofit 2.11 · Gemini API (`gemini-2.5-flash`) · JUnit 4
+GitHub Actions ejecuta tests + build en cada push y sube el APK como artifact.
 
-## Roadmap
+---
 
-Ver [ROADMAP.md](ROADMAP.md) — Fase 1 (MVP) completada; siguientes fases: analítica y CSV,
-presupuestos y alertas, Material You + CI/CD.
+*Side project real en uso diario — las decisiones y el roadmap viven en
+[ROADMAP.md](ROADMAP.md) y [ISSUES.md](ISSUES.md).*
