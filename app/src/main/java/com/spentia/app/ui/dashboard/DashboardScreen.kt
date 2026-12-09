@@ -114,6 +114,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -1656,27 +1657,45 @@ private fun ExpenseRow(
     }
 }
 
+/**
+ * Campo de nota con autocompletado: al escribir (o enfocar) despliega
+ * las notas existentes que coinciden; un toque rellena el campo. El
+ * popup no es enfocable para no cerrar el teclado.
+ */
 @Composable
-private fun NoteSuggestions(
-    noteText: String,
-    onPick: (String) -> Unit,
-    suggestions: List<String>
+private fun NoteAutocompleteField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    suggestions: List<String>,
+    modifier: Modifier = Modifier
 ) {
     val matches = suggestions
-        .filter { it != noteText }
-        .filter { noteText.isBlank() || it.contains(noteText, ignoreCase = true) }
+        .filter { it != value }
+        .filter { value.isBlank() || it.contains(value, ignoreCase = true) }
         .take(6)
-    if (matches.isEmpty()) return
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.horizontalScroll(rememberScrollState())
-    ) {
-        matches.forEach { s ->
-            FilterChip(
-                selected = false,
-                onClick = { onPick(s) },
-                label = { Text(s) }
-            )
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onValueChange(it); expanded = true },
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) expanded = true }
+        )
+        DropdownMenu(
+            expanded = expanded && matches.isNotEmpty(),
+            onDismissRequest = { expanded = false },
+            properties = PopupProperties(focusable = false)
+        ) {
+            matches.forEach { s ->
+                DropdownMenuItem(
+                    text = { Text(s) },
+                    onClick = { onValueChange(s); expanded = false }
+                )
+            }
         }
     }
 }
@@ -1836,13 +1855,12 @@ private fun EditExpenseDialog(
                             .clickable { pickingDate = true }
                     )
                 }
-                OutlinedTextField(
+                NoteAutocompleteField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    label = { Text("Nota") },
-                    singleLine = true
+                    label = "Nota",
+                    suggestions = noteSuggestions
                 )
-                NoteSuggestions(noteText, { noteText = it }, noteSuggestions)
                 if (chipTrip != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,
@@ -1885,7 +1903,11 @@ private fun EditExpenseDialog(
                         expense?.copy(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
-                            note = noteText.ifBlank { null },
+                            note = noteText.ifBlank { null }?.let {
+                                noteSuggestions.firstOrNull { s ->
+                                    s.equals(it, ignoreCase = true)
+                                } ?: it
+                            },
                             categoryId = selectedCategoryId,
                             timestamp = selectedDateMillis,
                             type = type,
@@ -1897,7 +1919,11 @@ private fun EditExpenseDialog(
                         ) ?: ExpenseEntity(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
-                            note = noteText.ifBlank { null },
+                            note = noteText.ifBlank { null }?.let {
+                                noteSuggestions.firstOrNull { s ->
+                                    s.equals(it, ignoreCase = true)
+                                } ?: it
+                            },
                             categoryId = selectedCategoryId,
                             sourcePackage = source,
                             rawText = null,
@@ -2414,13 +2440,12 @@ private fun TicketConfirmDialog(
                             .clickable { pickingDate = true }
                     )
                 }
-                OutlinedTextField(
+                NoteAutocompleteField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    label = { Text("Nota (opcional)") },
-                    singleLine = true
+                    label = "Nota (opcional)",
+                    suggestions = noteSuggestions
                 )
-                NoteSuggestions(noteText, { noteText = it }, noteSuggestions)
                 if (tripForDate != null && !installmentOn) {
                     FilterChip(
                         selected = effTripId != null,
@@ -2462,7 +2487,11 @@ private fun TicketConfirmDialog(
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null,
                         type,
-                        noteText.trim().ifBlank { null },
+                        noteText.trim().ifBlank { null }?.let {
+                            noteSuggestions.firstOrNull { s ->
+                                s.equals(it, ignoreCase = true)
+                            } ?: it
+                        },
                         effTripId
                     )
                 }

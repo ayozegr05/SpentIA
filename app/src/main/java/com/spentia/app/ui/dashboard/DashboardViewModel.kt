@@ -177,7 +177,14 @@ class DashboardViewModel(
                     it.isNotBlank() &&
                         it != "Escaneado de ticket" && it != "Escaneado de captura"
                 }
-                .distinct()
+                // Una sola forma por nota: "la graciosa"/"LA GRACIOSA"
+                // se muestran como su variante más usada.
+                .groupBy { it.lowercase() }
+                .values
+                .map { variants ->
+                    variants.groupingBy { it }.eachCount()
+                        .maxBy { it.value }.key
+                }
                 .take(12),
             incomeCents = incomeTotal,
             yearSpentCents = thisYear.filter { it.type != "INCOME" }.sumOf { it.amountCents },
