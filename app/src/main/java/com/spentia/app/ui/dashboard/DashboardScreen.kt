@@ -106,8 +106,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -198,6 +200,8 @@ fun DashboardScreen(
     onAddExpenseOpened: () -> Unit = {},
     sharedImages: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {},
+    pendingMonthOffset: Long? = null,
+    onMonthOffsetConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -225,6 +229,14 @@ fun DashboardScreen(
     // no vuelve a saltar hasta reabrir la app; la noti diaria sigue).
     val askedInstallments = remember { mutableSetOf<Long>() }
     var highlightId by remember { mutableStateOf(highlightExpenseId) }
+
+    // Salto "ver ese mes" desde el resumen anual.
+    LaunchedEffect(pendingMonthOffset) {
+        pendingMonthOffset?.let {
+            viewModel.setMonthOffset(it)
+            onMonthOffsetConsumed()
+        }
+    }
 
     // Al entrar desde una notificación de captura: mes actual y sin
     // filtros para que el movimiento seguro está en la lista.
@@ -2018,30 +2030,50 @@ private fun AnnualTeaserCard(
 ) {
     val saved = incomeCents - spentCents
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
+        Box(
+            Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                Icons.Default.BarChart,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp)
-            )
-            Column(Modifier.weight(1f)) {
-                Text("Resumen $year", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Gastado ${formatCents(spentCents)} · " +
-                        (if (saved >= 0) "Ahorro " else "Déficit ") + formatCents(kotlin.math.abs(saved)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF3949AB), Color(0xFF7B1FA2))
+                    )
                 )
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Resumen $year",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    AnnualTeaserCell("Gastado", formatCents(spentCents), Color.White)
+                    AnnualTeaserCell("Ingresado", formatCents(incomeCents), Color(0xFFA5D6A7))
+                    AnnualTeaserCell(
+                        if (saved >= 0) "Ahorro" else "Déficit",
+                        formatCents(kotlin.math.abs(saved)),
+                        if (saved >= 0) Color(0xFFA5D6A7) else Color(0xFFFFAB91)
+                    )
+                }
             }
-            Text("→", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
+    }
+}
+
+@Composable
+private fun AnnualTeaserCell(label: String, value: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFFE8EAF6))
+        Text(
+            value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = color
+        )
     }
 }
 

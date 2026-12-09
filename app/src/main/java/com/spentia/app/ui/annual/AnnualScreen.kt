@@ -1,6 +1,7 @@
 package com.spentia.app.ui.annual
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -178,6 +179,7 @@ private val monthNames = (1..12).map {
 @Composable
 fun AnnualScreen(
     onBack: () -> Unit = {},
+    onOpenMonth: (year: Int, monthIndex: Int) -> Unit = { _, _ -> },
     viewModel: AnnualViewModel = viewModel(factory = AnnualViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -252,7 +254,8 @@ fun AnnualScreen(
                         else -> "${selected.category.name} · gasto por mes"
                     },
                     totalLabel = if (state.selectionIsIncome) "Total cobrado" else "Total gastado",
-                    monthsElapsed = state.monthsElapsed
+                    monthsElapsed = state.monthsElapsed,
+                    onMonthClick = { onOpenMonth(state.year, it) }
                 )
             }
 
@@ -324,7 +327,8 @@ private fun MonthBars(
     color: Color,
     title: String,
     totalLabel: String,
-    monthsElapsed: Int
+    monthsElapsed: Int,
+    onMonthClick: (Int) -> Unit = {}
 ) {
     val max = (months.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val total = months.sum()
@@ -336,7 +340,14 @@ private fun MonthBars(
             Text(title, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             months.forEachIndexed { i, cents ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onMonthClick(i) }
+                        .padding(vertical = 2.dp)
+                ) {
                     Text(
                         monthNames[i],
                         style = MaterialTheme.typography.bodySmall,

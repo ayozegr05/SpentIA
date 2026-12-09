@@ -274,8 +274,15 @@ fun SpentIARoot(
             startDestination = Screen.Dashboard.route,
             modifier = Modifier.padding(padding)
         ) {
-            composable(Screen.Dashboard.route) {
+            composable(Screen.Dashboard.route) { entry ->
+                val pendingMonth by entry.savedStateHandle
+                    .getStateFlow<Long?>("monthOffset", null)
+                    .collectAsState()
                 DashboardScreen(
+                    pendingMonthOffset = pendingMonth,
+                    onMonthOffsetConsumed = {
+                        entry.savedStateHandle["monthOffset"] = null
+                    },
                     onOpenSettings = { navController.navigate(Screen.Ajustes.route) },
                     onOpenTrips = { navController.navigate(Screen.Trips.route) },
                     onOpenAnnual = { navController.navigate(Screen.Annual.route) },
@@ -299,7 +306,18 @@ fun SpentIARoot(
                 TripsScreen(onBack = { navController.popBackStack() })
             }
             composable(Screen.Annual.route) {
-                AnnualScreen(onBack = { navController.popBackStack() })
+                AnnualScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenMonth = { year, monthIndex ->
+                        val offset = java.time.temporal.ChronoUnit.MONTHS.between(
+                            java.time.YearMonth.now(),
+                            java.time.YearMonth.of(year, monthIndex + 1)
+                        )
+                        navController.getBackStackEntry(Screen.Dashboard.route)
+                            .savedStateHandle["monthOffset"] = offset
+                        navController.popBackStack()
+                    }
+                )
             }
             composable(Screen.Ajustes.route) {
                 AjustesScreen(onBack = { navController.popBackStack() })
