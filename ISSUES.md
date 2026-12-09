@@ -5,8 +5,8 @@ y marcando `[x]` conforme se resuelven.
 
 ## 1. Higiene del repo
 
-- [ ] Borrar binarios commiteados: `qr_v27.png`…`qr_v45.png`, `paypal_preview.html`, `spentia_qr.png`, APKs sueltos (`spentia_v32.apk`…)
-- [ ] Añadir `qr_*.png`, `*.apk` (ya está), previews HTML a `.gitignore`
+- [x] Borrar binarios commiteados: `qr_v27.png`…`qr_v45.png`, `paypal_preview.html`, `spentia_qr.png`, APKs sueltos (`spentia_v32.apk`…)
+- [x] Añadir `qr_*.png`, `*.apk` (ya está), previews HTML a `.gitignore`
 
 ## 2. README / presentación
 
@@ -24,7 +24,7 @@ y marcando `[x]` conforme se resuelven.
 
 ## 4. Tests
 
-- [ ] `PaymentCapture` con Room in-memory: dedup entre fuentes, provisional Gmail→banco, absorbIntoConfirmed, palabras ignoradas
+- [x] `PaymentCapture` con Room in-memory (Robolectric): dedup entre fuentes, provisional Gmail→banco, palabras ignoradas, publicidad, vocabulario, noti propia — 13 casos
 - [ ] Cubrir `InstallmentPlans` (ya hay algo) y ampliar `NotificationParser` con textos reales capturados
 - [ ] (Opcional) test de Compose del dashboard o screenshot test
 
