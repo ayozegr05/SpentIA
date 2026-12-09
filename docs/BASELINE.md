@@ -19,11 +19,14 @@ Room v20, 53 `@Test` methods across 7 files) — no drift detected.
 
 ## Reproducible environment
 
-- JDK: `temurin 17` (developed locally on Oracle JDK 17.0.1, CI uses Ubuntu's temurin)
-- Gradle wrapper: `8.11.1`
-- Android Gradle Plugin: `8.12.3` · Kotlin: `2.2.10` · Compose BOM: `2025.09.00`
+- Gradle wrapper: `8.11.1` (its embedded Kotlin `2.0.20` is unrelated to the
+  project's Kotlin plugin version below)
+- Android Gradle Plugin: `8.9.0` · Kotlin: `2.0.21` · KSP: `2.0.21-1.0.27`
+- Compose BOM: `2024.12.01` (resolves Compose UI `1.7.6`, Material3 `1.3.1`)
+- Room `2.6.1` · Dagger Hilt `2.51.1` · Robolectric `4.13` (unit tests)
 - `compileSdk` / `targetSdk` / `minSdk`: `34` / `34` / `26`
-- DI: Dagger Hilt `2.52` via KSP `2.2.10-2.0.2` · Room `2.8.2` · Robolectric `4.16` (unit tests)
+- JDK: local development uses Oracle JDK `17.0.1`; CI is configured for
+  Temurin 17.
 - API keys are provided via `local.properties` / GitHub secrets and are **not**
   required for unit tests or a debug build.
 
@@ -31,28 +34,35 @@ Room v20, 53 `@Test` methods across 7 files) — no drift detected.
 
 | Command | Result | Notes |
 |---|---|---|
-| `./gradlew :app:testDebugUnitTest` | ✅ **53 tests, 0 failures** | Includes `PaymentCaptureTest` (Room in-memory + Robolectric) |
-| `./gradlew :app:assembleDebug` | ✅ APK produced | Unsigned debug build (no release signing configured) |
-| `./gradlew :app:lintDebug` | ❌ **FAIL — 1 error, 42 warnings** | First lint run in project history; CI does not run lint |
+| `./gradlew :app:testDebugUnitTest` | ✅ **53 tests, 0 failures, 0 skipped** | Includes `PaymentCaptureTest` (Room in-memory + Robolectric); reproduced independently in an isolated worktree |
+| `./gradlew :app:assembleDebug` | ✅ APK produced | Unsigned debug build (no release signing configured); builds with no API keys present |
+| `./gradlew :app:lintDebug` | ❌ **FAIL — 1 error + warnings** | First lint run in project history; CI does not run lint |
 
 ### Lint findings (recorded, intentionally not fixed)
 
-- **1 error** — `AddExpenseTileService.kt`: deprecated
-  `TileService#startActivityAndCollapse(Intent)` throws
-  `UnsupportedOperationException` on `targetSdk 34`. The Quick Settings tile
-  needs the `PendingIntent` overload. **Pre-existing functional bug.**
-- **42 warnings** — grouped: `GradleDependency` 18 (outdated dependencies),
-  `UseKtx` 10, `IconLauncherShape` 5, `MonochromeLauncherIcon` 2,
-  `UnusedResources` 2, `UnusedAttribute` 2, `OldTargetApi` 1 (targetSdk 34 vs
-  current), `SelectedPhotoAccess` 1, `ObsoleteSdkInt` 1.
+- **1 error** — `AddExpenseTileService.kt`:
+  `StartActivityAndCollapseDeprecated`. The tile already dispatches correctly
+  by API level: `PendingIntent` overload on API 34+, the deprecated `Intent`
+  overload only below API 34. **The error is a static-analysis finding on the
+  legacy branch — the version guard prevents invoking it on Android 14+, so
+  no functional defect has been demonstrated** (no on-device smoke test has
+  been run either way).
+- **Warning counts are environment-dependent.** Local run: **42 warnings**
+  (18 `GradleDependency`, 10 `UseKtx`, 5 `IconLauncherShape`, 2 `UnusedResources`,
+  2 `UnusedAttribute`, 2 `MonochromeLauncherIcon`, 1 `SelectedPhotoAccess`,
+  1 `OldTargetApi`, 1 `ObsoleteSdkInt`). Independent isolated run: **40
+  warnings + 13 informational**. `GradleDependency` results vary with the
+  version metadata available to each environment — the count is indicative,
+  not stable.
 
 ## CI status
 
-`.github/workflows/android-ci.yml` runs on every push to `main`:
+`.github/workflows/android-ci.yml` runs on **push to `main` and on every
+pull request**:
 
 - ✅ `testDebugUnitTest` — executed
 - ✅ `assembleDebug` — executed
-- ❌ `lintDebug` — **not executed** (why the tile error went unnoticed)
+- ❌ `lintDebug` — **not executed** (why the lint error went unnoticed)
 - ❌ No instrumented tests, no coverage report, no lint baseline
 
 Coverage is **not measured** — test numbers above are method counts, not
@@ -77,7 +87,10 @@ commit modifies application behaviour.
 ## Known limitations
 
 - Lint HTML report lives under `app/build/reports/` (build output, not tracked).
-- `:app:lintDebug` currently fails the build if added to CI until the error is
-  fixed or a lint baseline file is adopted.
-- No automated check for `PendingIntent` correctness on device; the tile defect
-  was identified statically.
+- `:app:lintDebug` currently fails the build if added to CI until the
+  `StartActivityAndCollapseDeprecated` finding is resolved or a lint baseline
+  file is adopted.
+- Lint `GradleDependency` counts are not reproducible across environments
+  (network/cache dependent).
+- No device or emulator smoke test exists for the Quick Settings tile; the
+  lint error is resolved as a static finding only.
