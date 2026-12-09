@@ -34,6 +34,12 @@ y marcando `[x]` conforme se resuelven.
 - [ ] ProGuard/R8 + `minifyEnabled` en release
 - [ ] Release automático: push de tag `vN` → CI construye, firma y publica GitHub Release (adiós a subir APK a mano)
 
+## 5b. Pendientes de verificación en dispositivo
+
+- [ ] Probar el Quick Settings tile en un móvil con Android stock (o capa que
+      permita tiles de terceros). Verificado en emulador Pixel 7 Pro API 34;
+      en vivo OriginOS los tiles de terceros no se pueden añadir (limitación OEM).
+
 ## 6. Internacionalización (opcional)
 
 - [ ] README bilingüe
