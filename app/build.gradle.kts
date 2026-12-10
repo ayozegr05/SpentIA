@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.zip.ZipFile
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -25,25 +26,38 @@ android {
         versionName = "2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField(
-            "String",
-            "GEMINI_API_KEY",
-            "\"${localProperties.getProperty("GEMINI_API_KEY", "")}\""
-        )
-        buildConfigField(
-            "String",
-            "OPENROUTER_API_KEY",
-            "\"${localProperties.getProperty("OPENROUTER_API_KEY", "")}\""
-        )
+        // Defaults are empty; the debug build type injects real keys from
+        // local.properties, so `dist`/`release` artifacts never embed them.
+        buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+        buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
     }
 
     buildTypes {
+        debug {
+            buildConfigField(
+                "String",
+                "GEMINI_API_KEY",
+                "\"${localProperties.getProperty("GEMINI_API_KEY", "")}\""
+            )
+            buildConfigField(
+                "String",
+                "OPENROUTER_API_KEY",
+                "\"${localProperties.getProperty("OPENROUTER_API_KEY", "")}\""
+            )
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // Distributable variant: identical to debug but API keys are always
+        // empty, even when local.properties defines them.
+        create("dist") {
+            initWith(getByName("debug"))
+            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
         }
     }
     compileOptions {
@@ -110,4 +124,36 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Fails the build if the distributable APK embeds an API key pattern.
+// Scans every decompressed APK entry; patterns cover the providers this app
+// has integrated (OpenRouter, Google AI) plus common formats.
+tasks.register("verifyDistHasNoSecrets") {
+    description = "Scans the dist APK for embedded API key patterns"
+    val apk = layout.buildDirectory.file("outputs/apk/dist/app-dist.apk")
+    inputs.file(apk)
+    doLast {
+        val patterns = listOf(
+            Regex("sk-or-[A-Za-z0-9_-]{16,}"),
+            Regex("AIza[0-9A-Za-z_-]{20,}"),
+            Regex("sk-ant-[A-Za-z0-9_-]{16,}"),
+            Regex("sk-proj-[A-Za-z0-9_-]{16,}")
+        )
+        ZipFile(apk.get().asFile).use { zip ->
+            for (entry in zip.entries()) {
+                if (entry.isDirectory || entry.size > 50_000_000) continue
+                val text = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                for (p in patterns) {
+                    require(!p.containsMatchIn(text)) {
+                        "API key pattern found in ${entry.name} inside app-dist.apk"
+                    }
+                }
+            }
+        }
+        println("verifyDistHasNoSecrets: app-dist.apk is clean")
+    }
+}
+tasks.configureEach {
+    if (name == "assembleDist") finalizedBy("verifyDistHasNoSecrets")
 }

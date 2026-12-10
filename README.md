@@ -105,6 +105,21 @@ Scanner (visión) / manual ───┘        │                    │
 4. `./gradlew assembleDebug` e instala en tu móvil (o descarga el APK de
    [Releases](../../releases)).
 
+### Builds de distribución
+
+`assembleDebug` embeds the keys from `local.properties` into `BuildConfig` —
+fine for your own device, never for sharing. For a distributable APK use:
+
+```bash
+./gradlew :app:assembleDist   # produces app-dist.apk with NO embedded keys
+```
+
+The `dist` variant is identical to `debug` except keys are always empty, even
+when `local.properties` defines them. Without a key the assistant shows a
+clear "missing API key" message instead of calling any provider.
+`verifyDistHasNoSecrets` runs automatically after `assembleDist` and fails the
+build if an API-key pattern is found inside the APK.
+
 ## Permisos
 
 - **Acceso a notificaciones**: necesario para la captura automática; la app lo pide con
@@ -124,10 +139,12 @@ Scanner (visión) / manual ───┘        │                    │
 
 ```bash
 ./gradlew testDebugUnitTest   # parser, plazos, estadísticas, exportadores
-./gradlew assembleDebug       # APK debug
+./gradlew lintDebug           # análisis estático (también corre en CI)
+./gradlew assembleDist        # APK distribuible sin claves (verificado)
 ```
 
-GitHub Actions ejecuta tests + build en cada push y sube el APK como artifact.
+GitHub Actions ejecuta tests + lint + `assembleDist` en cada push y PR, y sube
+el APK distribuible como artifact.
 
 ---
 
