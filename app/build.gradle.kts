@@ -52,10 +52,13 @@ android {
                 "proguard-rules.pro"
             )
         }
-        // Distributable variant: identical to debug but API keys are always
-        // empty, even when local.properties defines them.
+        // Distributable variant: API keys are always empty, even when
+        // local.properties defines them. Not debuggable. Still signed with
+        // the debug certificate for now — this is a TEST build, not a
+        // production release.
         create("dist") {
             initWith(getByName("debug"))
+            isDebuggable = false
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
         }

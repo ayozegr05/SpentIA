@@ -108,17 +108,21 @@ Scanner (visión) / manual ───┘        │                    │
 ### Builds de distribución
 
 `assembleDebug` embeds the keys from `local.properties` into `BuildConfig` —
-fine for your own device, never for sharing. For a distributable APK use:
+that APK is **private development only** and must never be shared or uploaded.
+For a shareable APK use:
 
 ```bash
 ./gradlew :app:assembleDist   # produces app-dist.apk with NO embedded keys
 ```
 
-The `dist` variant is identical to `debug` except keys are always empty, even
-when `local.properties` defines them. Without a key the assistant shows a
-clear "missing API key" message instead of calling any provider.
-`verifyDistHasNoSecrets` runs automatically after `assembleDist` and fails the
-build if an API-key pattern is found inside the APK.
+The `dist` variant has keys permanently empty, even when `local.properties`
+defines them, and is **not debuggable**. Without a key the assistant is
+disabled and shows a clear "missing API key" message instead of calling any
+provider. `verifyDistHasNoSecrets` runs automatically after `assembleDist`
+and fails the build if an API-key pattern is found inside the APK.
+
+> `app-dist.apk` is still signed with the Android **debug** certificate — it
+> is a distributable test build, not a signed production release.
 
 ## Permisos
 
