@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.spentia.app.ui.dashboard.MonthTotal
 import com.spentia.app.ui.theme.ExpenseRed
 import com.spentia.app.ui.util.formatCents
+import com.spentia.app.ui.util.formatCentsShort
 
 /**
  * Barras de gasto por semana del mes, dibujadas con Canvas
@@ -57,7 +58,7 @@ fun WeeklyBarChart(
                 verticalArrangement = Arrangement.Bottom
             ) {
                 Text(
-                    formatCents(cents),
+                    formatCentsShort(cents),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -118,7 +119,7 @@ fun MonthlyBarChart(
                 verticalArrangement = Arrangement.Bottom
             ) {
                 Text(
-                    formatCents(month.totalCents),
+                    formatCentsShort(month.totalCents),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (selected) selectedColor
                         else MaterialTheme.colorScheme.onSurfaceVariant
