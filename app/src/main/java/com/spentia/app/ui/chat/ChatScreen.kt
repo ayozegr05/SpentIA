@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.widget.Toast
+import com.spentia.app.ui.util.boldMarkdown
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,7 +142,7 @@ private fun MessageBubble(message: ChatMessage) {
                 )
         ) {
             Text(
-                text = message.text,
+                text = boldMarkdown(message.text),
                 modifier = Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodyMedium
             )
