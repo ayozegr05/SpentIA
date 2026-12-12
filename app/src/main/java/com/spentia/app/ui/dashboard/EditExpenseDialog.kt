@@ -97,9 +97,11 @@ internal fun EditExpenseDialog(
     // con el chip (off por defecto); ingresos y plazos nunca enlazan.
     val effPayMethod =
         if (installmentOn || source == "paypal") "PayPal" else expense?.payMethod
+    val isInstallment = installmentOn ||
+        expense?.installmentNo != null || expense?.installmentPlanId != null
     val tripExclusion = when {
         type == ExpenseType.INCOME -> TripLinker.Exclusion.INCOME
-        installmentOn -> TripLinker.Exclusion.INSTALLMENT
+        isInstallment -> TripLinker.Exclusion.INSTALLMENT
         effPayMethod.equals("PayPal", ignoreCase = true) ->
             TripLinker.Exclusion.PAYPAL
         merchantText.trim().lowercase() in recurringMerchants ->
@@ -267,7 +269,24 @@ internal fun EditExpenseDialog(
                                 }
                             }
                         )
-                        Text("Incluir en viaje")
+                        Column {
+                            Text("Incluir en viaje")
+                            if (tripOverridable) {
+                                Text(
+                                    if (tripExclusion ==
+                                        TripLinker.Exclusion.PAYPAL
+                                    ) {
+                                        "No se enlaza automáticamente: PayPal"
+                                    } else {
+                                        "No se enlaza automáticamente: " +
+                                            "comercio recurrente"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                     if (tripChecked) {
                         ExposedDropdownMenuBox(
@@ -283,21 +302,6 @@ internal fun EditExpenseDialog(
                                     ExposedDropdownMenuDefaults
                                         .TrailingIcon(tripMenuOpen)
                                 },
-                                supportingText = if (tripOverridable) {
-                                    {
-                                        Text(
-                                            if (tripExclusion ==
-                                                TripLinker.Exclusion.PAYPAL
-                                            ) {
-                                                "Excluido automáticamente: " +
-                                                    "PayPal"
-                                            } else {
-                                                "Excluido automáticamente: " +
-                                                    "comercio recurrente"
-                                            }
-                                        )
-                                    }
-                                } else null,
                                 modifier = Modifier
                                     .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                     .fillMaxWidth()

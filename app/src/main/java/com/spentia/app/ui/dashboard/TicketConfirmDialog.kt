@@ -271,7 +271,24 @@ internal fun TicketConfirmDialog(
                                 }
                             }
                         )
-                        Text("Incluir en viaje")
+                        Column {
+                            Text("Incluir en viaje")
+                            if (tripOverridable) {
+                                Text(
+                                    if (tripExclusion ==
+                                        TripLinker.Exclusion.PAYPAL
+                                    ) {
+                                        "No se enlaza automáticamente: PayPal"
+                                    } else {
+                                        "No se enlaza automáticamente: " +
+                                            "comercio recurrente"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                     if (tripChecked) {
                         ExposedDropdownMenuBox(
@@ -287,21 +304,6 @@ internal fun TicketConfirmDialog(
                                     ExposedDropdownMenuDefaults
                                         .TrailingIcon(tripMenuOpen)
                                 },
-                                supportingText = if (tripOverridable) {
-                                    {
-                                        Text(
-                                            if (tripExclusion ==
-                                                TripLinker.Exclusion.PAYPAL
-                                            ) {
-                                                "Excluido automáticamente: " +
-                                                    "PayPal"
-                                            } else {
-                                                "Excluido automáticamente: " +
-                                                    "comercio recurrente"
-                                            }
-                                        )
-                                    }
-                                } else null,
                                 modifier = Modifier
                                     .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                     .fillMaxWidth()
