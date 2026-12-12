@@ -311,16 +311,18 @@ class DashboardViewModel @Inject constructor(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
         // Si la fecha nueva ya no cae dentro de su viaje, se desvincula;
-        // y si dejó de ser elegible sin marca manual, también (los enlaces
-        // manuales sobreviven mientras sigan dentro de las fechas).
+        // y si dejó de ser elegible sin marca manual, también — salvo el
+        // enlace legado cuya selección el usuario no tocó (se conserva).
+        // Ingresos y plazos nunca se mantienen, ni con marca manual.
         if (merged.tripId != null) {
             val activeTrip = db.tripDao().activeAt(merged.timestamp)?.id
-            val excluded = TripLinker.exclusionReason(
-                merged, TripLinker.recurringMerchants(db)
-            ) != null
-            if (activeTrip != merged.tripId || (excluded && !merged.tripManual)) {
-                merged = merged.copy(tripId = null, tripManual = false)
-            }
+            val unchangedSelection = merged.tripId == current?.tripId &&
+                merged.tripManual == (current?.tripManual ?: false)
+            val keep = TripLinker.keepLink(
+                merged, activeTrip, unchangedSelection,
+                TripLinker.recurringMerchants(db)
+            )
+            if (!keep) merged = merged.copy(tripId = null, tripManual = false)
         } else {
             merged = merged.copy(tripManual = false)
         }
@@ -351,7 +353,13 @@ class DashboardViewModel @Inject constructor(
 
     /** Gasto nuevo: abre plan si se marcó plazo, si no busca su plazo pendiente. */
     private suspend fun addAndLink(expense: ExpenseEntity, chargeDay: Int? = null) {
-        val saved = expense.copy(id = expenseRepository.add(expense))
+        // Aplica la regla de enlace en la escritura, no solo en la UI:
+        // ingresos/plazos nunca se enlazan; PayPal/recurrente solo con
+        // marca manual expresa.
+        val clean = TripLinker.normalizeNewLink(
+            expense, TripLinker.recurringMerchants(db)
+        )
+        val saved = clean.copy(id = expenseRepository.add(clean))
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)
         SpentIAWidget.updateAll(context)

@@ -55,6 +55,10 @@ class MigrationTest {
                     "`categoryId` INTEGER NOT NULL, `enabled` INTEGER NOT NULL)"
             )
             sql.execSQL(
+                "CREATE INDEX index_merchant_rules_keyword " +
+                    "ON merchant_rules (keyword)"
+            )
+            sql.execSQL(
                 "CREATE TABLE categories (" +
                     "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
                     "`name` TEXT NOT NULL, `icon` TEXT NOT NULL, " +

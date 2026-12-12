@@ -33,6 +33,46 @@ object TripLinker {
     fun isOverridable(reason: Exclusion?): Boolean =
         reason == Exclusion.PAYPAL || reason == Exclusion.RECURRING
 
+    /**
+     * ¿Sobrevive un enlace existente a un viaje? Reglas:
+     * - si la fecha ya no cae dentro del viaje → no;
+     * - ingresos y plazos → nunca, ni siquiera con `tripManual = true`
+     *   recibido por error;
+     * - PayPal/recurrente → solo con marca manual, o si es un enlace
+     *   legado cuya selección el usuario no cambió explícitamente
+     *   (`unchangedSelection`);
+     * - elegible → sí.
+     *
+     * `coveringTripId` debe ser el id del viaje que cubre la fecha del
+     * gasto (null si ninguno lo cubre).
+     */
+    fun keepLink(
+        e: ExpenseEntity,
+        coveringTripId: Long?,
+        unchangedSelection: Boolean,
+        recurring: Set<String>
+    ): Boolean {
+        if (e.tripId == null || coveringTripId != e.tripId) return false
+        val reason = exclusionReason(e, recurring) ?: return true
+        return isOverridable(reason) && (e.tripManual || unchangedSelection)
+    }
+
+    /**
+     * Normaliza el enlace de un gasto nuevo antes de persistirlo:
+     * ingresos y plazos nunca se enlazan (la marca manual no los
+     * habilita); PayPal/recurrente solo si viene con marca manual; un
+     * gasto elegible conserva el enlace y la marca queda limpia.
+     */
+    fun normalizeNewLink(e: ExpenseEntity, recurring: Set<String>): ExpenseEntity {
+        if (e.tripId == null) return e.copy(tripManual = false)
+        val reason = exclusionReason(e, recurring)
+        return when {
+            reason == null -> e.copy(tripManual = false)
+            isOverridable(reason) && e.tripManual -> e
+            else -> e.copy(tripId = null, tripManual = false)
+        }
+    }
+
     private fun isEligible(e: ExpenseEntity, recurring: Set<String>): Boolean =
         exclusionReason(e, recurring) == null
 
@@ -53,8 +93,10 @@ object TripLinker {
      * caen dentro de su rango y cumplen la regla (los que ya tenían otro
      * viaje no se tocan). Y los que quedaron vinculados pero ya no cumplen
      * (fecha fuera del nuevo rango, convertidos en plazo...): se
-     * desvinculan — salvo las inclusiones manuales, que se conservan
-     * mientras sigan dentro de las fechas.
+     * desvinculan — salvo las inclusiones manuales de exclusiones
+     * overridables (PayPal/recurrente), que se conservan mientras sigan
+     * dentro de las fechas. Ingresos y plazos se desvinculan siempre,
+     * aunque llegaran marcados como manuales.
      */
     suspend fun backfill(db: SpentIADatabase, trip: TripEntity) {
         val expenses = db.expenseDao().getAll()
@@ -71,9 +113,17 @@ object TripLinker {
         expenses
             .filter {
                 it.tripId == trip.id &&
-                    (it.timestamp !in trip.startDate..trip.endDate ||
-                        (!it.tripManual && !isEligible(it, recurring)))
+                    !keepLink(
+                        it,
+                        coveringTripId =
+                            if (it.timestamp in trip.startDate..trip.endDate) trip.id
+                            else null,
+                        unchangedSelection = false,
+                        recurring = recurring
+                    )
             }
-            .forEach { db.expenseDao().update(it.copy(tripId = null)) }
+            .forEach {
+                db.expenseDao().update(it.copy(tripId = null, tripManual = false))
+            }
     }
 }

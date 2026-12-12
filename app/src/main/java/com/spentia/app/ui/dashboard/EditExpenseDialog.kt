@@ -80,7 +80,11 @@ internal fun EditExpenseDialog(
     var expanded by remember { mutableStateOf(false) }
     var tripId by remember { mutableStateOf(expense?.tripId) }
     var tripOff by remember { mutableStateOf(false) }
-    var tripForced by remember { mutableStateOf(expense?.tripManual == true) }
+    // El chip muestra el estado real del enlace: un enlace legado
+    // (tripManual = false) también aparece seleccionado para que
+    // editar otros campos no lo desvincule sin acción explícita.
+    var tripForced by remember { mutableStateOf(expense?.tripId != null) }
+    var tripToggled by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
@@ -106,7 +110,11 @@ internal fun EditExpenseDialog(
         tripOverridable -> if (tripForced) chipTrip?.id else null
         else -> tripId ?: if (tripOff) null else chipTrip?.id
     }
-    val effTripManual = tripOverridable && effTripId != null
+    // Un enlace legado no se "convierte" en manual hasta que el usuario
+    // cambia la selección expresamente (tripToggled); los enlaces ya
+    // manuales lo siguen siendo.
+    val effTripManual = tripOverridable && effTripId != null &&
+        (tripToggled || expense?.tripManual == true)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -249,7 +257,10 @@ internal fun EditExpenseDialog(
                     }
                     FilterChip(
                         selected = tripForced,
-                        onClick = { tripForced = !tripForced },
+                        onClick = {
+                            tripForced = !tripForced
+                            tripToggled = true
+                        },
                         label = { Text("✈ ${chipTrip.name} · $reason") }
                     )
                 }

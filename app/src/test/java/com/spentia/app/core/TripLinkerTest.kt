@@ -9,6 +9,7 @@ import com.spentia.app.data.repository.TripRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -210,6 +211,29 @@ class TripLinkerTest {
     }
 
     @Test
+    fun `backfill desvincula ingreso y plazo aunque lleguen con marca manual`() = runBlocking {
+        // tripManual=true must never rescue a link for INCOME or
+        // installments — the override only applies to PayPal/recurring.
+        val manualIncome = db.expenseDao().insert(
+            expense(
+                "Nómina", 150_000, 2025, 12, 5,
+                type = ExpenseType.INCOME, tripId = tripId, tripManual = true
+            )
+        )
+        val manualInst = db.expenseDao().insert(
+            expense(
+                "Electro Tienda", 9_000, 2025, 12, 5,
+                installmentNo = 1, tripId = tripId, tripManual = true
+            )
+        )
+        TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
+        assertNull(db.expenseDao().getById(manualIncome)?.tripId)
+        assertFalse(db.expenseDao().getById(manualIncome)!!.tripManual)
+        assertNull(db.expenseDao().getById(manualInst)?.tripId)
+        assertFalse(db.expenseDao().getById(manualInst)!!.tripManual)
+    }
+
+    @Test
     fun `crear el viaje via repositorio dispara el backfill`() = runBlocking {
         val newTripId = tripRepo.add(
             TripEntity(name = "Otro Dic", startDate = ts(2025, 12, 1), endDate = ts(2025, 12, 12))
@@ -272,5 +296,91 @@ class TripLinkerTest {
         // being recurring because its one-off differs >20% in amount.
         val candidate = expense("CinePlus", 4_000, 2025, 12, 6)
         assertEquals(tripId, TripLinker.autoTripId(db, candidate))
+    }
+
+    // ---- keepLink: does an existing link survive an edit/backfill ----
+
+    @Test
+    fun `keepLink conserva el legado overridable si la seleccion no cambio`() {
+        // Legacy PayPal link (tripManual=false), still inside the trip:
+        // editing other fields must not unlink it.
+        val legacy = expense(
+            "Online Shop", 2_100, 2025, 12, 6,
+            payMethod = "PayPal", tripId = tripId
+        )
+        assertTrue(TripLinker.keepLink(legacy, tripId, true, emptySet()))
+        // An explicit selection change (or backfill) does unlink it.
+        assertFalse(TripLinker.keepLink(legacy, tripId, false, emptySet()))
+        // Outside the trip's dates the link never survives.
+        assertFalse(TripLinker.keepLink(legacy, null, true, emptySet()))
+        assertFalse(TripLinker.keepLink(legacy, otherTripId, true, emptySet()))
+    }
+
+    @Test
+    fun `keepLink nunca conserva ingreso ni plazo aun con marca manual`() {
+        val income = expense(
+            "Nómina", 1_000, 2025, 12, 6,
+            type = ExpenseType.INCOME, tripId = tripId, tripManual = true
+        )
+        assertFalse(TripLinker.keepLink(income, tripId, true, emptySet()))
+        val inst = expense(
+            "Electro Tienda", 1_000, 2025, 12, 6,
+            installmentNo = 2, tripId = tripId, tripManual = true
+        )
+        assertFalse(TripLinker.keepLink(inst, tripId, true, emptySet()))
+    }
+
+    @Test
+    fun `keepLink conserva manual override y elegibles`() {
+        val manual = expense(
+            "Reserva PayPal", 4_200, 2025, 12, 6,
+            payMethod = "PayPal", tripId = tripId, tripManual = true
+        )
+        assertTrue(TripLinker.keepLink(manual, tripId, false, emptySet()))
+        val eligible = expense("Tasca", 2_000, 2025, 12, 6, tripId = tripId)
+        assertTrue(TripLinker.keepLink(eligible, tripId, false, emptySet()))
+    }
+
+    // ---- normalizeNewLink: persistence-level enforcement on writes ----
+
+    @Test
+    fun `normalizeNewLink permite override y elimina lo no enlazable`() {
+        // PayPal + manual flag → link kept.
+        val paypal = expense(
+            "Online Shop", 2_100, 2025, 12, 6,
+            payMethod = "PayPal", tripId = tripId, tripManual = true
+        )
+        assertEquals(tripId, TripLinker.normalizeNewLink(paypal, emptySet()).tripId)
+        // PayPal without the flag → never linked.
+        assertNull(
+            TripLinker.normalizeNewLink(
+                paypal.copy(tripManual = false), emptySet()
+            ).tripId
+        )
+        // Income / installments → never linked even with the flag on.
+        val income = expense(
+            "Nómina", 1_000, 2025, 12, 6,
+            type = ExpenseType.INCOME, tripId = tripId, tripManual = true
+        )
+        TripLinker.normalizeNewLink(income, emptySet()).also {
+            assertNull(it.tripId)
+            assertFalse(it.tripManual)
+        }
+        val inst = expense(
+            "Electro Tienda", 1_000, 2025, 12, 6,
+            installmentPlanId = 9, tripId = tripId, tripManual = true
+        )
+        TripLinker.normalizeNewLink(inst, emptySet()).also {
+            assertNull(it.tripId)
+            assertFalse(it.tripManual)
+        }
+        // Eligible keeps the link; the manual flag is meaningless there.
+        val eligible = expense(
+            "Tasca", 2_000, 2025, 12, 6, tripId = tripId, tripManual = true
+        )
+        TripLinker.normalizeNewLink(eligible, emptySet()).also {
+            assertEquals(tripId, it.tripId)
+            assertFalse(it.tripManual)
+        }
     }
 }
