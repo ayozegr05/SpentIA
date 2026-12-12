@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.parser.NotificationParser
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
@@ -54,10 +55,11 @@ internal fun TicketConfirmDialog(
     analysis: TicketAnalysis,
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
+    recurringMerchants: Set<String> = emptySet(),
     remainingCount: Int = 0,
     noteSuggestions: List<String> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?) -> Unit
+    onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?, tripManual: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
@@ -108,12 +110,28 @@ internal fun TicketConfirmDialog(
     var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
     var tripOff by remember { mutableStateOf(false) }
+    var tripForced by remember { mutableStateOf(false) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
     val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
-    val effTripId =
-        if (!installmentOn && !tripOff) tripForDate?.id else null
+    // Motivo de exclusión automática: PayPal/recurrente se puede forzar
+    // con el chip (off por defecto); ingresos y plazos nunca enlazan.
+    val tripExclusion = when {
+        type == ExpenseType.INCOME -> TripLinker.Exclusion.INCOME
+        installmentOn -> TripLinker.Exclusion.INSTALLMENT
+        source == "paypal" -> TripLinker.Exclusion.PAYPAL
+        merchant.trim().lowercase() in recurringMerchants ->
+            TripLinker.Exclusion.RECURRING
+        else -> null
+    }
+    val tripOverridable = TripLinker.isOverridable(tripExclusion)
+    val effTripId = when {
+        tripExclusion != null && !tripOverridable -> null
+        tripOverridable -> if (tripForced) tripForDate?.id else null
+        else -> if (!tripOff) tripForDate?.id else null
+    }
+    val effTripManual = tripOverridable && effTripId != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -219,11 +237,23 @@ internal fun TicketConfirmDialog(
                     label = "Nota (opcional)",
                     suggestions = noteSuggestions
                 )
-                if (tripForDate != null && !installmentOn) {
+                if (tripForDate != null && tripExclusion == null) {
                     FilterChip(
                         selected = effTripId != null,
                         onClick = { tripOff = !tripOff },
                         label = { Text("✈ ${tripForDate.name}") }
+                    )
+                }
+                if (tripForDate != null && tripOverridable) {
+                    val reason = if (tripExclusion == TripLinker.Exclusion.PAYPAL) {
+                        "excluido: PayPal"
+                    } else {
+                        "comercio recurrente"
+                    }
+                    FilterChip(
+                        selected = tripForced,
+                        onClick = { tripForced = !tripForced },
+                        label = { Text("✈ ${tripForDate.name} · $reason") }
                     )
                 }
                 if (source == "paypal" && type == ExpenseType.EXPENSE) {
@@ -265,7 +295,8 @@ internal fun TicketConfirmDialog(
                                 s.equals(it, ignoreCase = true)
                             } ?: it
                         },
-                        effTripId
+                        effTripId,
+                        effTripManual
                     )
                 }
             }) { Text("Guardar") }

@@ -117,6 +117,9 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val recurringMerchants = remember(state.recurring) {
+        state.recurring.mapTo(mutableSetOf()) { it.merchant.trim().lowercase() }
+    }
     val context = LocalContext.current
 
     var listenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
@@ -680,6 +683,7 @@ fun DashboardScreen(
             expense = null,
             categories = state.categoryList,
             trips = state.trips,
+            recurringMerchants = recurringMerchants,
             noteSuggestions = state.noteSuggestions,
             onDismiss = { showAddExpense = false },
             onSave = { entity, chargeDay ->
@@ -709,6 +713,7 @@ fun DashboardScreen(
             expense = expense,
             categories = state.categoryList,
             trips = state.trips,
+            recurringMerchants = recurringMerchants,
             noteSuggestions = state.noteSuggestions,
             onDismiss = { editingExpense = null },
             onSave = { updated, chargeDay ->
@@ -824,7 +829,8 @@ fun DashboardScreen(
         chargeDay: Int? = null,
         type: String = ExpenseType.EXPENSE,
         note: String? = null,
-        tripId: Long? = null
+        tripId: Long? = null,
+        tripManual: Boolean = false
     ) {
         viewModel.saveTicketExpense(
             merchant, cents, currency, categoryId, timestamp,
@@ -833,7 +839,8 @@ fun DashboardScreen(
             installmentNo = installmentNo,
             chargeDay = chargeDay,
             type = type,
-            tripId = tripId
+            tripId = tripId,
+            tripManual = tripManual
         )
         val monthDiff = ChronoUnit.MONTHS.between(
             YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())),
@@ -849,6 +856,7 @@ fun DashboardScreen(
             analysis = analysis,
             categories = state.categoryList,
             trips = state.trips,
+            recurringMerchants = recurringMerchants,
             remainingCount = pendingImageUris.size,
             noteSuggestions = state.noteSuggestions,
             onDismiss = {
@@ -856,7 +864,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 advanceImageQueue()
             },
-            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note, tripId ->
+            onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note, tripId, tripManual ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
                 scannedAnalysis = null
@@ -866,13 +874,13 @@ fun DashboardScreen(
                         pendingDupSave = {
                             performTicketSave(
                                 merchant, cents, currency, categoryId,
-                                timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId
+                                timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId, tripManual
                             )
                         }
                     } else {
                         performTicketSave(
                             merchant, cents, currency, categoryId,
-                            timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId
+                            timestamp, source, imageUri, installmentNo, chargeDay, type, note, tripId, tripManual
                         )
                     }
                 }

@@ -20,7 +20,11 @@ data class ExpenseEntity(
     val installmentPlanId: Long? = null,
     val installmentNo: Int? = null,
     val installmentTotal: Int? = null,
-    val tripId: Long? = null
+    val tripId: Long? = null,
+    // true = the user deliberately linked this movement to the trip even
+    // though automatic rules exclude it (PayPal, recurring merchant).
+    // Legacy links keep false until deliberately edited.
+    val tripManual: Boolean = false
 )
 
 object ExpenseType {

@@ -53,7 +53,8 @@ class TripLinkerTest {
         tripId: Long? = null,
         payMethod: String? = null,
         installmentPlanId: Long? = null,
-        installmentNo: Int? = null
+        installmentNo: Int? = null,
+        tripManual: Boolean = false
     ) = ExpenseEntity(
         amountCents = cents,
         merchant = merchant,
@@ -66,7 +67,8 @@ class TripLinkerTest {
         payMethod = payMethod,
         installmentPlanId = installmentPlanId,
         installmentNo = installmentNo,
-        tripId = tripId
+        tripId = tripId,
+        tripManual = tripManual
     )
 
     @Before
@@ -117,6 +119,17 @@ class TripLinkerTest {
             // Assigned to THIS trip but outside its range — gets unlinked.
             "staleLink" to expense(
                 "Souvenir", 900, 2025, 12, 20, tripId = tripId
+            ),
+            // Manual override: PayPal charge deliberately included in the
+            // trip — survives backfill while inside the dates.
+            "manualPayPal" to expense(
+                "Reserva PayPal", 4_200, 2025, 12, 6,
+                payMethod = "PayPal", tripId = tripId, tripManual = true
+            ),
+            // Manual override outside the trip range — still unlinked.
+            "manualOutside" to expense(
+                "Reserva PayPal", 1_100, 2025, 12, 20,
+                payMethod = "PayPal", tripId = tripId, tripManual = true
             )
         )
         fixtures.forEach { (key, e) -> ids[key] = db.expenseDao().insert(e) }
@@ -170,6 +183,30 @@ class TripLinkerTest {
     fun `backfill desvincula lo que ya no cumple fecha o elegibilidad`() = runBlocking {
         TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
         assertNull(tripOf("staleLink"))
+    }
+
+    @Test
+    fun `backfill respeta el override manual dentro de las fechas`() = runBlocking {
+        TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
+        // PayPal would never be auto-linked, but a deliberate manual
+        // link inside the range survives the unlink pass.
+        assertEquals(tripId, tripOf("manualPayPal"))
+        // Outside the range the override is unlinked like anything else.
+        assertNull(tripOf("manualOutside"))
+    }
+
+    @Test
+    fun `enlace legado sin marca manual si se desvincula al perder elegibilidad`() = runBlocking {
+        // Legacy link (tripManual = false) on an ineligible expense:
+        // treated like an automatic link and unlinked by backfill.
+        val legacy = db.expenseDao().insert(
+            expense(
+                "Online Shop", 2_600, 2025, 12, 7,
+                payMethod = "PayPal", tripId = tripId
+            )
+        )
+        TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
+        assertNull(db.expenseDao().getById(legacy)?.tripId)
     }
 
     @Test

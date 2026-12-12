@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
+import com.spentia.app.core.TripLinker
 import com.spentia.app.data.analysis.PatternAnalyzer
 import com.spentia.app.data.analysis.RecurringCandidate
 import com.spentia.app.data.analysis.RecurringDetector
@@ -309,11 +310,19 @@ class DashboardViewModel @Inject constructor(
         var merged = expense.copy(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
-        // Si la fecha nueva ya no cae dentro de su viaje, se desvincula.
-        if (merged.tripId != null &&
-            db.tripDao().activeAt(merged.timestamp)?.id != merged.tripId
-        ) {
-            merged = merged.copy(tripId = null)
+        // Si la fecha nueva ya no cae dentro de su viaje, se desvincula;
+        // y si dejó de ser elegible sin marca manual, también (los enlaces
+        // manuales sobreviven mientras sigan dentro de las fechas).
+        if (merged.tripId != null) {
+            val activeTrip = db.tripDao().activeAt(merged.timestamp)?.id
+            val excluded = TripLinker.exclusionReason(
+                merged, TripLinker.recurringMerchants(db)
+            ) != null
+            if (activeTrip != merged.tripId || (excluded && !merged.tripManual)) {
+                merged = merged.copy(tripId = null, tripManual = false)
+            }
+        } else {
+            merged = merged.copy(tripManual = false)
         }
         expenseRepository.update(merged)
         // Si este gasto es el origen del plan, los plazos pendientes
@@ -388,7 +397,8 @@ class DashboardViewModel @Inject constructor(
         installmentNo: Int? = null,
         chargeDay: Int? = null,
         type: String = ExpenseType.EXPENSE,
-        tripId: Long? = null
+        tripId: Long? = null,
+        tripManual: Boolean = false
     ) = viewModelScope.launch {
         addAndLink(
             ExpenseEntity(
@@ -404,7 +414,8 @@ class DashboardViewModel @Inject constructor(
                 payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
                 installmentNo = installmentNo,
                 installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL },
-                tripId = if (installmentNo == null) tripId else null
+                tripId = if (installmentNo == null) tripId else null,
+                tripManual = tripManual && installmentNo == null
             ), chargeDay
         )
     }

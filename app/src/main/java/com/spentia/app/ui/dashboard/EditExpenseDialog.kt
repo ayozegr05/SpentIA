@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.CategoryIcons
@@ -52,6 +53,7 @@ internal fun EditExpenseDialog(
     expense: ExpenseEntity?,
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
+    recurringMerchants: Set<String> = emptySet(),
     noteSuggestions: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ExpenseEntity, chargeDay: Int?) -> Unit
@@ -78,16 +80,33 @@ internal fun EditExpenseDialog(
     var expanded by remember { mutableStateOf(false) }
     var tripId by remember { mutableStateOf(expense?.tripId) }
     var tripOff by remember { mutableStateOf(false) }
+    var tripForced by remember { mutableStateOf(expense?.tripManual == true) }
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
     // Viaje que cubre la fecha elegida (o el ya vinculado al gasto).
     val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
     val chipTrip = trips.firstOrNull { it.id == tripId } ?: tripForDate
-    val effTripId =
-        if (!installmentOn) {
-            tripId ?: if (tripOff) null else chipTrip?.id
-        } else null
+    // Motivo de exclusión automática: PayPal/recurrente se puede forzar
+    // con el chip (off por defecto); ingresos y plazos nunca enlazan.
+    val effPayMethod =
+        if (installmentOn || source == "paypal") "PayPal" else expense?.payMethod
+    val tripExclusion = when {
+        type == ExpenseType.INCOME -> TripLinker.Exclusion.INCOME
+        installmentOn -> TripLinker.Exclusion.INSTALLMENT
+        effPayMethod.equals("PayPal", ignoreCase = true) ->
+            TripLinker.Exclusion.PAYPAL
+        merchantText.trim().lowercase() in recurringMerchants ->
+            TripLinker.Exclusion.RECURRING
+        else -> null
+    }
+    val tripOverridable = TripLinker.isOverridable(tripExclusion)
+    val effTripId = when {
+        tripExclusion != null && !tripOverridable -> null
+        tripOverridable -> if (tripForced) chipTrip?.id else null
+        else -> tripId ?: if (tripOff) null else chipTrip?.id
+    }
+    val effTripManual = tripOverridable && effTripId != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -207,7 +226,7 @@ internal fun EditExpenseDialog(
                     label = "Nota",
                     suggestions = noteSuggestions
                 )
-                if (chipTrip != null && !installmentOn) {
+                if (chipTrip != null && tripExclusion == null) {
                     FilterChip(
                         selected = effTripId != null,
                         onClick = {
@@ -220,6 +239,18 @@ internal fun EditExpenseDialog(
                             }
                         },
                         label = { Text("✈ ${chipTrip.name}") }
+                    )
+                }
+                if (chipTrip != null && tripOverridable) {
+                    val reason = if (tripExclusion == TripLinker.Exclusion.PAYPAL) {
+                        "excluido: PayPal"
+                    } else {
+                        "comercio recurrente"
+                    }
+                    FilterChip(
+                        selected = tripForced,
+                        onClick = { tripForced = !tripForced },
+                        label = { Text("✈ ${chipTrip.name} · $reason") }
                     )
                 }
                 if (type == ExpenseType.EXPENSE) {
@@ -261,7 +292,8 @@ internal fun EditExpenseDialog(
                             installmentNo = if (installmentOn) installmentNo else expense.installmentNo,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL
                             else expense.installmentTotal,
-                            tripId = effTripId
+                            tripId = effTripId,
+                            tripManual = effTripManual
                         ) ?: ExpenseEntity(
                             amountCents = (euros * 100).toLong(),
                             merchant = merchantText.ifBlank { null },
@@ -278,7 +310,8 @@ internal fun EditExpenseDialog(
                             payMethod = if (installmentOn || source == "paypal") "PayPal" else null,
                             installmentNo = if (installmentOn) installmentNo else null,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null,
-                            tripId = effTripId
+                            tripId = effTripId,
+                            tripManual = effTripManual
                         ),
                         if (installmentOn)
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
