@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -88,9 +89,10 @@ internal fun EditExpenseDialog(
     val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    var tripMenuOpen by remember { mutableStateOf(false) }
     // Viaje que cubre la fecha elegida (o el ya vinculado al gasto).
     val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
-    val chipTrip = trips.firstOrNull { it.id == tripId } ?: tripForDate
+    val selectedTrip = trips.firstOrNull { it.id == tripId } ?: tripForDate
     // Motivo de exclusión automática: PayPal/recurrente se puede forzar
     // con el chip (off por defecto); ingresos y plazos nunca enlazan.
     val effPayMethod =
@@ -105,11 +107,15 @@ internal fun EditExpenseDialog(
         else -> null
     }
     val tripOverridable = TripLinker.isOverridable(tripExclusion)
-    val effTripId = when {
-        tripExclusion != null && !tripOverridable -> null
-        tripOverridable -> if (tripForced) chipTrip?.id else null
-        else -> tripId ?: if (tripOff) null else chipTrip?.id
+    // Checkbox + desplegable: checked = quedará vinculado. Elegible va
+    // marcado por defecto; excluido overridable solo si ya estaba
+    // enlazado (legado/manual) o el usuario lo marca expresamente.
+    val tripChecked = when {
+        tripExclusion != null && !tripOverridable -> false
+        tripOverridable -> tripForced
+        else -> !tripOff
     }
+    val effTripId = if (tripChecked) selectedTrip?.id else null
     // Un enlace legado no se "convierte" en manual hasta que el usuario
     // cambia la selección expresamente (tripToggled); los enlaces ya
     // manuales lo siguen siendo.
@@ -234,35 +240,87 @@ internal fun EditExpenseDialog(
                     label = "Nota",
                     suggestions = noteSuggestions
                 )
-                if (chipTrip != null && tripExclusion == null) {
-                    FilterChip(
-                        selected = effTripId != null,
-                        onClick = {
-                            if (effTripId != null) {
-                                tripId = null
-                                tripOff = true
-                            } else {
-                                tripId = chipTrip.id
-                                tripOff = false
+                if (selectedTrip != null &&
+                    (tripExclusion == null || tripOverridable)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Checkbox(
+                            checked = tripChecked,
+                            onCheckedChange = { checked ->
+                                if (tripOverridable) {
+                                    tripForced = checked
+                                    tripToggled = true
+                                } else {
+                                    tripOff = !checked
+                                }
                             }
-                        },
-                        label = { Text("✈ ${chipTrip.name}") }
-                    )
-                }
-                if (chipTrip != null && tripOverridable) {
-                    val reason = if (tripExclusion == TripLinker.Exclusion.PAYPAL) {
-                        "excluido: PayPal"
-                    } else {
-                        "comercio recurrente"
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    if (tripOverridable) {
+                                        tripForced = !tripForced
+                                        tripToggled = true
+                                    } else {
+                                        tripOff = !tripOff
+                                    }
+                                }
+                        ) {
+                            Text("Incluir en viaje")
+                            if (tripOverridable) {
+                                Text(
+                                    if (tripExclusion ==
+                                        TripLinker.Exclusion.PAYPAL
+                                    ) {
+                                        "Excluido automáticamente: PayPal"
+                                    } else {
+                                        "Excluido automáticamente: " +
+                                            "comercio recurrente"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (tripChecked) {
+                            Box {
+                                TextButton(onClick = { tripMenuOpen = true }) {
+                                    Text("${selectedTrip.name} ▾")
+                                }
+                                DropdownMenu(
+                                    expanded = tripMenuOpen,
+                                    onDismissRequest = { tripMenuOpen = false }
+                                ) {
+                                    trips.forEach { t ->
+                                        val covers = selectedDateMillis in
+                                            t.startDate..t.endDate
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    t.name +
+                                                        if (!covers) {
+                                                            " (fuera de fechas)"
+                                                        } else ""
+                                                )
+                                            },
+                                            enabled =
+                                                covers || t.id == selectedTrip.id,
+                                            onClick = {
+                                                tripId = t.id
+                                                tripToggled = true
+                                                tripMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    FilterChip(
-                        selected = tripForced,
-                        onClick = {
-                            tripForced = !tripForced
-                            tripToggled = true
-                        },
-                        label = { Text("✈ ${chipTrip.name} · $reason") }
-                    )
                 }
                 if (type == ExpenseType.EXPENSE) {
                     val planNo = expense?.installmentNo
