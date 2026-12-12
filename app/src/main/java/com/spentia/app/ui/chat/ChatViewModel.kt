@@ -20,10 +20,11 @@ data class ChatMessage(
 data class ChatUiState(
     val messages: List<ChatMessage> = listOf(
         ChatMessage(
-            text = "¡Hola! Soy SpentIA. Por ahora respondo localmente, sin " +
-                "enviar tus datos a ningún servidor: \"¿cuánto gasté en " +
+            text = "¡Hola! Soy SpentIA. Este chat se procesa localmente, " +
+                "sin enviar tus datos a ningún servidor: \"¿cuánto gasté en " +
                 "Mercadona?\", \"¿cuánto llevo en el viaje de La Graciosa?\", " +
-                "\"balance de viajes de 2025\"... Más consultas en camino.",
+                "\"balance de viajes de 2025\"... Más consultas en camino. " +
+                "(El escáner de tickets sigue enviando la imagen a Gemini.)",
             isUser = false
         )
     ),

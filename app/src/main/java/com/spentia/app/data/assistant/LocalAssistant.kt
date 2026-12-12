@@ -31,35 +31,38 @@ class LocalAssistant @Inject constructor(
     private val monthYearFmt =
         DateTimeFormatter.ofPattern("MMMM 'de' yyyy", Locale("es", "ES"))
 
+    /** Amounts split by currency — never summed across currencies. */
+    data class Money(
+        val spentCents: Long = 0,
+        val refundedCents: Long = 0
+    ) {
+        val netCents: Long get() = spentCents - refundedCents
+    }
+
     sealed interface AssistantAnswer {
         data class Merchant(
             val name: String,
-            val spentCents: Long,
-            val refundedCents: Long,
+            val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String
         ) : AssistantAnswer
 
         data class Trip(
             val name: String,
-            val spentCents: Long,
-            val refundedCents: Long,
-            val netCents: Long,
+            val amounts: Map<String, Money>,
             val count: Int
         ) : AssistantAnswer
 
         data class TripYearRow(
             val tripName: String,
-            val spentCents: Long,
-            val refundedCents: Long,
-            val netCents: Long,
+            val amounts: Map<String, Money>,
             val count: Int
         )
 
         data class TripYear(
             val year: Int,
             val rows: List<TripYearRow>,
-            val totalNetCents: Long
+            val netTotals: Map<String, Long>
         ) : AssistantAnswer
 
         data class Ambiguous(val term: String, val candidates: List<String>) : AssistantAnswer
@@ -128,13 +131,9 @@ class LocalAssistant @Inject constructor(
     ): AssistantAnswer {
         val trip = trips.first { it.name == tripName }
         val own = expenses.filter { it.tripId == trip.id }
-        val spent = own.expenseCents()
-        val refunded = own.incomeCents()
         return AssistantAnswer.Trip(
             name = trip.name,
-            spentCents = spent,
-            refundedCents = refunded,
-            netCents = spent - refunded,
+            amounts = own.splitByCurrency(),
             count = own.size
         )
     }
@@ -152,15 +151,27 @@ class LocalAssistant @Inject constructor(
             .groupBy { it.tripId }
             .mapNotNull { (tripId, list) ->
                 val name = tripsById[tripId]?.name ?: return@mapNotNull null
-                val spent = list.expenseCents()
-                val back = list.incomeCents()
-                AssistantAnswer.TripYearRow(name, spent, back, spent - back, list.size)
+                AssistantAnswer.TripYearRow(
+                    tripName = name,
+                    amounts = list.splitByCurrency(),
+                    count = list.size
+                )
             }
-            .sortedByDescending { it.netCents }
+            .sortedWith(
+                compareByDescending<AssistantAnswer.TripYearRow> {
+                    it.amounts["EUR"]?.netCents ?: 0L
+                }.thenBy { it.tripName }
+            )
+        val netTotals = mutableMapOf<String, Long>()
+        rows.forEach { row ->
+            row.amounts.forEach { (currency, money) ->
+                netTotals.merge(currency, money.netCents, Long::plus)
+            }
+        }
         return AssistantAnswer.TripYear(
             year = year,
             rows = rows,
-            totalNetCents = rows.sumOf { it.netCents }
+            netTotals = netTotals
         )
     }
 
@@ -177,12 +188,20 @@ class LocalAssistant @Inject constructor(
             }
         return AssistantAnswer.Merchant(
             name = merchant,
-            spentCents = own.expenseCents(),
-            refundedCents = own.incomeCents(),
+            amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label ?: "en todo tu historial"
         )
     }
+
+    private fun List<ExpenseEntity>.splitByCurrency(): Map<String, Money> =
+        groupBy { it.currency }
+            .mapValues { (_, list) ->
+                Money(
+                    spentCents = list.expenseCents(),
+                    refundedCents = list.incomeCents()
+                )
+            }
 
     /**
      * Resolves names against the question. A name is "typed" when the
@@ -315,33 +334,89 @@ class LocalAssistant @Inject constructor(
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    private fun render(answer: AssistantAnswer): String = when (answer) {
-        is AssistantAnswer.Merchant -> buildString {
-            append("En **${answer.name}** llevas gastados **${formatCents(answer.spentCents)}**")
-            append(" ${answer.periodLabel} (${answer.count} movimientos).")
-            if (answer.refundedCents > 0) {
-                append(" Con ${formatCents(answer.refundedCents)} devueltos, ")
-                append("el neto son **${formatCents(answer.spentCents - answer.refundedCents)}**.")
+    /** EUR first, then alphabetical — deterministic ordering. */
+    private fun <V> Map<String, V>.sortedCurrencies(): List<Map.Entry<String, V>> =
+        entries.sortedBy { if (it.key == "EUR") "" else it.key }
+
+    /**
+     * "gastado X, devueltos Y, neto Z" for one currency — refunds are
+     * only spelled out when they exist.
+     */
+    private fun moneyPhrase(currency: String, m: Money): String = buildString {
+        append("gastado **${formatCents(m.spentCents, currency)}**")
+        if (m.refundedCents > 0) {
+            append(", devueltos **${formatCents(m.refundedCents, currency)}**")
+            append(", neto **${formatCents(m.netCents, currency)}**")
+        }
+    }
+
+    /**
+     * Per-currency breakdown, one line each — never a combined total
+     * across currencies. `alwaysNet` spells out all three figures
+     * (trips report spent/refunded/net unconditionally).
+     */
+    private fun multiCurrencyLines(
+        amounts: Map<String, Money>,
+        alwaysNet: Boolean = false
+    ): String =
+        amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
+            if (alwaysNet) {
+                "· $cur: gastado **${formatCents(m.spentCents, cur)}**, " +
+                    "devueltos **${formatCents(m.refundedCents, cur)}**, " +
+                    "neto **${formatCents(m.netCents, cur)}**"
+            } else {
+                "· $cur: ${moneyPhrase(cur, m)}"
             }
         }
 
-        is AssistantAnswer.Trip -> buildString {
-            append("**${answer.name}**: gastado **${formatCents(answer.spentCents)}**, ")
-            append("devueltos **${formatCents(answer.refundedCents)}**, ")
-            append("neto **${formatCents(answer.netCents)}** ")
-            append("(${answer.count} movimientos).")
+    private fun render(answer: AssistantAnswer): String = when (answer) {
+        is AssistantAnswer.Merchant -> {
+            if (answer.amounts.size == 1) {
+                val (cur, m) = answer.amounts.entries.first()
+                buildString {
+                    append("En **${answer.name}** llevas gastados ")
+                    append("**${formatCents(m.spentCents, cur)}**")
+                    append(" ${answer.periodLabel} (${answer.count} movimientos).")
+                    if (m.refundedCents > 0) {
+                        append(" Con ${formatCents(m.refundedCents, cur)} devueltos, ")
+                        append("el neto son **${formatCents(m.netCents, cur)}**.")
+                    }
+                }
+            } else {
+                "En **${answer.name}** llevas gastados " +
+                    "${answer.periodLabel} (${answer.count} movimientos):\n" +
+                    multiCurrencyLines(answer.amounts)
+            }
         }
+
+        is AssistantAnswer.Trip ->
+            if (answer.amounts.size == 1) {
+                val (cur, m) = answer.amounts.entries.first()
+                "**${answer.name}**: " +
+                    "gastado **${formatCents(m.spentCents, cur)}**, " +
+                    "devueltos **${formatCents(m.refundedCents, cur)}**, " +
+                    "neto **${formatCents(m.netCents, cur)}** " +
+                    "(${answer.count} movimientos)."
+            } else {
+                "**${answer.name}** (${answer.count} movimientos):\n" +
+                    multiCurrencyLines(answer.amounts, alwaysNet = true)
+            }
 
         is AssistantAnswer.TripYear -> {
             if (answer.rows.isEmpty()) {
                 "No hay movimientos de viajes registrados en ${answer.year}."
             } else {
+                val total = answer.netTotals.sortedCurrencies()
+                    .joinToString(" + ") { (cur, net) -> "**${formatCents(net, cur)}**" }
                 val detail = answer.rows.joinToString("; ") { r ->
-                    "${r.tripName}: ${formatCents(r.netCents)} netos " +
-                        "(gastado ${formatCents(r.spentCents)}, " +
-                        "devueltos ${formatCents(r.refundedCents)})"
+                    "${r.tripName}: " + r.amounts.sortedCurrencies()
+                        .joinToString(" / ") { (cur, m) ->
+                            "${formatCents(m.netCents, cur)} netos " +
+                                "(gastado ${formatCents(m.spentCents, cur)}, " +
+                                "devueltos ${formatCents(m.refundedCents, cur)})"
+                        }
                 }
-                "Viajes en **${answer.year}**: neto total **${formatCents(answer.totalNetCents)}**.\n$detail"
+                "Viajes en **${answer.year}**: neto total $total.\n$detail"
             }
         }
 
