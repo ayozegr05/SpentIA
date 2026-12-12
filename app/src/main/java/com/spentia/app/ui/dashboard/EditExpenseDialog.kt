@@ -245,7 +245,16 @@ internal fun EditExpenseDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (tripOverridable) {
+                                    tripForced = !tripForced
+                                    tripToggled = true
+                                } else {
+                                    tripOff = !tripOff
+                                }
+                            }
                     ) {
                         Checkbox(
                             checked = tripChecked,
@@ -258,65 +267,66 @@ internal fun EditExpenseDialog(
                                 }
                             }
                         )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    if (tripOverridable) {
-                                        tripForced = !tripForced
-                                        tripToggled = true
-                                    } else {
-                                        tripOff = !tripOff
-                                    }
-                                }
+                        Text("Incluir en viaje")
+                    }
+                    if (tripChecked) {
+                        ExposedDropdownMenuBox(
+                            expanded = tripMenuOpen,
+                            onExpandedChange = { tripMenuOpen = it }
                         ) {
-                            Text("Incluir en viaje")
-                            if (tripOverridable) {
-                                Text(
-                                    if (tripExclusion ==
-                                        TripLinker.Exclusion.PAYPAL
-                                    ) {
-                                        "Excluido automáticamente: PayPal"
-                                    } else {
-                                        "Excluido automáticamente: " +
-                                            "comercio recurrente"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (tripChecked) {
-                            Box {
-                                TextButton(onClick = { tripMenuOpen = true }) {
-                                    Text("${selectedTrip.name} ▾")
-                                }
-                                DropdownMenu(
-                                    expanded = tripMenuOpen,
-                                    onDismissRequest = { tripMenuOpen = false }
-                                ) {
-                                    trips.forEach { t ->
-                                        val covers = selectedDateMillis in
-                                            t.startDate..t.endDate
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    t.name +
-                                                        if (!covers) {
-                                                            " (fuera de fechas)"
-                                                        } else ""
-                                                )
-                                            },
-                                            enabled =
-                                                covers || t.id == selectedTrip.id,
-                                            onClick = {
-                                                tripId = t.id
-                                                tripToggled = true
-                                                tripMenuOpen = false
+                            OutlinedTextField(
+                                value = selectedTrip.name,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Viaje") },
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults
+                                        .TrailingIcon(tripMenuOpen)
+                                },
+                                supportingText = if (tripOverridable) {
+                                    {
+                                        Text(
+                                            if (tripExclusion ==
+                                                TripLinker.Exclusion.PAYPAL
+                                            ) {
+                                                "Excluido automáticamente: " +
+                                                    "PayPal"
+                                            } else {
+                                                "Excluido automáticamente: " +
+                                                    "comercio recurrente"
                                             }
                                         )
                                     }
+                                } else null,
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                            )
+                            DropdownMenu(
+                                expanded = tripMenuOpen,
+                                onDismissRequest = { tripMenuOpen = false },
+                                modifier = Modifier.exposedDropdownSize()
+                            ) {
+                                trips.forEach { t ->
+                                    val covers = selectedDateMillis in
+                                        t.startDate..t.endDate
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                t.name +
+                                                    if (!covers) {
+                                                        " (fuera de fechas)"
+                                                    } else ""
+                                            )
+                                        },
+                                        enabled =
+                                            covers || t.id == selectedTrip.id,
+                                        onClick = {
+                                            tripId = t.id
+                                            tripToggled = true
+                                            tripMenuOpen = false
+                                        }
+                                    )
                                 }
                             }
                         }
