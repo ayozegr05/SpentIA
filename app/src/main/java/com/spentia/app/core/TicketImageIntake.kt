@@ -38,6 +38,7 @@ fun sharedImageUris(intent: Intent): List<Uri> {
  */
 class SharedImageGate(
     private val consent: () -> Boolean,
+    private val grantConsent: () -> Unit,
     private val import: (List<Uri>) -> Unit
 ) {
     /** URIs a la espera del consentimiento: solo referencias en memoria. */
@@ -53,11 +54,18 @@ class SharedImageGate(
         import(sources)
     }
 
-    /** Respuesta del aviso: aceptar importa las retenidas; rechazar las suelta. */
+    /**
+     * Respuesta del aviso: aceptar PERSISTE el consentimiento antes de
+     * importar (la cola de escaneo lo lee después; si quedara apagado
+     * descartaría las imágenes importadas). Rechazar solo suelta las
+     * referencias retenidas.
+     */
     fun onConsentAnswer(accepted: Boolean) {
         val held = pendingConsent
         pendingConsent = null
-        if (accepted && held != null) import(held)
+        if (!accepted) return
+        grantConsent()
+        if (held != null) import(held)
     }
 }
 

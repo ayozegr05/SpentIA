@@ -204,6 +204,16 @@ fun DashboardScreen(
     val ticketScanConsent by viewModel.ticketScanConsent.collectAsState()
     var scanJob by remember { mutableStateOf<Job?>(null) }
 
+    // Solo las copias nuestras (file:// o FileProvider) se borran; las
+    // content:// de galería o de otras apps son del usuario.
+    fun deleteCachedCopy(uri: Uri) {
+        if (uri.scheme == "file" ||
+            uri.authority == "${context.packageName}.fileprovider"
+        ) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+    }
+
     fun processTicketImage(uri: Uri) {
         // Segunda puerta: si el consentimiento se revocó entre la
         // entrada y este punto, nada se lee ni se envía.
@@ -212,11 +222,7 @@ fun DashboardScreen(
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
             // La copia en cache ya no hace falta: se borra al instante.
-            if (uri.scheme == "file" ||
-                uri.authority == "${context.packageName}.fileprovider"
-            ) {
-                runCatching { context.contentResolver.delete(uri, null, null) }
-            }
+            deleteCachedCopy(uri)
             // Revocación durante la codificación: no se llama a Gemini.
             if (!viewModel.ticketScanConsent.value) {
                 scanningTicket = false
@@ -353,9 +359,12 @@ fun DashboardScreen(
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
         // Consentimiento revocado entre la selección y el encolado:
-        // ScanQueue devuelve null y las URIs se descartan sin tocar su
-        // contenido.
-        val first = scanQueue.enqueue(items) ?: return
+        // ScanQueue devuelve null — las URIs se descartan y las copias
+        // temporales en caché (de imágenes compartidas) se borran.
+        val first = scanQueue.enqueue(items) ?: run {
+            items.forEach { deleteCachedCopy(it.first) }
+            return
+        }
         scanTotal = items.size
         scanIndex = 1
         scanSaved = 0
@@ -382,13 +391,7 @@ fun DashboardScreen(
     LaunchedEffect(ticketScanConsent) {
         if (!ticketScanConsent) {
             scanJob?.cancel()
-            scanQueue.remaining.forEach { (uri, _) ->
-                if (uri.scheme == "file" ||
-                    uri.authority == "${context.packageName}.fileprovider"
-                ) {
-                    runCatching { context.contentResolver.delete(uri, null, null) }
-                }
-            }
+            scanQueue.remaining.forEach { deleteCachedCopy(it.first) }
             scanQueue.clear()
             scannedAnalysis = null
             scannedSourceUri = null

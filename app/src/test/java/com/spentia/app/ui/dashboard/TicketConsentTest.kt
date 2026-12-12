@@ -159,10 +159,7 @@ class TicketConsentTest {
         assertEquals(listOf(uri), sources)
 
         val importCalls = AtomicInteger(0)
-        val gate = SharedImageGate(
-            consent = { settings.ticketScanConsent.value },
-            import = { importCalls.incrementAndGet() }
-        )
+        val gate = productionGate { importCalls.incrementAndGet() }
         gate.onSharedImages(sources)
         assertEquals(0, importCalls.get())
         assertEquals(listOf(uri), gate.pendingConsent)
@@ -182,53 +179,69 @@ class TicketConsentTest {
         assertEquals(2, sources.size)
 
         val importCalls = AtomicInteger(0)
-        val gate = SharedImageGate(
-            consent = { settings.ticketScanConsent.value },
-            import = { importCalls.incrementAndGet() }
-        )
+        val gate = productionGate { importCalls.incrementAndGet() }
         gate.onSharedImages(sources)
         assertEquals(0, importCalls.get())
         assertEquals(sources, gate.pendingConsent)
     }
 
+    /**
+     * Gate cableado EXACTAMENTE como en MainActivity: consent y
+     * grantConsent van contra el SettingsRepository real. Así el test
+     * ejercita el callback de producción completo (persistir →
+     * importar), no una simulación.
+     */
+    private fun productionGate(import: (List<Uri>) -> Unit) = SharedImageGate(
+        consent = { settings.ticketScanConsent.value },
+        grantConsent = { settings.setTicketScanConsent(true) },
+        import = import
+    )
+
     @Test
-    fun `aceptar tras compartir importa las imagenes retenidas`() {
+    fun `aceptar tras compartir persiste consentimiento e importa`() {
         val captured = mutableListOf<List<Uri>>()
-        val gate = SharedImageGate(
-            consent = { settings.ticketScanConsent.value },
-            import = { captured += it }
-        )
+        val gate = productionGate { captured += it }
         val uris = listOf(Uri.parse("content://other.app/photos/1"))
+
         gate.onSharedImages(uris)
         assertEquals(0, captured.size)
+        assertFalse(settings.ticketScanConsent.value)
 
-        vm.setTicketScanConsent(true)
+        // Aceptar el diálogo = onConsentAnswer(true): la aceptación debe
+        // persistir el consentimiento ANTES de importar, o la cola
+        // descartaría las imágenes recién copiadas.
         gate.onConsentAnswer(true)
+        assertTrue(settings.ticketScanConsent.value)
         assertEquals(listOf(uris), captured)
         assertNull(gate.pendingConsent)
+
+        // La cola real acepta el primer elemento: no se pierde nada.
+        val queue = ScanQueue { settings.ticketScanConsent.value }
+        val pair = uris.first() to uris.first()
+        assertEquals(pair, queue.enqueue(listOf(pair)))
     }
 
     @Test
-    fun `rechazar tras compartir descarta las imagenes sin importarlas`() {
+    fun `rechazar tras compartir no importa y deja el consentimiento apagado`() {
         val importCalls = AtomicInteger(0)
-        val gate = SharedImageGate(
-            consent = { settings.ticketScanConsent.value },
-            import = { importCalls.incrementAndGet() }
-        )
+        val gate = productionGate { importCalls.incrementAndGet() }
         gate.onSharedImages(listOf(Uri.parse("content://other.app/photos/1")))
+
         gate.onConsentAnswer(false)
         assertEquals(0, importCalls.get())
         assertNull(gate.pendingConsent)
         assertFalse(settings.ticketScanConsent.value)
+
+        // Y la cola sigue rechazando: las referencias no llegan a nada.
+        val queue = ScanQueue { settings.ticketScanConsent.value }
+        val pair = Uri.parse("content://x/1") to Uri.parse("content://x/1")
+        assertNull(queue.enqueue(listOf(pair)))
     }
 
     @Test
     fun `compartir con consentimiento previo importa directamente`() {
         val imported = mutableListOf<List<Uri>>()
-        val gate = SharedImageGate(
-            consent = { settings.ticketScanConsent.value },
-            import = { imported += it }
-        )
+        val gate = productionGate { imported += it }
         vm.setTicketScanConsent(true)
         val uris = listOf(Uri.parse("content://other.app/photos/9"))
         gate.onSharedImages(uris)

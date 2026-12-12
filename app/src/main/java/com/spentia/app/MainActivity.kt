@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
     // se muestra el aviso, la lectura falla y se pide compartir de nuevo.
     private val shareGate = com.spentia.app.core.SharedImageGate(
         consent = { settingsRepository.ticketScanConsent.value },
+        grantConsent = { settingsRepository.setTicketScanConsent(true) },
         import = ::routeShared
     )
     private val sharedPendingConsent = mutableStateOf<List<Uri>?>(null)
