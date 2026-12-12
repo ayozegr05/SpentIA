@@ -269,24 +269,7 @@ internal fun EditExpenseDialog(
                                 }
                             }
                         )
-                        Column {
-                            Text("Incluir en viaje")
-                            if (tripOverridable) {
-                                Text(
-                                    if (tripExclusion ==
-                                        TripLinker.Exclusion.PAYPAL
-                                    ) {
-                                        "No se enlaza automáticamente: PayPal"
-                                    } else {
-                                        "No se enlaza automáticamente: " +
-                                            "comercio recurrente"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
-                        }
+                        Text("Incluir en viaje")
                     }
                     if (tripChecked) {
                         ExposedDropdownMenuBox(
