@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import com.spentia.app.data.repository.GeminiRepository
+import com.spentia.app.data.assistant.LocalAssistant
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,9 +20,10 @@ data class ChatMessage(
 data class ChatUiState(
     val messages: List<ChatMessage> = listOf(
         ChatMessage(
-            text = "¡Hola! Soy SpentIA. Veo todo tu historial, pregúntame lo que " +
-                "quieras: \"¿cuánto gasté en noviembre?\", \"¿cuánto llevo en el " +
-                "viaje de La Graciosa?\", \"¿en qué gasto más este año?\"...",
+            text = "¡Hola! Soy SpentIA. Por ahora respondo localmente, sin " +
+                "enviar tus datos a ningún servidor: \"¿cuánto gasté en " +
+                "Mercadona?\", \"¿cuánto llevo en el viaje de La Graciosa?\", " +
+                "\"balance de viajes de 2025\"... Más consultas en camino.",
             isUser = false
         )
     ),
@@ -31,7 +32,7 @@ data class ChatUiState(
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
-    private val geminiRepository: GeminiRepository
+    private val localAssistant: LocalAssistant
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -48,7 +49,7 @@ class ChatViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            val answer = geminiRepository.ask(question.trim())
+            val answer = localAssistant.answer(question.trim())
             _uiState.update {
                 it.copy(
                     messages = it.messages + ChatMessage(answer, isUser = false),
