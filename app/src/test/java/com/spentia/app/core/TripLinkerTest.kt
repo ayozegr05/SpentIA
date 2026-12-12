@@ -182,6 +182,19 @@ class TripLinkerTest {
     }
 
     @Test
+    fun `backfill desvincula un gasto vinculado que deja de ser elegible`() = runBlocking {
+        TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
+        assertEquals(tripId, tripOf("inside"))
+
+        // The linked expense becomes an installment → no longer eligible.
+        val linked = db.expenseDao().getById(ids.getValue("inside"))!!
+        db.expenseDao().update(linked.copy(installmentNo = 1))
+
+        TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
+        assertNull(tripOf("inside"))
+    }
+
+    @Test
     fun `editar el viaje a un rango menor desvincula lo que queda fuera`() = runBlocking {
         TripLinker.backfill(db, db.tripDao().getAll().first { it.id == tripId })
         assertEquals(tripId, tripOf("inside"))
