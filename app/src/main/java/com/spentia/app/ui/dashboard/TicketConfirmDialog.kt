@@ -377,6 +377,17 @@ internal fun TicketConfirmDialog(
             onSelected = {
                 it?.let { millis ->
                     selectedDateMillis = mergeDateKeepingTime(millis, selectedDateMillis)
+                    // Si el viaje elegido ya no cubre la nueva fecha se
+                    // suelta la selección (y el override manual con
+                    // ella): otro viaje que sí cubra se elige en el
+                    // desplegable.
+                    val picked = trips.firstOrNull { t -> t.id == tripPickedId }
+                    if (picked != null &&
+                        selectedDateMillis !in picked.startDate..picked.endDate
+                    ) {
+                        tripPickedId = null
+                        tripForced = false
+                    }
                 }
                 pickingDate = false
             }

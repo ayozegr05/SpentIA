@@ -361,9 +361,19 @@ class DashboardViewModel @Inject constructor(
         // Aplica la regla de enlace en la escritura, no solo en la UI:
         // ingresos/plazos nunca se enlazan; PayPal/recurrente solo con
         // marca manual expresa.
-        val clean = TripLinker.normalizeNewLink(
+        var clean = TripLinker.normalizeNewLink(
             expense, TripLinker.recurringMerchants(db)
         )
+        // El viaje elegido debe existir y cubrir la fecha del gasto: la
+        // selección del diálogo puede quedar obsoleta si la fecha se
+        // movió después de elegir viaje.
+        if (clean.tripId != null &&
+            TripLinker.selectedTripCovering(
+                db, clean.tripId!!, clean.timestamp
+            ) == null
+        ) {
+            clean = clean.copy(tripId = null, tripManual = false)
+        }
         val saved = clean.copy(id = expenseRepository.add(clean))
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)

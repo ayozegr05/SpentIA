@@ -13,7 +13,9 @@ import com.spentia.app.data.repository.TripRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -111,5 +113,77 @@ class DashboardViewModelTripTest {
 
         val saved = runBlocking { awaitNote("n2") }
         assertNull(saved.tripId)
+    }
+
+    /** Polls for a newly inserted expense identified by its merchant. */
+    private suspend fun awaitNewExpense(marker: String): ExpenseEntity {
+        repeat(200) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            db.expenseDao().getAll().firstOrNull { it.merchant == marker }
+                ?.let { return it }
+            Thread.sleep(10)
+        }
+        throw AssertionError("expense with merchant=$marker never saved")
+    }
+
+    private fun syntheticExpense(merchant: String, timestamp: Long, trip: Long?) =
+        ExpenseEntity(
+            amountCents = 500, currency = "EUR",
+            merchant = merchant, categoryId = null,
+            sourcePackage = "com.test.synthetic", rawText = null,
+            timestamp = timestamp, type = ExpenseType.EXPENSE,
+            tripId = trip
+        )
+
+    @Test
+    fun `alta manual conserva el viaje elegido si cubre la fecha`() {
+        vm.addExpense(
+            syntheticExpense("ManualIn", ts(2025, 12, 8), tripB)
+        )
+        val saved = runBlocking { awaitNewExpense("ManualIn") }
+        assertEquals(tripB, saved.tripId)
+    }
+
+    @Test
+    fun `alta manual desvincula si la fecha sale del viaje elegido`() {
+        // The dialog can keep a stale tripId if the date was changed
+        // after picking a trip — persistence must drop it.
+        vm.addExpense(
+            syntheticExpense("ManualOut", ts(2025, 12, 25), tripB)
+        )
+        val saved = runBlocking { awaitNewExpense("ManualOut") }
+        assertNull(saved.tripId)
+        assertFalse(saved.tripManual)
+    }
+
+    @Test
+    fun `ticket confirmado conserva el viaje elegido si cubre la fecha`() {
+        // PayPal ticket included expressly (manual override): valid.
+        vm.saveTicketExpense(
+            merchant = "TicketPay", amountCents = 1_000,
+            currency = "EUR", categoryId = null,
+            timestamp = ts(2025, 12, 8), note = null,
+            sourcePackage = "paypal",
+            tripId = tripB, tripManual = true
+        )
+        val saved = runBlocking { awaitNewExpense("TicketPay") }
+        assertEquals(tripB, saved.tripId)
+        assertTrue(saved.tripManual)
+    }
+
+    @Test
+    fun `ticket confirmado desvincula si la fecha sale del viaje elegido`() {
+        // Same manual override, but the date is outside tripB — even an
+        // explicit manual link must not survive a non-covering trip.
+        vm.saveTicketExpense(
+            merchant = "TicketOut", amountCents = 1_000,
+            currency = "EUR", categoryId = null,
+            timestamp = ts(2025, 12, 25), note = null,
+            sourcePackage = "paypal",
+            tripId = tripB, tripManual = true
+        )
+        val saved = runBlocking { awaitNewExpense("TicketOut") }
+        assertNull(saved.tripId)
+        assertFalse(saved.tripManual)
     }
 }
