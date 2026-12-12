@@ -47,8 +47,10 @@ class GeminiRepository @Inject constructor(
 
     // El chat prueba primero OpenRouter (modelos gratuitos capaces) y cae
     // a Gemini si falla o se agota el cupo diario del free tier.
+    // Nemotron :free queda fuera de las consultas de gastos: sus Trial
+    // Terms limitan el servicio a evaluación y excluyen datos
+    // financieros/personales (F1-05).
     private val openRouterChain = listOf(
-        "nvidia/nemotron-3-ultra-550b-a55b:free",
         "google/gemma-4-31b-it:free",
         "openrouter/free"
     )
