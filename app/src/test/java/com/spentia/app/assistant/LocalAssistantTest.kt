@@ -70,6 +70,10 @@ class LocalAssistantTest {
         tripLondres = db.tripDao().insert(
             TripEntity(name = "Londres", startDate = ts(2025, 6, 9), endDate = ts(2025, 6, 13))
         )
+        // "Retiro" exists but has no movements associated.
+        db.tripDao().insert(
+            TripEntity(name = "Retiro", startDate = ts(2025, 9, 1), endDate = ts(2025, 9, 5))
+        )
 
         val expenses = listOf(
             expense("Mercadona", 6_240, 2025, 3, 14),
@@ -171,6 +175,35 @@ class LocalAssistantTest {
     }
 
     @Test
+    fun `comercio sin movimientos en el periodo lo explica sin cifras`() {
+        // Mercadona existe pero no tiene movimientos en febrero-2025.
+        val a = resolve("¿cuánto gasté en Mercadona en febrero?") as AssistantAnswer.Merchant
+        assertTrue(a.amounts.isEmpty())
+        assertEquals(0, a.count)
+
+        val text = runBlocking {
+            assistant.answer("¿cuánto gasté en Mercadona en febrero?", today)
+        }
+        assertTrue(text.contains("No tienes movimientos"))
+        assertTrue(text.contains("Mercadona"))
+        assertTrue(!text.contains("€") && !text.contains("$") && !text.contains("£"))
+    }
+
+    @Test
+    fun `viaje sin movimientos lo explica sin cifras`() {
+        val a = resolve("cuánto llevo en el viaje de Retiro") as AssistantAnswer.Trip
+        assertTrue(a.amounts.isEmpty())
+        assertEquals(0, a.count)
+
+        val text = runBlocking {
+            assistant.answer("cuánto llevo en el viaje de Retiro", today)
+        }
+        assertTrue(text.contains("no tiene movimientos"))
+        assertTrue(text.contains("Retiro"))
+        assertTrue(!text.contains("€") && !text.contains("$") && !text.contains("£"))
+    }
+
+    @Test
     fun `comercio inexistente responde no encontrado`() {
         val a = resolve("¿cuánto gasté en Zara?")
         assertTrue(a is AssistantAnswer.NotFound)
@@ -198,7 +231,7 @@ class LocalAssistantTest {
     fun `viaje inexistente pide clarificacion con candidatos`() {
         val a = resolve("¿cuánto gasté en el viaje?")
         assertTrue(a is AssistantAnswer.Ambiguous)
-        assertEquals(4, (a as AssistantAnswer.Ambiguous).candidates.size)
+        assertEquals(5, (a as AssistantAnswer.Ambiguous).candidates.size)
     }
 
     // ---- trip year balance ----

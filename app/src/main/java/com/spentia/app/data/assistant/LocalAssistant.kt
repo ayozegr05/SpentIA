@@ -157,11 +157,8 @@ class LocalAssistant @Inject constructor(
                     count = list.size
                 )
             }
-            .sortedWith(
-                compareByDescending<AssistantAnswer.TripYearRow> {
-                    it.amounts["EUR"]?.netCents ?: 0L
-                }.thenBy { it.tripName }
-            )
+            // Neutral order: never compare amounts across currencies.
+            .sortedBy { it.tripName }
         val netTotals = mutableMapOf<String, Long>()
         rows.forEach { row ->
             row.amounts.forEach { (currency, money) ->
@@ -371,7 +368,9 @@ class LocalAssistant @Inject constructor(
 
     private fun render(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
-            if (answer.amounts.size == 1) {
+            if (answer.amounts.isEmpty()) {
+                "No tienes movimientos en **${answer.name}** ${answer.periodLabel}."
+            } else if (answer.amounts.size == 1) {
                 val (cur, m) = answer.amounts.entries.first()
                 buildString {
                     append("En **${answer.name}** llevas gastados ")
@@ -390,7 +389,9 @@ class LocalAssistant @Inject constructor(
         }
 
         is AssistantAnswer.Trip ->
-            if (answer.amounts.size == 1) {
+            if (answer.amounts.isEmpty()) {
+                "El viaje **${answer.name}** no tiene movimientos asociados todavía."
+            } else if (answer.amounts.size == 1) {
                 val (cur, m) = answer.amounts.entries.first()
                 "**${answer.name}**: " +
                     "gastado **${formatCents(m.spentCents, cur)}**, " +
