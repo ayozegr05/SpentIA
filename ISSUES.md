@@ -44,3 +44,11 @@ y marcando `[x]` conforme se resuelven.
 
 - [ ] README bilingüe
 - [ ] (Solo si se apunta a remoto/internacional) externalizar strings a `strings.xml` con `values-en`
+
+## 7. Privacidad / proveedores externos
+
+- [ ] Evaluar la adecuación contractual y territorial (EEE) del envío de
+      imágenes de tickets a Google Gemini: qué datos salen, retención,
+      uso para entrenamiento y encaje del consentimiento actual.
+      Evaluación independiente del control de consentimiento de F1-05 —
+      NO se da por resuelta con este cambio.

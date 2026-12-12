@@ -67,6 +67,13 @@ class MainActivity : ComponentActivity() {
     /** Imagen compartida a la app: copia local para analizar + original para borrar. */
     private val sharedImage = mutableStateOf<List<Pair<Uri, Uri>>?>(null)
 
+    // Imágenes compartidas a la espera del CONSENTIMIENTO del escáner:
+    // solo referencias en memoria — no se lee, copia ni consulta nada
+    // del URI hasta que el usuario acepta, y no se piden permisos de
+    // fotos antes. Si la autorización temporal del URI caduca mientras
+    // se muestra el aviso, la lectura falla y se pide compartir de nuevo.
+    private val sharedPendingConsent = mutableStateOf<List<Uri>?>(null)
+
     // Imágenes compartidas a la espera del permiso de fotos (necesario
     // para localizar el original en la galería y poder borrarlo).
     private var pendingShared: List<Uri>? = null
@@ -94,7 +101,9 @@ class MainActivity : ComponentActivity() {
                         openAddExpense = openAddExpense.value,
                         onAddExpenseOpened = { openAddExpense.value = false },
                         sharedImage = sharedImage.value,
-                        onSharedImageConsumed = { sharedImage.value = null }
+                        onSharedImageConsumed = { sharedImage.value = null },
+                        sharedPendingConsent = sharedPendingConsent.value,
+                        onSharedConsentAnswer = ::onSharedConsentAnswer
                     )
                 } else {
                     OnboardingScreen(onFinish = { settingsRepository.setOnboardingDone() })
@@ -135,6 +144,16 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
         if (sources.isEmpty()) return
+        // Puerta de consentimiento: sin aceptación previa no se toca
+        // ningún URI (ni permiso de fotos, ni copia, ni consulta).
+        if (!settingsRepository.ticketScanConsent.value) {
+            sharedPendingConsent.value = sources
+            return
+        }
+        routeShared(sources)
+    }
+
+    private fun routeShared(sources: List<Uri>) {
         val needsLookup = sources.any { quickMediaUri(it) == null }
         if (needsLookup &&
             checkSelfPermission(imagePermission) != PackageManager.PERMISSION_GRANTED
@@ -146,6 +165,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Respuesta del aviso de consentimiento para imágenes compartidas. */
+    private fun onSharedConsentAnswer(accepted: Boolean) {
+        val sources = sharedPendingConsent.value
+        sharedPendingConsent.value = null
+        if (!accepted || sources == null) return
+        routeShared(sources)
+    }
+
     // El permiso de lectura de la URI es temporal: se copia a caché y se
     // resuelve ya la URI real de MediaStore del original (para papelera).
     private fun processShared(sources: List<Uri>) {
@@ -155,7 +182,18 @@ class MainActivity : ComponentActivity() {
                     copy to (withContext(Dispatchers.IO) { resolveOriginal(uri) } ?: uri)
                 }
             }
-            if (copies.isNotEmpty()) sharedImage.value = copies
+            if (copies.isNotEmpty()) {
+                sharedImage.value = copies
+            } else {
+                // La autorización temporal del URI caducó (p.ej. mientras
+                // se mostraba el aviso de consentimiento).
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "No se pudieron leer las imágenes. " +
+                        "Compártelas o selecciónalas de nuevo.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -231,14 +269,18 @@ fun SpentIARoot(
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
     sharedImage: List<Pair<Uri, Uri>>? = null,
-    onSharedImageConsumed: () -> Unit = {}
+    onSharedImageConsumed: () -> Unit = {},
+    sharedPendingConsent: List<Uri>? = null,
+    onSharedConsentAnswer: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
 
     // Entradas externas (noti de captura, tile, shortcut, imagen
     // compartida): vuelven al dashboard aunque haya subpantalla encima.
-    LaunchedEffect(highlightExpenseId, openAddExpense, sharedImage) {
-        if (highlightExpenseId > 0 || openAddExpense || sharedImage != null) {
+    LaunchedEffect(highlightExpenseId, openAddExpense, sharedImage, sharedPendingConsent) {
+        if (highlightExpenseId > 0 || openAddExpense || sharedImage != null ||
+            sharedPendingConsent != null
+        ) {
             navController.popBackStack(Screen.Dashboard.route, inclusive = false)
         }
     }
@@ -296,7 +338,9 @@ fun SpentIARoot(
                     openAddExpense = openAddExpense,
                     onAddExpenseOpened = onAddExpenseOpened,
                     sharedImages = sharedImage,
-                    onSharedImageConsumed = onSharedImageConsumed
+                    onSharedImageConsumed = onSharedImageConsumed,
+                    sharedPendingConsent = sharedPendingConsent,
+                    onSharedConsentAnswer = onSharedConsentAnswer
                 )
             }
             composable(Screen.Rules.route) {
