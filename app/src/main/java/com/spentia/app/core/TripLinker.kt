@@ -81,6 +81,19 @@ object TripLinker {
             db.expenseDao().getAll().filter { it.type != "INCOME" }
         ).mapTo(mutableSetOf()) { it.merchant.trim().lowercase() }
 
+    /**
+     * Devuelve `tripId` si ese viaje existe y su rango cubre la fecha
+     * del gasto; null si no existe o la fecha queda fuera. Valida el
+     * viaje elegido por ID — `TripDao.activeAt` (LIMIT 1) no sirve con
+     * viajes solapados, podría borrar una selección válida.
+     */
+    suspend fun selectedTripCovering(
+        db: SpentIADatabase, tripId: Long, timestamp: Long
+    ): Long? {
+        val trip = db.tripDao().getById(tripId) ?: return null
+        return if (timestamp in trip.startDate..trip.endDate) trip.id else null
+    }
+
     /** Viaje activo en la fecha del gasto si el gasto es elegible. */
     suspend fun autoTripId(db: SpentIADatabase, expense: ExpenseEntity): Long? {
         val trip = db.tripDao().activeAt(expense.timestamp) ?: return null

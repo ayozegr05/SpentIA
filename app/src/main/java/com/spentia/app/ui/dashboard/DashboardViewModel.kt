@@ -315,11 +315,16 @@ class DashboardViewModel @Inject constructor(
         // enlace legado cuya selección el usuario no tocó (se conserva).
         // Ingresos y plazos nunca se mantienen, ni con marca manual.
         if (merged.tripId != null) {
-            val activeTrip = db.tripDao().activeAt(merged.timestamp)?.id
+            // Valida el viaje ELEGIDO por ID (existencia + cobertura de
+            // fecha); activeAt devuelve un solo viaje y con solapados
+            // borraría una selección válida.
+            val covering = TripLinker.selectedTripCovering(
+                db, merged.tripId!!, merged.timestamp
+            )
             val unchangedSelection = merged.tripId == current?.tripId &&
                 merged.tripManual == (current?.tripManual ?: false)
             val keep = TripLinker.keepLink(
-                merged, activeTrip, unchangedSelection,
+                merged, covering, unchangedSelection,
                 TripLinker.recurringMerchants(db)
             )
             if (!keep) merged = merged.copy(tripId = null, tripManual = false)

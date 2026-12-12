@@ -35,4 +35,7 @@ interface TripDao {
 
     @Query("SELECT * FROM trips WHERE :ts BETWEEN startDate AND endDate LIMIT 1")
     suspend fun activeAt(ts: Long): TripEntity?
+
+    @Query("SELECT * FROM trips WHERE id = :id")
+    suspend fun getById(id: Long): TripEntity?
 }
