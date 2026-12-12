@@ -22,6 +22,11 @@ class AjustesViewModel @Inject constructor(
 
     val ignoreKeywords: StateFlow<Set<String>> = settings.ignoreKeywords
 
+    val ticketScanConsent: StateFlow<Boolean> = settings.ticketScanConsent
+
+    fun setTicketScanConsent(granted: Boolean) =
+        settings.setTicketScanConsent(granted)
+
     fun toggle(packageName: String, enabled: Boolean) =
         settings.setPackageEnabled(packageName, enabled)
 

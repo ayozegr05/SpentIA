@@ -30,6 +30,19 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
     )
     val ignoreKeywords: StateFlow<Set<String>> = _ignoreKeywords.asStateFlow()
 
+    // Consentimiento del escáner de tickets: por defecto NO. Sin él
+    // ninguna imagen se lee, copia, codifica ni se envía a Gemini.
+    // Revocable en cualquier momento desde Ajustes.
+    private val _ticketScanConsent = MutableStateFlow(
+        prefs.getBoolean(KEY_TICKET_CONSENT, false)
+    )
+    val ticketScanConsent: StateFlow<Boolean> = _ticketScanConsent.asStateFlow()
+
+    fun setTicketScanConsent(granted: Boolean) {
+        prefs.edit().putBoolean(KEY_TICKET_CONSENT, granted).apply()
+        _ticketScanConsent.value = granted
+    }
+
     fun addIgnoreKeyword(keyword: String) {
         if (keyword.isBlank()) return
         val updated = _ignoreKeywords.value + keyword.trim()
@@ -77,6 +90,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         private const val KEY_PACKAGES = "payment_packages"
         private const val KEY_IGNORE = "ignore_keywords"
         private const val KEY_ONBOARDING = "onboarding_done"
+        private const val KEY_TICKET_CONSENT = "ticket_scan_consent"
         private const val TR_PACKAGE = "de.traderepublic.app"
 
         /** Paquetes erroneos -> paquete real (migracion transparente). */

@@ -67,6 +67,18 @@ class MainActivity : ComponentActivity() {
     /** Imagen compartida a la app: copia local para analizar + original para borrar. */
     private val sharedImage = mutableStateOf<List<Pair<Uri, Uri>>?>(null)
 
+    // Imágenes compartidas a la espera del CONSENTIMIENTO del escáner:
+    // solo referencias en memoria — no se lee, copia ni consulta nada
+    // del URI hasta que el usuario acepta, y no se piden permisos de
+    // fotos antes. Si la autorización temporal del URI caduca mientras
+    // se muestra el aviso, la lectura falla y se pide compartir de nuevo.
+    private val shareGate = com.spentia.app.core.SharedImageGate(
+        consent = { settingsRepository.ticketScanConsent.value },
+        grantConsent = { settingsRepository.setTicketScanConsent(true) },
+        import = ::routeShared
+    )
+    private val sharedPendingConsent = mutableStateOf<List<Uri>?>(null)
+
     // Imágenes compartidas a la espera del permiso de fotos (necesario
     // para localizar el original en la galería y poder borrarlo).
     private var pendingShared: List<Uri>? = null
@@ -94,7 +106,9 @@ class MainActivity : ComponentActivity() {
                         openAddExpense = openAddExpense.value,
                         onAddExpenseOpened = { openAddExpense.value = false },
                         sharedImage = sharedImage.value,
-                        onSharedImageConsumed = { sharedImage.value = null }
+                        onSharedImageConsumed = { sharedImage.value = null },
+                        sharedPendingConsent = sharedPendingConsent.value,
+                        onSharedConsentAnswer = ::onSharedConsentAnswer
                     )
                 } else {
                     OnboardingScreen(onFinish = { settingsRepository.setOnboardingDone() })
@@ -115,26 +129,15 @@ class MainActivity : ComponentActivity() {
             intent.getLongExtra(com.spentia.app.core.CaptureNotifier.EXTRA_EXPENSE_ID, -1L)
         if (expenseId > 0) highlightExpenseId.longValue = expenseId
         if (intent.action == ACTION_ADD_EXPENSE) openAddExpense.value = true
-        if (intent.type?.startsWith("image/") != true) return
-        val sources: List<Uri> = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-            )
-            Intent.ACTION_SEND_MULTIPLE ->
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-                }.orEmpty()
-            else -> emptyList()
-        }
+        val sources = com.spentia.app.core.sharedImageUris(intent)
         if (sources.isEmpty()) return
+        // Puerta de consentimiento: sin aceptación previa no se toca
+        // ningún URI (ni permiso de fotos, ni copia, ni consulta).
+        shareGate.onSharedImages(sources)
+        sharedPendingConsent.value = shareGate.pendingConsent
+    }
+
+    private fun routeShared(sources: List<Uri>) {
         val needsLookup = sources.any { quickMediaUri(it) == null }
         if (needsLookup &&
             checkSelfPermission(imagePermission) != PackageManager.PERMISSION_GRANTED
@@ -146,6 +149,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Respuesta del aviso de consentimiento para imágenes compartidas. */
+    private fun onSharedConsentAnswer(accepted: Boolean) {
+        shareGate.onConsentAnswer(accepted)
+        sharedPendingConsent.value = shareGate.pendingConsent
+    }
+
     // El permiso de lectura de la URI es temporal: se copia a caché y se
     // resuelve ya la URI real de MediaStore del original (para papelera).
     private fun processShared(sources: List<Uri>) {
@@ -155,7 +164,18 @@ class MainActivity : ComponentActivity() {
                     copy to (withContext(Dispatchers.IO) { resolveOriginal(uri) } ?: uri)
                 }
             }
-            if (copies.isNotEmpty()) sharedImage.value = copies
+            if (copies.isNotEmpty()) {
+                sharedImage.value = copies
+            } else {
+                // La autorización temporal del URI caducó (p.ej. mientras
+                // se mostraba el aviso de consentimiento).
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "No se pudieron leer las imágenes. " +
+                        "Compártelas o selecciónalas de nuevo.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -231,14 +251,18 @@ fun SpentIARoot(
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
     sharedImage: List<Pair<Uri, Uri>>? = null,
-    onSharedImageConsumed: () -> Unit = {}
+    onSharedImageConsumed: () -> Unit = {},
+    sharedPendingConsent: List<Uri>? = null,
+    onSharedConsentAnswer: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
 
     // Entradas externas (noti de captura, tile, shortcut, imagen
     // compartida): vuelven al dashboard aunque haya subpantalla encima.
-    LaunchedEffect(highlightExpenseId, openAddExpense, sharedImage) {
-        if (highlightExpenseId > 0 || openAddExpense || sharedImage != null) {
+    LaunchedEffect(highlightExpenseId, openAddExpense, sharedImage, sharedPendingConsent) {
+        if (highlightExpenseId > 0 || openAddExpense || sharedImage != null ||
+            sharedPendingConsent != null
+        ) {
             navController.popBackStack(Screen.Dashboard.route, inclusive = false)
         }
     }
@@ -296,7 +320,9 @@ fun SpentIARoot(
                     openAddExpense = openAddExpense,
                     onAddExpenseOpened = onAddExpenseOpened,
                     sharedImages = sharedImage,
-                    onSharedImageConsumed = onSharedImageConsumed
+                    onSharedImageConsumed = onSharedImageConsumed,
+                    sharedPendingConsent = sharedPendingConsent,
+                    onSharedConsentAnswer = onSharedConsentAnswer
                 )
             }
             composable(Screen.Rules.route) {

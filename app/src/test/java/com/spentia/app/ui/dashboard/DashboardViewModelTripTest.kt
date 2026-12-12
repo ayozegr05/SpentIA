@@ -9,6 +9,7 @@ import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.GeminiRepository
+import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.data.repository.TripRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -55,7 +56,10 @@ class DashboardViewModelTripTest {
         val categoryRepo = CategoryRepository(db, db.categoryDao())
         val tripRepo = TripRepository(db, db.tripDao())
         val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo)
-        vm = DashboardViewModel(db, context, expenseRepo, categoryRepo, geminiRepo)
+        vm = DashboardViewModel(
+            db, context, expenseRepo, categoryRepo, geminiRepo,
+            SettingsRepository(context)
+        )
 
         // Two trips covering Dec 8 (tripA inserted first — activeAt's
         // unordered LIMIT 1 would return it and drop a link to tripB).

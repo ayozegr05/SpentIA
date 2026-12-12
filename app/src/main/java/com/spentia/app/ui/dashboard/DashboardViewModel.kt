@@ -23,6 +23,7 @@ import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +36,15 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Calendar
+
+/**
+ * Se intentó analizar un ticket sin consentimiento del usuario.
+ * La UI filtra la entrada antes, así que llegar aquí es defensivo;
+ * no debe mostrarse como un error de análisis.
+ */
+class TicketScanNotConsented : IllegalStateException(
+    "Ticket scan attempted without user consent"
+)
 
 data class CategoryTotal(
     val categoryId: Long?,
@@ -107,8 +117,25 @@ class DashboardViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val expenseRepository: ExpenseRepository,
     private val categoryRepository: CategoryRepository,
-    private val geminiRepository: GeminiRepository
+    private val geminiRepository: GeminiRepository,
+    private val settings: SettingsRepository
 ) : ViewModel() {
+
+    /** Consentimiento del escáner de tickets (observable para la UI). */
+    val ticketScanConsent: StateFlow<Boolean> = settings.ticketScanConsent
+
+    fun setTicketScanConsent(granted: Boolean) =
+        settings.setTicketScanConsent(granted)
+
+    /**
+     * Costura de test: el analizador real llama a Gemini; los tests
+     * sustituyen esta función por un fake para contar llamadas sin
+     * red ni credenciales.
+     */
+    var ticketAnalyzer: suspend (
+        base64: String, mimeType: String, categories: List<CategoryEntity>
+    ) -> Result<TicketAnalysis> =
+        { b, m, c -> geminiRepository.analyzeTicket(b, m, c) }
 
     private val monthOffset = MutableStateFlow(0L)
     private val filters = MutableStateFlow(ExpenseFilters())
@@ -389,9 +416,18 @@ class DashboardViewModel @Inject constructor(
         return CsvExporter.buildCsv(state.expenses, state.categories)
     }
 
-    /** Analiza un ticket escaneado con Gemini Vision. */
-    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketAnalysis> =
-        geminiRepository.analyzeTicket(imageBase64, mimeType, categoryRepository.getAll())
+    /**
+     * Analiza un ticket escaneado. PUERTA DE CONSENTIMIENTO: sin la
+     * aceptación expresa del usuario la llamada al analizador nunca se
+     * realiza — ninguna ruta (cámara, galería, compartir) pasa de aquí
+     * sin consentimiento.
+     */
+    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketAnalysis> {
+        if (!settings.ticketScanConsent.value) {
+            return Result.failure(TicketScanNotConsented())
+        }
+        return ticketAnalyzer(imageBase64, mimeType, categoryRepository.getAll())
+    }
 
     /** True si ya existe un gasto igual: mismo comercio, importe y día. */
     suspend fun isDuplicateExpense(merchant: String, amountCents: Long, timestamp: Long): Boolean {

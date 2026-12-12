@@ -46,6 +46,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
+import com.spentia.app.ui.components.TicketConsentDialog
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,6 +60,8 @@ fun AjustesScreen(
 ) {
     val packages by viewModel.packages.collectAsState()
     val ignoreKeywords by viewModel.ignoreKeywords.collectAsState()
+    val ticketScanConsent by viewModel.ticketScanConsent.collectAsState()
+    var showTicketConsent by remember { mutableStateOf(false) }
     var customPackage by remember { mutableStateOf("") }
     var newIgnoreKeyword by remember { mutableStateOf("") }
 
@@ -157,6 +160,42 @@ fun AjustesScreen(
                         enabled = true,
                         onToggle = { viewModel.toggle(packageName, it) }
                     )
+                }
+            }
+
+            item {
+                Text("Escáner de tickets", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Si lo activas, las fotos de tickets se envían a Google " +
+                        "Gemini para extraer el gasto. Desactivado, las " +
+                        "imágenes no salen del móvil: el gasto se añade a mano.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Enviar tickets a Gemini",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = ticketScanConsent,
+                            onCheckedChange = { wanted ->
+                                // Activar exige el aviso informado: el
+                                // consentimiento solo se guarda si se
+                                // acepta en el diálogo. Desactivar es
+                                // inmediato (revocación).
+                                if (wanted) showTicketConsent = true
+                                else viewModel.setTicketScanConsent(false)
+                            }
+                        )
+                    }
                 }
             }
 
@@ -308,6 +347,16 @@ fun AjustesScreen(
                 )
             }
         }
+    }
+
+    if (showTicketConsent) {
+        TicketConsentDialog(
+            onAccept = {
+                viewModel.setTicketScanConsent(true)
+                showTicketConsent = false
+            },
+            onReject = { showTicketConsent = false }
+        )
     }
 
     if (showRestoreConfirm) {

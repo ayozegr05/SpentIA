@@ -4,6 +4,7 @@ import com.spentia.app.R
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.core.PayMethods
+import com.spentia.app.core.ScanQueue
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
@@ -89,11 +90,13 @@ import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.MonthlyBarChart
 import com.spentia.app.ui.components.PermissionBanner
+import com.spentia.app.ui.components.TicketConsentDialog
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.theme.InsightYellow
 import com.spentia.app.ui.util.formatCents
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.YearMonth
@@ -112,6 +115,8 @@ fun DashboardScreen(
     onAddExpenseOpened: () -> Unit = {},
     sharedImages: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {},
+    sharedPendingConsent: List<Uri>? = null,
+    onSharedConsentAnswer: (Boolean) -> Unit = {},
     pendingMonthOffset: Long? = null,
     onMonthOffsetConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel()
@@ -188,30 +193,56 @@ fun DashboardScreen(
     }
 
     var showTicketChooser by remember { mutableStateOf(false) }
+    var showScanConsent by remember { mutableStateOf(false) }
     var scanningTicket by remember { mutableStateOf(false) }
     var scannedAnalysis by remember { mutableStateOf<TicketAnalysis?>(null) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var scannedSourceUri by remember { mutableStateOf<Uri?>(null) }
 
+    // Consentimiento del escáner: puerta reactiva para la UI (la
+    // lectura dentro de corrutinas va a StateFlow, no a este estado).
+    val ticketScanConsent by viewModel.ticketScanConsent.collectAsState()
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+
+    // Solo las copias nuestras (file:// o FileProvider) se borran; las
+    // content:// de galería o de otras apps son del usuario.
+    fun deleteCachedCopy(uri: Uri) {
+        if (uri.scheme == "file" ||
+            uri.authority == "${context.packageName}.fileprovider"
+        ) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+    }
+
     fun processTicketImage(uri: Uri) {
-        scope.launch {
+        // Segunda puerta: si el consentimiento se revocó entre la
+        // entrada y este punto, nada se lee ni se envía.
+        if (!viewModel.ticketScanConsent.value) return
+        scanJob = scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
             // La copia en cache ya no hace falta: se borra al instante.
-            if (uri.scheme == "file" ||
-                uri.authority == "${context.packageName}.fileprovider"
-            ) {
-                runCatching { context.contentResolver.delete(uri, null, null) }
+            deleteCachedCopy(uri)
+            // Revocación durante la codificación: no se llama a Gemini.
+            if (!viewModel.ticketScanConsent.value) {
+                scanningTicket = false
+                return@launch
             }
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
+            // Revocación mientras la llamada ya enviada volvía: la
+            // petición no se puede retirar, pero el resultado se
+            // descarta (no se muestra el diálogo de confirmación).
+            if (!viewModel.ticketScanConsent.value) return@launch
             result?.onSuccess { scannedAnalysis = it }
                 ?.onFailure {
-                    Toast.makeText(
-                        context,
-                        "No se pudo analizar el ticket: ${it.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (it !is TicketScanNotConsented) {
+                        Toast.makeText(
+                            context,
+                            "No se pudo analizar el ticket: ${it.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 } ?: Toast.makeText(context, "No se pudo leer la imagen", Toast.LENGTH_LONG).show()
         }
     }
@@ -227,9 +258,10 @@ fun DashboardScreen(
     }
 
     // Cola de imágenes a escanear (multi-selección de galería): se
-    // confirman una a una en orden.
+    // confirman una a una en orden. `ScanQueue` aplica la puerta de
+    // consentimiento — revocar la vacía.
     // Cada elemento: (imagen a analizar, original a mandar a papelera).
-    var pendingImageUris by remember { mutableStateOf(listOf<Pair<Uri, Uri>>()) }
+    val scanQueue = remember { ScanQueue { viewModel.ticketScanConsent.value } }
     var scanTotal by remember { mutableStateOf(0) }
     var scanIndex by remember { mutableStateOf(0) }
     var scanSaved by remember { mutableStateOf(0) }
@@ -326,24 +358,44 @@ fun DashboardScreen(
     }
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
-        if (items.isEmpty()) return
+        // Consentimiento revocado entre la selección y el encolado:
+        // ScanQueue devuelve null — las URIs se descartan y las copias
+        // temporales en caché (de imágenes compartidas) se borran.
+        val first = scanQueue.enqueue(items) ?: run {
+            items.forEach { deleteCachedCopy(it.first) }
+            return
+        }
         scanTotal = items.size
         scanIndex = 1
         scanSaved = 0
         scanTrashed = 0
-        pendingImageUris = items.drop(1)
-        scannedSourceUri = items.first().second
-        processTicketImage(items.first().first)
+        scannedSourceUri = first.second
+        processTicketImage(first.first)
     }
 
     fun advanceImageQueue() {
-        val next = pendingImageUris.firstOrNull()
-        pendingImageUris = pendingImageUris.drop(1)
+        val next = scanQueue.advance()
         if (next != null) {
             scanIndex++
             scannedSourceUri = next.second
             processTicketImage(next.first)
         } else {
+            finishScan()
+        }
+    }
+
+    // Revocación del consentimiento: se cancela el análisis en curso y
+    // se descarta la cola (las copias temporales en caché se borran).
+    // Una petición ya enviada a Gemini no se puede retirar — su
+    // respuesta se descarta en processTicketImage.
+    LaunchedEffect(ticketScanConsent) {
+        if (!ticketScanConsent) {
+            scanJob?.cancel()
+            scanQueue.remaining.forEach { deleteCachedCopy(it.first) }
+            scanQueue.clear()
+            scannedAnalysis = null
+            scannedSourceUri = null
+            scanningTicket = false
             finishScan()
         }
     }
@@ -387,7 +439,10 @@ fun DashboardScreen(
                     IconButton(onClick = onOpenTrips) {
                         Icon(Icons.Default.Flight, contentDescription = "Viajes")
                     }
-                    IconButton(onClick = { showTicketChooser = true }) {
+                    IconButton(onClick = {
+                        if (ticketScanConsent) showTicketChooser = true
+                        else showScanConsent = true
+                    }) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
                     }
                     IconButton(onClick = { shareCsv(context, scope, viewModel.exportCsv(), state.monthLabel) }) {
@@ -723,6 +778,25 @@ fun DashboardScreen(
         )
     }
 
+    // Aviso de consentimiento al primer uso del escáner (icono de
+    // cámara) y para imágenes compartidas desde otra app.
+    if (showScanConsent) {
+        TicketConsentDialog(
+            onAccept = {
+                viewModel.setTicketScanConsent(true)
+                showScanConsent = false
+                showTicketChooser = true
+            },
+            onReject = { showScanConsent = false }
+        )
+    }
+    if (sharedPendingConsent != null) {
+        TicketConsentDialog(
+            onAccept = { onSharedConsentAnswer(true) },
+            onReject = { onSharedConsentAnswer(false) }
+        )
+    }
+
     if (showTicketChooser) {
         AlertDialog(
             onDismissRequest = { showTicketChooser = false },
@@ -857,7 +931,7 @@ fun DashboardScreen(
             categories = state.categoryList,
             trips = state.trips,
             recurringMerchants = recurringMerchants,
-            remainingCount = pendingImageUris.size,
+            remainingCount = scanQueue.remaining.size,
             noteSuggestions = state.noteSuggestions,
             onDismiss = {
                 scannedAnalysis = null
