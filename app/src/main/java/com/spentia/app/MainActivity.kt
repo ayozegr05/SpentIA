@@ -72,6 +72,10 @@ class MainActivity : ComponentActivity() {
     // del URI hasta que el usuario acepta, y no se piden permisos de
     // fotos antes. Si la autorización temporal del URI caduca mientras
     // se muestra el aviso, la lectura falla y se pide compartir de nuevo.
+    private val shareGate = com.spentia.app.core.SharedImageGate(
+        consent = { settingsRepository.ticketScanConsent.value },
+        import = ::routeShared
+    )
     private val sharedPendingConsent = mutableStateOf<List<Uri>?>(null)
 
     // Imágenes compartidas a la espera del permiso de fotos (necesario
@@ -124,33 +128,12 @@ class MainActivity : ComponentActivity() {
             intent.getLongExtra(com.spentia.app.core.CaptureNotifier.EXTRA_EXPENSE_ID, -1L)
         if (expenseId > 0) highlightExpenseId.longValue = expenseId
         if (intent.action == ACTION_ADD_EXPENSE) openAddExpense.value = true
-        if (intent.type?.startsWith("image/") != true) return
-        val sources: List<Uri> = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-            )
-            Intent.ACTION_SEND_MULTIPLE ->
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-                }.orEmpty()
-            else -> emptyList()
-        }
+        val sources = com.spentia.app.core.sharedImageUris(intent)
         if (sources.isEmpty()) return
         // Puerta de consentimiento: sin aceptación previa no se toca
         // ningún URI (ni permiso de fotos, ni copia, ni consulta).
-        if (!settingsRepository.ticketScanConsent.value) {
-            sharedPendingConsent.value = sources
-            return
-        }
-        routeShared(sources)
+        shareGate.onSharedImages(sources)
+        sharedPendingConsent.value = shareGate.pendingConsent
     }
 
     private fun routeShared(sources: List<Uri>) {
@@ -167,10 +150,8 @@ class MainActivity : ComponentActivity() {
 
     /** Respuesta del aviso de consentimiento para imágenes compartidas. */
     private fun onSharedConsentAnswer(accepted: Boolean) {
-        val sources = sharedPendingConsent.value
-        sharedPendingConsent.value = null
-        if (!accepted || sources == null) return
-        routeShared(sources)
+        shareGate.onConsentAnswer(accepted)
+        sharedPendingConsent.value = shareGate.pendingConsent
     }
 
     // El permiso de lectura de la URI es temporal: se copia a caché y se

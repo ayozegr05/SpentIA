@@ -4,6 +4,7 @@ import com.spentia.app.R
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.core.PayMethods
+import com.spentia.app.core.ScanQueue
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
@@ -251,9 +252,10 @@ fun DashboardScreen(
     }
 
     // Cola de imágenes a escanear (multi-selección de galería): se
-    // confirman una a una en orden.
+    // confirman una a una en orden. `ScanQueue` aplica la puerta de
+    // consentimiento — revocar la vacía.
     // Cada elemento: (imagen a analizar, original a mandar a papelera).
-    var pendingImageUris by remember { mutableStateOf(listOf<Pair<Uri, Uri>>()) }
+    val scanQueue = remember { ScanQueue { viewModel.ticketScanConsent.value } }
     var scanTotal by remember { mutableStateOf(0) }
     var scanIndex by remember { mutableStateOf(0) }
     var scanSaved by remember { mutableStateOf(0) }
@@ -350,22 +352,20 @@ fun DashboardScreen(
     }
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
-        if (items.isEmpty()) return
         // Consentimiento revocado entre la selección y el encolado:
-        // las URIs se descartan sin tocar su contenido.
-        if (!viewModel.ticketScanConsent.value) return
+        // ScanQueue devuelve null y las URIs se descartan sin tocar su
+        // contenido.
+        val first = scanQueue.enqueue(items) ?: return
         scanTotal = items.size
         scanIndex = 1
         scanSaved = 0
         scanTrashed = 0
-        pendingImageUris = items.drop(1)
-        scannedSourceUri = items.first().second
-        processTicketImage(items.first().first)
+        scannedSourceUri = first.second
+        processTicketImage(first.first)
     }
 
     fun advanceImageQueue() {
-        val next = pendingImageUris.firstOrNull()
-        pendingImageUris = pendingImageUris.drop(1)
+        val next = scanQueue.advance()
         if (next != null) {
             scanIndex++
             scannedSourceUri = next.second
@@ -382,14 +382,14 @@ fun DashboardScreen(
     LaunchedEffect(ticketScanConsent) {
         if (!ticketScanConsent) {
             scanJob?.cancel()
-            pendingImageUris.forEach { (uri, _) ->
+            scanQueue.remaining.forEach { (uri, _) ->
                 if (uri.scheme == "file" ||
                     uri.authority == "${context.packageName}.fileprovider"
                 ) {
                     runCatching { context.contentResolver.delete(uri, null, null) }
                 }
             }
-            pendingImageUris = emptyList()
+            scanQueue.clear()
             scannedAnalysis = null
             scannedSourceUri = null
             scanningTicket = false
@@ -928,7 +928,7 @@ fun DashboardScreen(
             categories = state.categoryList,
             trips = state.trips,
             recurringMerchants = recurringMerchants,
-            remainingCount = pendingImageUris.size,
+            remainingCount = scanQueue.remaining.size,
             noteSuggestions = state.noteSuggestions,
             onDismiss = {
                 scannedAnalysis = null
