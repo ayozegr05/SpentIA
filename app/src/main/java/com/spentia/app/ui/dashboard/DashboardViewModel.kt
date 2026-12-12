@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
+import com.spentia.app.core.TripLinker
 import com.spentia.app.data.analysis.PatternAnalyzer
 import com.spentia.app.data.analysis.RecurringCandidate
 import com.spentia.app.data.analysis.RecurringDetector
@@ -309,11 +310,26 @@ class DashboardViewModel @Inject constructor(
         var merged = expense.copy(
             installmentPlanId = expense.installmentPlanId ?: current?.installmentPlanId
         )
-        // Si la fecha nueva ya no cae dentro de su viaje, se desvincula.
-        if (merged.tripId != null &&
-            db.tripDao().activeAt(merged.timestamp)?.id != merged.tripId
-        ) {
-            merged = merged.copy(tripId = null)
+        // Si la fecha nueva ya no cae dentro de su viaje, se desvincula;
+        // y si dejó de ser elegible sin marca manual, también — salvo el
+        // enlace legado cuya selección el usuario no tocó (se conserva).
+        // Ingresos y plazos nunca se mantienen, ni con marca manual.
+        if (merged.tripId != null) {
+            // Valida el viaje ELEGIDO por ID (existencia + cobertura de
+            // fecha); activeAt devuelve un solo viaje y con solapados
+            // borraría una selección válida.
+            val covering = TripLinker.selectedTripCovering(
+                db, merged.tripId!!, merged.timestamp
+            )
+            val unchangedSelection = merged.tripId == current?.tripId &&
+                merged.tripManual == (current?.tripManual ?: false)
+            val keep = TripLinker.keepLink(
+                merged, covering, unchangedSelection,
+                TripLinker.recurringMerchants(db)
+            )
+            if (!keep) merged = merged.copy(tripId = null, tripManual = false)
+        } else {
+            merged = merged.copy(tripManual = false)
         }
         expenseRepository.update(merged)
         // Si este gasto es el origen del plan, los plazos pendientes
@@ -342,7 +358,23 @@ class DashboardViewModel @Inject constructor(
 
     /** Gasto nuevo: abre plan si se marcó plazo, si no busca su plazo pendiente. */
     private suspend fun addAndLink(expense: ExpenseEntity, chargeDay: Int? = null) {
-        val saved = expense.copy(id = expenseRepository.add(expense))
+        // Aplica la regla de enlace en la escritura, no solo en la UI:
+        // ingresos/plazos nunca se enlazan; PayPal/recurrente solo con
+        // marca manual expresa.
+        var clean = TripLinker.normalizeNewLink(
+            expense, TripLinker.recurringMerchants(db)
+        )
+        // El viaje elegido debe existir y cubrir la fecha del gasto: la
+        // selección del diálogo puede quedar obsoleta si la fecha se
+        // movió después de elegir viaje.
+        if (clean.tripId != null &&
+            TripLinker.selectedTripCovering(
+                db, clean.tripId!!, clean.timestamp
+            ) == null
+        ) {
+            clean = clean.copy(tripId = null, tripManual = false)
+        }
+        val saved = clean.copy(id = expenseRepository.add(clean))
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)
         SpentIAWidget.updateAll(context)
@@ -388,7 +420,8 @@ class DashboardViewModel @Inject constructor(
         installmentNo: Int? = null,
         chargeDay: Int? = null,
         type: String = ExpenseType.EXPENSE,
-        tripId: Long? = null
+        tripId: Long? = null,
+        tripManual: Boolean = false
     ) = viewModelScope.launch {
         addAndLink(
             ExpenseEntity(
@@ -404,7 +437,8 @@ class DashboardViewModel @Inject constructor(
                 payMethod = if (installmentNo != null || sourcePackage == "paypal") "PayPal" else null,
                 installmentNo = installmentNo,
                 installmentTotal = installmentNo?.let { InstallmentPlans.DEFAULT_TOTAL },
-                tripId = if (installmentNo == null) tripId else null
+                tripId = if (installmentNo == null) tripId else null,
+                tripManual = tripManual && installmentNo == null
             ), chargeDay
         )
     }

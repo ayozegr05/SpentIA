@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
         InstallmentEntity::class, TripEntity::class
     ],
-    version = 20,
+    version = 21,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -229,6 +229,17 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // tripManual distingue el enlace a viaje deliberado del
+                // automatico. Los tripId existentes se conservan y quedan
+                // como legado (false) — nada se reclasifica ni se borra.
+                db.execSQL(
+                    "ALTER TABLE expenses ADD COLUMN tripManual INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         private val MIGRATION_16_17 = object : Migration(16, 17) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Nueva categoria "Inversiones" para instalaciones existentes.
@@ -272,6 +283,17 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        /** All migrations, in order — exposed for migration tests. */
+        internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+            MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+            MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
+            MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
+            MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
+            MIGRATION_19_20, MIGRATION_20_21
+        )
+
         fun get(context: Context): SpentIADatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -279,15 +301,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                     SpentIADatabase::class.java,
                     "spentia.db"
                 )
-                    .addMigrations(
-                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                        MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
-                        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
-                        MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
-                        MIGRATION_19_20
-                    )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

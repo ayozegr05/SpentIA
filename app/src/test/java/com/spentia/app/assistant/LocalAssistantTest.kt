@@ -198,7 +198,7 @@ class LocalAssistantTest {
         val text = runBlocking {
             assistant.answer("cuánto llevo en el viaje de Retiro", today)
         }
-        assertTrue(text.contains("no tiene movimientos"))
+        assertTrue(text.contains("no tiene gastos asociados"))
         assertTrue(text.contains("Retiro"))
         assertTrue(!text.contains("€") && !text.contains("$") && !text.contains("£"))
     }
@@ -212,19 +212,25 @@ class LocalAssistantTest {
     // ---- trip totals ----
 
     @Test
-    fun `viaje muestra gastado devueltos y neto por separado`() {
+    fun `viaje excluye ingresos vinculados de los totales`() {
+        // "Devolución hotel" is INCOME linked to the trip: the type
+        // cannot tell refunds from other income, so it is left out of
+        // the totals entirely — never shown as "devueltos".
         val a = resolve("¿cuánto llevo en el viaje de La Graciosa?") as AssistantAnswer.Trip
         assertEquals("La Graciosa", a.name)
         assertEquals(38_500L, a.amounts["EUR"]!!.spentCents)
-        assertEquals(6_750L, a.amounts["EUR"]!!.refundedCents)
-        assertEquals(31_750L, a.amounts["EUR"]!!.netCents)
-        assertEquals(3, a.count)
+        assertEquals(2, a.count)
+        val text = runBlocking {
+            assistant.answer("¿cuánto llevo en el viaje de La Graciosa?", today)
+        }
+        assertTrue(!text.contains("devueltos"))
+        assertTrue(text.contains("385,00 €"))
     }
 
     @Test
     fun `viaje se reconoce sin la palabra viaje`() {
         val a = resolve("cuanto llevo en la graciosa") as AssistantAnswer.Trip
-        assertEquals(31_750L, a.amounts["EUR"]!!.netCents)
+        assertEquals(38_500L, a.amounts["EUR"]!!.spentCents)
     }
 
     @Test
@@ -242,24 +248,24 @@ class LocalAssistantTest {
         // y en 2025 solo Refugio (78,00) — aunque el viaje es uno solo.
         val a24 = resolve("balance de viajes de 2024") as AssistantAnswer.TripYear
         val nieve24 = a24.rows.first { it.tripName == "Nieve" }
-        assertEquals(4_500L, nieve24.amounts["EUR"]!!.netCents)
+        assertEquals(4_500L, nieve24.amounts["EUR"]!!.spentCents)
         assertEquals(1, nieve24.count)
 
         val a25 = resolve("¿cuál fue el balance de viajes en 2025?") as AssistantAnswer.TripYear
         val nieve25 = a25.rows.first { it.tripName == "Nieve" }
-        assertEquals(7_800L, nieve25.amounts["EUR"]!!.netCents)
+        assertEquals(7_800L, nieve25.amounts["EUR"]!!.spentCents)
         val graciosa = a25.rows.first { it.tripName == "La Graciosa" }
-        assertEquals(31_750L, graciosa.amounts["EUR"]!!.netCents)
-        // 39 550 + 1 500 (Harrods EUR en Londres) — por moneda, nunca mezclado
-        assertEquals(41_050L, a25.netTotals["EUR"])
-        assertEquals(4_500L, a25.netTotals["GBP"])
+        assertEquals(38_500L, graciosa.amounts["EUR"]!!.spentCents)
+        // 38 500 + 7 800 + 1 500 (Harrods EUR en Londres) — por moneda, nunca mezclado
+        assertEquals(47_800L, a25.spentTotals["EUR"])
+        assertEquals(5_000L, a25.spentTotals["GBP"])
     }
 
     @Test
     fun `balance anual sin movimientos lo dice`() {
         val a = resolve("balance de viajes 2023") as AssistantAnswer.TripYear
         assertTrue(a.rows.isEmpty())
-        assertTrue(a.netTotals.isEmpty())
+        assertTrue(a.spentTotals.isEmpty())
     }
 
     // ---- multi-currency: amounts are never summed across currencies ----
@@ -282,9 +288,9 @@ class LocalAssistantTest {
     fun `viaje multimoneda separa gastado devueltos y neto por moneda`() {
         val a = resolve("cuánto llevo en el viaje de Londres") as AssistantAnswer.Trip
         assertEquals(5_000L, a.amounts["GBP"]!!.spentCents)
-        assertEquals(500L, a.amounts["GBP"]!!.refundedCents)
-        assertEquals(4_500L, a.amounts["GBP"]!!.netCents)
+        assertEquals(0L, a.amounts["GBP"]!!.refundedCents)
         assertEquals(1_500L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(3, a.count)
 
         val text = runBlocking {
             assistant.answer("cuánto llevo en el viaje de Londres", today)
@@ -296,13 +302,13 @@ class LocalAssistantTest {
     @Test
     fun `balance anual multimoneda lista netos por moneda sin sumarlos`() {
         val a = resolve("balance de viajes de 2025") as AssistantAnswer.TripYear
-        assertEquals(4_500L, a.netTotals["GBP"])
-        assertEquals(41_050L, a.netTotals["EUR"])
+        assertEquals(5_000L, a.spentTotals["GBP"])
+        assertEquals(47_800L, a.spentTotals["EUR"])
 
         val text = runBlocking {
             assistant.answer("balance de viajes de 2025", today)
         }
-        assertTrue(text.contains("410,50 €") && text.contains("45,00 £"))
+        assertTrue(text.contains("478,00 €") && text.contains("50,00 £"))
         // Londres row keeps both currencies visible, unmixed
         assertTrue(text.contains("Londres"))
     }
