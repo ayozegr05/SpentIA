@@ -289,8 +289,14 @@ fun AjustesScreen(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                pendingExport = viewModel.exportBackup()
-                                exportLauncher.launch("spentia_backup.json")
+                                when (val r = viewModel.exportBackup()) {
+                                    is BackupManager.ExportResult.Success -> {
+                                        pendingExport = r.json
+                                        exportLauncher.launch("spentia_backup.json")
+                                    }
+                                    is BackupManager.ExportResult.Incompatible ->
+                                        toast("No se pudo generar un backup válido")
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f)
