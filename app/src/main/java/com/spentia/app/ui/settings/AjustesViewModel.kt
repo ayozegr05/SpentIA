@@ -43,24 +43,39 @@ class AjustesViewModel @Inject constructor(
         json: String,
         confirmLegacy: Boolean = false
     ): BackupManager.RestoreResult {
-        // The lock + generation bump make notification actions atomic
-        // relative to the destructive replace: an action already in
-        // flight either completes on the old data before the restore
-        // begins, or observes the bumped generation and refuses.
+        // The lock serializes this against notification actions; the
+        // generation bump is durable BEFORE the destructive replace, so
+        // a crash can never leave restored rows exposed to stale intents
+        // — at worst, pre-issued actions die against preserved data.
         return InstallmentReminders.withRestoreLock {
-            val result = BackupManager.restore(db, json, confirmLegacy)
-            if (result is BackupManager.RestoreResult.Success) {
+            val result = BackupManager.restore(db, json, confirmLegacy) {
                 InstallmentReminders.bumpGeneration(context)
-                SpentIAWidget.updateAll(context)
-                // Previously issued notifications reference rows the
-                // restore replaced; actions are generation-invalidated
-                // anyway, but the visible prompts must not keep asking
-                // about the old database.
-                (context.getSystemService(Context.NOTIFICATION_SERVICE)
-                    as android.app.NotificationManager).cancelAll()
+            }
+            when (result) {
+                is BackupManager.RestoreResult.Success -> {
+                    SpentIAWidget.updateAll(context)
+                    // Previously issued notifications reference rows the
+                    // restore replaced; drop them and re-issue whatever
+                    // is actually due under the new generation.
+                    cancelNotifications()
+                    InstallmentReminders.checkDueLocked(context, db)
+                }
+                is BackupManager.RestoreResult.Failed -> {
+                    // Invalidation may already have happened: drop
+                    // stale prompts and regenerate applicable ones for
+                    // the preserved database.
+                    cancelNotifications()
+                    InstallmentReminders.checkDueLocked(context, db)
+                }
+                else -> {}
             }
             result
         }
+    }
+
+    private fun cancelNotifications() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager).cancelAll()
     }
 
 

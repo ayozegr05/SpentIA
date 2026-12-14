@@ -98,11 +98,22 @@ object BackupManager {
     /**
      * Restores a backup. Returns [RestoreResult.LegacyConfirmationRequired]
      * for valid v1 files unless [confirmLegacy] is true.
+     *
+     * [beforeDestructiveWrite] runs after full validation (and legacy
+     * acceptance) but BEFORE the destructive transaction. Callers use it
+     * to durably invalidate external state referencing the old database
+     * (e.g. the notification-action generation): if it returns false the
+     * restore is aborted with [RestoreResult.Failed] and nothing is
+     * written. Ordering matters — a crash after the transaction commits
+     * but before invalidation persisted would leave restored rows
+     * exposed to stale pending intents; invalidating first keeps the
+     * failure mode safe (pre-issued actions die, data is preserved).
      */
     suspend fun restore(
         db: SpentIADatabase,
         json: String,
-        confirmLegacy: Boolean = false
+        confirmLegacy: Boolean = false,
+        beforeDestructiveWrite: () -> Boolean = { true }
     ): RestoreResult {
         val parsed = when (val r = BackupValidator.parse(json)) {
             is BackupValidator.Result.Ok -> r.data
@@ -113,6 +124,7 @@ object BackupManager {
         if (parsed.version < VERSION && !confirmLegacy) {
             return RestoreResult.LegacyConfirmationRequired
         }
+        if (!beforeDestructiveWrite()) return RestoreResult.Failed
 
         return runCatching {
             db.withTransaction {

@@ -78,11 +78,10 @@ object InstallmentReminders {
      * restore carries a stale generation and can never match again —
      * even if all row identity fields coincide.
      */
-    internal fun bumpGeneration(context: Context) {
+    internal fun bumpGeneration(context: Context): Boolean =
         prefs(context).edit()
             .putLong(KEY_GENERATION, generation(context) + 1)
             .commit()
-    }
 
     fun schedule(context: Context) {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -93,20 +92,22 @@ object InstallmentReminders {
     }
 
     suspend fun checkDue(context: Context) {
-        val db = SpentIADatabase.get(context)
         // Held across load + issuance so an intent always pairs the row
         // state it was built from with the generation that owned it —
         // a record loaded pre-restore can never gain the new generation.
-        withRestoreLock {
-            val gen = generation(context)
-            val now = System.currentTimeMillis()
-            db.installmentDao().getPending()
-                .filter { InstallmentPlans.isDue(it, now) }
-                .forEach {
-                    notify(context, it, gen)
-                    db.installmentDao().update(it.copy(remindAfter = now + DAY_MS))
-                }
-        }
+        withRestoreLock { checkDueLocked(context, SpentIADatabase.get(context)) }
+    }
+
+    /** [checkDue] without the lock — callers must hold [withRestoreLock]. */
+    internal suspend fun checkDueLocked(context: Context, db: SpentIADatabase) {
+        val gen = generation(context)
+        val now = System.currentTimeMillis()
+        db.installmentDao().getPending()
+            .filter { InstallmentPlans.isDue(it, now) }
+            .forEach {
+                notify(context, it, gen)
+                db.installmentDao().update(it.copy(remindAfter = now + DAY_MS))
+            }
     }
 
     fun dismiss(context: Context, id: Long) {
