@@ -38,10 +38,13 @@ class AjustesViewModel @Inject constructor(
 
     suspend fun exportBackup(): String = BackupManager.export(db)
 
-    suspend fun restoreBackup(json: String): Boolean {
-        val ok = BackupManager.restore(db, json)
-        if (ok) SpentIAWidget.updateAll(context)
-        return ok
+    suspend fun restoreBackup(
+        json: String,
+        confirmLegacy: Boolean = false
+    ): BackupManager.RestoreResult {
+        val result = BackupManager.restore(db, json, confirmLegacy)
+        if (result is BackupManager.RestoreResult.Success) SpentIAWidget.updateAll(context)
+        return result
     }
 
 
