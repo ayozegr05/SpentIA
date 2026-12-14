@@ -83,7 +83,15 @@ object TicketParser {
     }
 
     private fun amountsIn(line: String): List<Long> =
-        AMOUNT.findAll(line).mapNotNull { toCents(it.groupValues[1], it.groupValues[2]) }.toList()
+        AMOUNT.findAll(line)
+            .mapNotNull { toCents(it.groupValues[1], it.groupValues[2]) }
+            .toList()
+
+    /** Index of the earliest total/verb label in the line, or -1. */
+    private fun labelIndex(u: String): Int =
+        (TOTAL_LINES + AMOUNT_CONTEXT)
+            .mapNotNull { u.indexOf(it).takeIf { idx -> idx >= 0 } }
+            .minOrNull() ?: -1
 
     private fun parseInternal(
         raw: String,
@@ -111,10 +119,18 @@ object TicketParser {
             val amounts = amountsIn(line)
             if (amounts.isEmpty()) continue
             if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
-            if (TOTAL_LINES.any { u.contains(it) } ||
-                AMOUNT_CONTEXT.any { u.contains(it) }
-            ) {
-                amounts.lastOrNull()?.let { totalLabeled = it }
+            val labelIdx = labelIndex(u)
+            if (labelIdx >= 0) {
+                // The label names the amount that follows it ("PAGASTE
+                // 15,00", "TOTAL 43,20"): take the first amount after the
+                // label, never the last on the line — a later amount is a
+                // different figure (e.g. an installment part).
+                AMOUNT.findAll(line)
+                    .firstOrNull { it.range.first >= labelIdx }
+                    ?.let {
+                        totalLabeled =
+                            toCents(it.groupValues[1], it.groupValues[2])
+                    }
             } else {
                 unlabeledAmounts += amounts
             }

@@ -265,6 +265,26 @@ class TicketParserTest {
     }
 
     @Test
+    fun `installment phrase labels the verb amount not the last one`() {
+        val p = TicketParser.parse(
+            "PAGASTE 15,00 EUR EN 3 PLAZOS DE 5,00 EUR",
+            today = today
+        )
+        assertEquals(1500L, p.totalCents.value)
+        assertFalse(p.totalCents.inferred)
+        assertEquals(true, p.installment.value)
+    }
+
+    @Test
+    fun `contextual multi amount line picks amount after verb`() {
+        val p = TicketParser.parse(
+            "TE HAN COBRADO 12,00 EUR DE 60,00 EUR EN 5 PLAZOS",
+            today = today
+        )
+        assertEquals(1200L, p.totalCents.value)
+    }
+
+    @Test
     fun `bizum received line labels the amount as confirmed`() {
         val p = TicketParser.parse(
             "MARIA PEREZ\nBizum - Has recibido 25,00 EUR",
