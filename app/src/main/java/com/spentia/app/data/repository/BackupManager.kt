@@ -163,16 +163,31 @@ object BackupManager {
         )
     }
 
+    /**
+     * sqlite_sequence.name has no unique constraint, so INSERT is only
+     * safe after checking the row exists — otherwise repeated restores
+     * would accumulate duplicates. Existing marks are never lowered.
+     */
     private fun SpentIADatabase.raiseFloor(table: String, minId: Long) {
         if (minId <= 0) return
         val w = openHelper.writableDatabase
-        w.execSQL(
-            "INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES (?, 0)",
+        w.query(
+            "SELECT seq FROM sqlite_sequence WHERE name = ?",
             arrayOf<Any>(table)
-        )
-        w.execSQL(
-            "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?",
-            arrayOf<Any>(minId, table)
-        )
+        ).use { c ->
+            if (c.moveToFirst()) {
+                if (c.getLong(0) < minId) {
+                    w.execSQL(
+                        "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+                        arrayOf<Any>(minId, table)
+                    )
+                }
+            } else {
+                w.execSQL(
+                    "INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)",
+                    arrayOf<Any>(table, minId)
+                )
+            }
+        }
     }
 }

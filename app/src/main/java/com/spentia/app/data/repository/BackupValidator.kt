@@ -218,6 +218,7 @@ object BackupValidator {
                 fail("expense ${e.id} has unknown type '${e.type}'")
             }
             e.installmentPlanId?.let { pid ->
+                checkRefBound("expense ${e.id} installmentPlanId", pid)
                 // Dangling plan id is tolerated: deleting the anchor
                 // expense at runtime leaves this reference behind
                 // (ExpenseRepository.deleteById does no cleanup).
@@ -250,6 +251,9 @@ object BackupValidator {
             // data that silently disappears on next launch. PAID and
             // CANCELLED rows keep dangling planIds legitimately after
             // the anchor expense is deleted; they are preserved as-is.
+            checkRefBound("installment ${i.id} planId", i.planId)
+            checkRefBound("installment ${i.id} categoryId", i.categoryId)
+            checkRefBound("installment ${i.id} expenseId", i.expenseId)
             val anchor = exps.find { it.id == i.planId }
             if (anchor == null) {
                 if (i.status == InstallmentStatus.PENDING) {
@@ -260,6 +264,13 @@ object BackupValidator {
                 // installmentPlanId == its own id (InstallmentPlans.openPlan).
                 if (anchor.installmentPlanId != anchor.id) {
                     fail("installment ${i.id} references expense ${i.planId} which is not a plan anchor")
+                }
+                // The row's declared plan size must equal the anchor's —
+                // an anchor for "1/3" cannot own a "2/9" installment.
+                val anchorTotal = anchor.installmentTotal
+                    ?: fail("plan anchor ${anchor.id} lacks installmentTotal")
+                if (i.total != anchorTotal) {
+                    fail("installment ${i.id} total ${i.total} mismatches plan total $anchorTotal")
                 }
                 // resyncPendingFromPlans rewrites PENDING rows from the
                 // anchor on startup — a divergent file would silently
@@ -299,9 +310,25 @@ object BackupValidator {
     private fun uniqueIds(tableName: String, ids: List<Long>): Set<Long> {
         val set = mutableSetOf<Long>()
         ids.forEach {
-            if (it <= 0) fail("$tableName contains non-positive id $it")
+            checkIdBound("$tableName id", it)
             if (!set.add(it)) fail("$tableName contains duplicate id $it")
         }
         return set
+    }
+
+    /**
+     * AUTOINCREMENT tops out at Long.MAX_VALUE: ids or retained
+     * references at the edge would make the next insert fail outright,
+     * so anything >= MAX_ID is rejected rather than imported.
+     */
+    private const val MAX_ID = Long.MAX_VALUE - 1
+
+    private fun checkIdBound(what: String, id: Long) {
+        if (id <= 0) fail("$what is not positive ($id)")
+        if (id > MAX_ID) fail("$what exceeds the AUTOINCREMENT range ($id)")
+    }
+
+    private fun checkRefBound(what: String, id: Long?) {
+        if (id != null && id !in 1..MAX_ID) fail("$what out of range ($id)")
     }
 }
