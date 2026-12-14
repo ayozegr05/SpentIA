@@ -6,6 +6,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
@@ -36,12 +37,45 @@ class AjustesViewModel @Inject constructor(
 
     fun removeIgnore(keyword: String) = settings.removeIgnoreKeyword(keyword)
 
-    suspend fun exportBackup(): String = BackupManager.export(db)
+    suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
 
-    suspend fun restoreBackup(json: String): Boolean {
-        val ok = BackupManager.restore(db, json)
-        if (ok) SpentIAWidget.updateAll(context)
-        return ok
+    suspend fun restoreBackup(
+        json: String,
+        confirmLegacy: Boolean = false
+    ): BackupManager.RestoreResult {
+        // The lock serializes this against notification actions; the
+        // generation bump is durable BEFORE the destructive replace, so
+        // a crash can never leave restored rows exposed to stale intents
+        // — at worst, pre-issued actions die against preserved data.
+        return InstallmentReminders.withRestoreLock {
+            val result = BackupManager.restore(db, json, confirmLegacy) {
+                InstallmentReminders.bumpGeneration(context)
+            }
+            when (result) {
+                is BackupManager.RestoreResult.Success -> {
+                    SpentIAWidget.updateAll(context)
+                    // Previously issued notifications reference rows the
+                    // restore replaced; drop them and re-issue whatever
+                    // is actually due under the new generation.
+                    cancelNotifications()
+                    InstallmentReminders.checkDueLocked(context, db)
+                }
+                is BackupManager.RestoreResult.Failed -> {
+                    // Invalidation may already have happened: drop
+                    // stale prompts and regenerate applicable ones for
+                    // the preserved database.
+                    cancelNotifications()
+                    InstallmentReminders.checkDueLocked(context, db)
+                }
+                else -> {}
+            }
+            result
+        }
+    }
+
+    private fun cancelNotifications() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager).cancelAll()
     }
 
 

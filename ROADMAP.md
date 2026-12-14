@@ -58,6 +58,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Onboarding de permisos y configuración inicial guiada (pantalla de bienvenida + acceso directo al ajuste del listener)
 - [x] Icono y splash definitivos (adaptive icon robot+moneda+campana generado con IA; splash con el mismo robot sobre el color del icono)
 - [x] Respaldo/restauración local de la base de datos en JSON (SAF: exportar/importar archivo)
+- [x] BAK-01 — Backup & restore integrity: v2 format covering all five tables (installments included), strict pre-write validation, atomic restore, structured results with explicit legacy confirmation
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
 ## Fase 5 — Ideas futuras (backlog)

@@ -5,20 +5,33 @@ import com.google.gson.Gson
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
 
 /**
- * Exporta e importa toda la base de datos en JSON.
+ * Exports and imports the whole database as JSON.
  *
- * El formato lleva campo `version` para poder migrar backups antiguos
- * si el esquema cambia en el futuro. La restauración es destructiva:
- * vacía las tablas y reinserta con los IDs originales para conservar
- * la integridad de las claves ajenas (todo en una transacción).
+ * Format version (independent of the Room schema version):
+ * - v1: categories, rules, expenses; trips added later; installments
+ *   were never exported. Original entity ids are preserved so soft
+ *   references (categoryId, tripId, planId, expenseId) stay valid.
+ * - v2: adds the `installments` table and strict validation.
+ *
+ * Restoring is destructive but safe: the file is fully validated BEFORE
+ * any write (BackupValidator), then all five tables are replaced in a
+ * single Room transaction — a failure or cancellation rolls everything
+ * back. v1 files always require explicit user confirmation because the
+ * complete installment schedule was never exported and a missing
+ * "trips" key is ambiguous (pre-trips file vs truncated newer one).
  */
 object BackupManager {
 
-    private const val VERSION = 1
+    const val VERSION = 2
+
+    /** Oldest backup format still accepted. */
+    const val MIN_VERSION = 1
+
     private val gson = Gson()
 
     data class BackupData(
@@ -27,41 +40,166 @@ object BackupManager {
         val categories: List<CategoryEntity>? = null,
         val rules: List<MerchantRuleEntity>? = null,
         val expenses: List<ExpenseEntity>? = null,
-        val trips: List<TripEntity>? = null
+        val trips: List<TripEntity>? = null,
+        val installments: List<InstallmentEntity>? = null
     )
 
-    suspend fun export(db: SpentIADatabase): String {
-        val data = BackupData(
-            version = VERSION,
-            exportedAt = System.currentTimeMillis(),
-            categories = db.categoryDao().getAll(),
-            rules = db.merchantRuleDao().getAll(),
-            expenses = db.expenseDao().getAll(),
-            trips = db.tripDao().getAll()
-        )
-        return gson.toJson(data)
+    sealed interface RestoreResult {
+        /** Restored completely. */
+        data object Success : RestoreResult
+
+        /** Valid v1 file — needs explicit confirmation before writing. */
+        data object LegacyConfirmationRequired : RestoreResult
+
+        /** File rejected during validation; nothing was written. */
+        data class Invalid(val reason: String) : RestoreResult
+
+        /** Format version outside the supported range. */
+        data class UnsupportedVersion(val version: Int) : RestoreResult
+
+        /** JSON parsed but a file/DB operation failed after that. */
+        data object Failed : RestoreResult
     }
 
-    /** Devuelve true si el JSON era válido y se restauró completo. */
-    suspend fun restore(db: SpentIADatabase, json: String): Boolean {
-        val data = runCatching { gson.fromJson(json, BackupData::class.java) }
-            .getOrNull() ?: return false
-        if (data.version != VERSION) return false
+    sealed interface ExportResult {
+        /** Backup generated AND revalidated against the restore contract. */
+        data class Success(val json: String) : ExportResult
+
+        /** The database contains records a valid backup cannot express. */
+        data class Incompatible(val reason: String) : ExportResult
+    }
+
+    /**
+     * Exports all five tables in one consistent snapshot. The output is
+     * revalidated through the SAME contract restore enforces — a file
+     * that cannot be restored is never reported as a successful backup.
+     */
+    suspend fun export(db: SpentIADatabase): ExportResult {
+        val data = db.withTransaction {
+            BackupData(
+                version = VERSION,
+                exportedAt = System.currentTimeMillis(),
+                categories = db.categoryDao().getAll(),
+                rules = db.merchantRuleDao().getAll(),
+                expenses = db.expenseDao().getAll(),
+                trips = db.tripDao().getAll(),
+                installments = db.installmentDao().getAll()
+            )
+        }
+        val json = gson.toJson(data)
+        return when (val r = BackupValidator.parse(json)) {
+            is BackupValidator.Result.Ok -> ExportResult.Success(json)
+            is BackupValidator.Result.Invalid -> ExportResult.Incompatible(r.reason)
+            is BackupValidator.Result.Unsupported ->
+                ExportResult.Incompatible("format version ${r.version} not restorable")
+        }
+    }
+
+    /**
+     * Restores a backup. Returns [RestoreResult.LegacyConfirmationRequired]
+     * for valid v1 files unless [confirmLegacy] is true.
+     *
+     * [beforeDestructiveWrite] runs after full validation (and legacy
+     * acceptance) but BEFORE the destructive transaction. Callers use it
+     * to durably invalidate external state referencing the old database
+     * (e.g. the notification-action generation): if it returns false the
+     * restore is aborted with [RestoreResult.Failed] and nothing is
+     * written. Ordering matters — a crash after the transaction commits
+     * but before invalidation persisted would leave restored rows
+     * exposed to stale pending intents; invalidating first keeps the
+     * failure mode safe (pre-issued actions die, data is preserved).
+     */
+    suspend fun restore(
+        db: SpentIADatabase,
+        json: String,
+        confirmLegacy: Boolean = false,
+        beforeDestructiveWrite: () -> Boolean = { true }
+    ): RestoreResult {
+        val parsed = when (val r = BackupValidator.parse(json)) {
+            is BackupValidator.Result.Ok -> r.data
+            is BackupValidator.Result.Invalid -> return RestoreResult.Invalid(r.reason)
+            is BackupValidator.Result.Unsupported ->
+                return RestoreResult.UnsupportedVersion(r.version ?: 0)
+        }
+        if (parsed.version < VERSION && !confirmLegacy) {
+            return RestoreResult.LegacyConfirmationRequired
+        }
+        if (!beforeDestructiveWrite()) return RestoreResult.Failed
 
         return runCatching {
             db.withTransaction {
-                // Orden: primero hijas (FK), luego padres
+                db.installmentDao().deleteAll()
                 db.expenseDao().deleteAll()
                 db.merchantRuleDao().deleteAll()
                 db.tripDao().deleteAll()
                 db.categoryDao().deleteAll()
-                db.tripDao().insertAll(data.trips.orEmpty())
-                db.categoryDao().insertAll(data.categories.orEmpty())
-                db.merchantRuleDao().insertAll(data.rules.orEmpty())
+                db.tripDao().insertAll(parsed.trips.orEmpty())
+                db.categoryDao().insertAll(parsed.categories.orEmpty())
+                db.merchantRuleDao().insertAll(parsed.rules.orEmpty())
                 db.expenseDao().insertAll(
-                    data.expenses.orEmpty().map { it.copy(type = it.type ?: "EXPENSE") }
+                    parsed.expenses.orEmpty().map { it.copy(type = it.type ?: "EXPENSE") }
+                )
+                // v1 never exported installments: local rows are always
+                // cleared — keeping them would leave stale rows pointing
+                // at replaced expenses. No automatic repair is run: the
+                // file passed full referential validation already.
+                db.installmentDao().insertAll(parsed.installments.orEmpty())
+                db.raiseIdFloors(parsed)
+            }
+            RestoreResult.Success
+        }.getOrElse { RestoreResult.Failed }
+    }
+
+    /**
+     * The file may legitimately preserve references to deleted records
+     * (dangling planId / expenseId / categoryId tolerated by the
+     * validator). Advancing the AUTOINCREMENT high-water marks past every
+     * retained reference prevents a future auto-generated row from
+     * reusing an id those references still point at — preserving the
+     * historical data without fabricating the missing record.
+     */
+    private suspend fun SpentIADatabase.raiseIdFloors(data: BackupData) {
+        val insts = data.installments.orEmpty()
+        val exps = data.expenses.orEmpty()
+        raiseFloor(
+            "expenses",
+            listOfNotNull(
+                insts.maxOfOrNull { it.planId },
+                insts.mapNotNull { it.expenseId }.maxOrNull(),
+                exps.mapNotNull { it.installmentPlanId }.maxOrNull()
+            ).maxOrNull() ?: 0
+        )
+        raiseFloor(
+            "categories",
+            insts.mapNotNull { it.categoryId }.maxOrNull() ?: 0
+        )
+    }
+
+    /**
+     * sqlite_sequence.name has no unique constraint, so INSERT is only
+     * safe after checking the row exists — otherwise repeated restores
+     * would accumulate duplicates. Existing marks are never lowered.
+     */
+    private fun SpentIADatabase.raiseFloor(table: String, minId: Long) {
+        if (minId <= 0) return
+        val w = openHelper.writableDatabase
+        w.query(
+            "SELECT seq FROM sqlite_sequence WHERE name = ?",
+            arrayOf<Any>(table)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                if (c.getLong(0) < minId) {
+                    w.execSQL(
+                        "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+                        arrayOf<Any>(minId, table)
+                    )
+                }
+            } else {
+                w.execSQL(
+                    "INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)",
+                    arrayOf<Any>(table, minId)
                 )
             }
-        }.isSuccess
+        }
     }
 }

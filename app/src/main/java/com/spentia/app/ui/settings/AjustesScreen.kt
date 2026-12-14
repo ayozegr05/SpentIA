@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
+import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.ui.components.TicketConsentDialog
@@ -70,6 +71,7 @@ fun AjustesScreen(
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showLegacyConfirm by remember { mutableStateOf(false) }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
 
@@ -273,8 +275,10 @@ fun AjustesScreen(
             item {
                 Text("Copia de seguridad", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Exporta todos tus datos (gastos, categorías y reglas) a un archivo JSON " +
-                        "que puedes guardar donde quieras y restaurar después.",
+                    "Exporta todos tus datos (gastos, categorías, reglas, viajes y plazos) a " +
+                        "un archivo JSON que puedes guardar donde quieras y restaurar después. " +
+                        "Incluye el texto original de las notificaciones capturadas: " +
+                        "guárdalo en un lugar seguro.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -285,8 +289,14 @@ fun AjustesScreen(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                pendingExport = viewModel.exportBackup()
-                                exportLauncher.launch("spentia_backup.json")
+                                when (val r = viewModel.exportBackup()) {
+                                    is BackupManager.ExportResult.Success -> {
+                                        pendingExport = r.json
+                                        exportLauncher.launch("spentia_backup.json")
+                                    }
+                                    is BackupManager.ExportResult.Incompatible ->
+                                        toast("No se pudo generar un backup válido")
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -376,8 +386,20 @@ fun AjustesScreen(
                     showRestoreConfirm = false
                     if (json != null) {
                         scope.launch {
-                            if (viewModel.restoreBackup(json)) toast("Backup restaurado")
-                            else toast("Archivo de backup no válido")
+                            when (viewModel.restoreBackup(json)) {
+                                is BackupManager.RestoreResult.Success ->
+                                    toast("Backup restaurado")
+                                BackupManager.RestoreResult.LegacyConfirmationRequired -> {
+                                    pendingImport = json
+                                    showLegacyConfirm = true
+                                }
+                                is BackupManager.RestoreResult.Invalid ->
+                                    toast("Archivo de backup no válido")
+                                is BackupManager.RestoreResult.UnsupportedVersion ->
+                                    toast("Versión de backup no soportada")
+                                BackupManager.RestoreResult.Failed ->
+                                    toast("Error al restaurar el backup")
+                            }
                         }
                     }
                 }) { Text("Restaurar") }
@@ -385,6 +407,51 @@ fun AjustesScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showRestoreConfirm = false
+                    pendingImport = null
+                }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showLegacyConfirm) {
+        AlertDialog(
+            onDismissRequest = {
+                showLegacyConfirm = false
+                pendingImport = null
+            },
+            title = { Text("Backup antiguo") },
+            text = {
+                Text(
+                    "Este archivo usa un formato antiguo (v1) y puede estar incompleto: " +
+                        "los plazos pendientes nunca se exportaban y podrían faltar otros datos. " +
+                        "Se restaurará lo que haya. ¿Continuar?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val json = pendingImport
+                    pendingImport = null
+                    showLegacyConfirm = false
+                    if (json != null) {
+                        scope.launch {
+                            when (viewModel.restoreBackup(json, confirmLegacy = true)) {
+                                is BackupManager.RestoreResult.Success ->
+                                    toast("Backup restaurado")
+                                is BackupManager.RestoreResult.Invalid ->
+                                    toast("Archivo de backup no válido")
+                                is BackupManager.RestoreResult.UnsupportedVersion ->
+                                    toast("Versión de backup no soportada")
+                                BackupManager.RestoreResult.LegacyConfirmationRequired,
+                                BackupManager.RestoreResult.Failed ->
+                                    toast("Error al restaurar el backup")
+                            }
+                        }
+                    }
+                }) { Text("Restaurar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showLegacyConfirm = false
                     pendingImport = null
                 }) { Text("Cancelar") }
             }

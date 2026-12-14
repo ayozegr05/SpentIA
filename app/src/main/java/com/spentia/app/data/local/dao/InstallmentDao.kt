@@ -13,6 +13,12 @@ interface InstallmentDao {
     @Insert
     suspend fun insertAll(items: List<InstallmentEntity>)
 
+    @Query("SELECT * FROM installments")
+    suspend fun getAll(): List<InstallmentEntity>
+
+    @Query("DELETE FROM installments")
+    suspend fun deleteAll()
+
     @Update
     suspend fun update(item: InstallmentEntity)
 
