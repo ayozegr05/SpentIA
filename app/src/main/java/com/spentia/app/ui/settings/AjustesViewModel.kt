@@ -36,14 +36,22 @@ class AjustesViewModel @Inject constructor(
 
     fun removeIgnore(keyword: String) = settings.removeIgnoreKeyword(keyword)
 
-    suspend fun exportBackup(): String = BackupManager.export(db)
+    suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
 
     suspend fun restoreBackup(
         json: String,
         confirmLegacy: Boolean = false
     ): BackupManager.RestoreResult {
         val result = BackupManager.restore(db, json, confirmLegacy)
-        if (result is BackupManager.RestoreResult.Success) SpentIAWidget.updateAll(context)
+        if (result is BackupManager.RestoreResult.Success) {
+            SpentIAWidget.updateAll(context)
+            // Previously issued notifications reference rows the restore
+            // replaced; actions carry identity proof and are rejected
+            // anyway (InstallmentReminders.applyAction), but the visible
+            // prompts must not keep asking about the old database.
+            (context.getSystemService(Context.NOTIFICATION_SERVICE)
+                as android.app.NotificationManager).cancelAll()
+        }
         return result
     }
 

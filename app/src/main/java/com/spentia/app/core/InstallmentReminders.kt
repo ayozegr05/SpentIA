@@ -44,6 +44,9 @@ object InstallmentReminders {
     const val ACTION_SNOOZE = "com.spentia.app.installment.SNOOZE"
     const val ACTION_CANCEL = "com.spentia.app.installment.CANCEL"
     const val EXTRA_ID = "installment_id"
+    const val EXTRA_PLAN = "installment_plan"
+    const val EXTRA_NUMBER = "installment_number"
+    const val EXTRA_DUE = "installment_due"
 
     fun schedule(context: Context) {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -87,7 +90,10 @@ object InstallmentReminders {
             item.id.toInt() * 10 + code,
             Intent(context, ActionReceiver::class.java)
                 .setAction(action)
-                .putExtra(EXTRA_ID, item.id),
+                .putExtra(EXTRA_ID, item.id)
+                .putExtra(EXTRA_PLAN, item.planId)
+                .putExtra(EXTRA_NUMBER, item.number.toLong())
+                .putExtra(EXTRA_DUE, item.dueDate),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val openApp = PendingIntent.getActivity(
@@ -114,6 +120,36 @@ object InstallmentReminders {
         )
     }
 
+    /**
+     * Executes an action only when the stored installment still matches
+     * the identity captured when the notification was issued. After a
+     * backup restore an old pending intent may reference an id now owned
+     * by a DIFFERENT installment — identity (plan + number + dueDate)
+     * must match or the action is ignored. Missing extras (pre-BAK-01
+     * notifications) never match: ignoring is safer than mutating the
+     * wrong row.
+     */
+    internal suspend fun applyAction(
+        db: SpentIADatabase,
+        action: String,
+        id: Long,
+        plan: Long,
+        number: Long,
+        due: Long
+    ): Boolean {
+        val item = db.installmentDao().getById(id) ?: return false
+        if (item.planId != plan || item.number.toLong() != number || item.dueDate != due) {
+            return false
+        }
+        when (action) {
+            ACTION_CONFIRM -> InstallmentPlans.confirm(db, item)
+            ACTION_SNOOZE -> InstallmentPlans.snooze(db, item, 3)
+            ACTION_CANCEL -> InstallmentPlans.cancel(db, item)
+            else -> return false
+        }
+        return true
+    }
+
     class Worker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
         override suspend fun doWork(): Result {
             checkDue(applicationContext)
@@ -128,17 +164,16 @@ object InstallmentReminders {
             val id = intent.getLongExtra(EXTRA_ID, -1L)
             if (id < 0) return
             dismiss(context, id)
+            val plan = intent.getLongExtra(EXTRA_PLAN, -1L)
+            val number = intent.getLongExtra(EXTRA_NUMBER, -1L)
+            val due = intent.getLongExtra(EXTRA_DUE, -1L)
             val pending = goAsync()
             scope.launch {
                 try {
                     val db = SpentIADatabase.get(context)
-                    val item = db.installmentDao().getById(id) ?: return@launch
-                    when (intent.action) {
-                        ACTION_CONFIRM -> InstallmentPlans.confirm(db, item)
-                        ACTION_SNOOZE -> InstallmentPlans.snooze(db, item, 3)
-                        ACTION_CANCEL -> InstallmentPlans.cancel(db, item)
+                    if (applyAction(db, intent.action ?: "", id, plan, number, due)) {
+                        SpentIAWidget.updateAll(context)
                     }
-                    SpentIAWidget.updateAll(context)
                 } finally {
                     pending.finish()
                 }
