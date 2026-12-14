@@ -37,6 +37,15 @@ object TicketParser {
         "SUBTOTAL", "SUB-TOTAL", "ENTREGADO", "IMPORTE RECIBIDO",
         "CAMBIO", "DEVUELT", "RESTO", "EFECTIVO "
     )
+
+    /**
+     * Phrases that semantically label an amount even without a
+     * "TOTAL" keyword ("Has recibido 25,00", "Has gastado 3,08").
+     */
+    private val AMOUNT_CONTEXT = listOf(
+        "HAS RECIBIDO", "TE HAN ENVIADO", "HAS GASTADO",
+        "TE HAN COBRADO", "PAGASTE", "INGRESO"
+    )
     private val RECEIPT_HINTS = listOf("TOTAL", "IMPORTE", "TICKET", "FACTURA", "IVA", "COMPRA")
     private val INCOME_HINTS = listOf(
         "HAS RECIBIDO", "TE HAN ENVIADO", "REMITENTE", "INGRESO",
@@ -102,18 +111,23 @@ object TicketParser {
             val amounts = amountsIn(line)
             if (amounts.isEmpty()) continue
             if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
-            if (TOTAL_LINES.any { u.contains(it) }) {
+            if (TOTAL_LINES.any { u.contains(it) } ||
+                AMOUNT_CONTEXT.any { u.contains(it) }
+            ) {
                 amounts.lastOrNull()?.let { totalLabeled = it }
             } else {
                 unlabeledAmounts += amounts
             }
         }
-        val totalField = when {
-            totalLabeled != null -> BenchField.of(totalLabeled!!)
-            else -> unlabeledAmounts.maxOrNull()
-                ?.let { BenchField.inferred(it) } ?: BenchField.unknown()
-        }
+        // No labeled evidence -> UNKNOWN primary result. The largest
+        // unlabeled amount is kept as a heuristic candidate, reported
+        // separately and never scored as an extraction.
+        val totalField = totalLabeled?.let { BenchField.of(it) }
+            ?: BenchField.unknown()
         val total = totalField.value
+        val totalCandidate = if (totalLabeled == null) {
+            unlabeledAmounts.maxOrNull()
+        } else null
 
         val currency = when {
             upper.contains("€") || upper.contains("EUR") -> "EUR"
@@ -216,12 +230,18 @@ object TicketParser {
         }
         val payField = payMethod?.let { BenchField.of(it) } ?: BenchField.unknown()
 
-        val direction = when {
-            INCOME_HINTS.any { upper.contains(it) } -> "INCOME"
-            total != null || RECEIPT_HINTS.any { upper.contains(it) } -> "EXPENSE"
+        // Weak evidence (bare amounts, no label/hint) still suggests a
+        // receipt — EXPENSE is offered but marked inferred.
+        val direction: Pair<String, Boolean>? = when {
+            INCOME_HINTS.any { upper.contains(it) } -> "INCOME" to false
+            total != null || RECEIPT_HINTS.any { upper.contains(it) } ->
+                "EXPENSE" to false
+            unlabeledAmounts.isNotEmpty() -> "EXPENSE" to true
             else -> null
         }
-        val dirField = direction?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val dirField = direction?.let { (v, inf) ->
+            if (inf) BenchField.inferred(v) else BenchField.of(v)
+        } ?: BenchField.unknown()
 
         val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
 
@@ -240,7 +260,8 @@ object TicketParser {
             category = catField,
             payMethod = payField,
             direction = dirField,
-            installment = BenchField.of(installment)
+            installment = BenchField.of(installment),
+            totalCandidateCents = totalCandidate
         )
     }
 

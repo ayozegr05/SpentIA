@@ -230,13 +230,23 @@ class TicketParserTest {
     }
 
     @Test
-    fun `unlabeled largest amount is inferred not confirmed`() {
+    fun `unlabeled largest amount is candidate not confirmed`() {
         val p = TicketParser.parse(
             "VERDULERIA LA HUERTA\nTOMATES 3,40\nCEBOLLAS 2,10\nGRACIAS",
             today = today
         )
-        assertEquals(340L, p.totalCents.value)
-        assertTrue(p.totalCents.inferred)
+        assertTrue(p.totalCents.isUnknown)
+        assertEquals(340L, p.totalCandidateCents)
+    }
+
+    @Test
+    fun `weak evidence still yields inferred expense direction`() {
+        val p = TicketParser.parse(
+            "VERDULERIA LA HUERTA\nTOMATES 3,40\nGRACIAS",
+            today = today
+        )
+        assertEquals("EXPENSE", p.direction.value)
+        assertTrue(p.direction.inferred)
     }
 
     @Test
@@ -255,13 +265,13 @@ class TicketParserTest {
     }
 
     @Test
-    fun `bizum received line still provides inferred amount`() {
+    fun `bizum received line labels the amount as confirmed`() {
         val p = TicketParser.parse(
             "MARIA PEREZ\nBizum - Has recibido 25,00 EUR",
             today = today
         )
         assertEquals(2500L, p.totalCents.value)
-        assertTrue(p.totalCents.inferred)
+        assertFalse(p.totalCents.inferred)
         assertEquals("INCOME", p.direction.value)
     }
 }

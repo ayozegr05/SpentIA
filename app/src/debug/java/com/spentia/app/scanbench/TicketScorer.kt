@@ -162,7 +162,7 @@ object TicketScorer {
         for (r in results) {
             if (r.status != CaseStatus.COMPLETED) continue
             for (f in r.fields) {
-                stats[f.field] = (stats[f.field] ?: BenchStats()).add(f.outcome)
+                stats[f.field] = (stats[f.field] ?: BenchStats()).add(f)
             }
         }
         // Financially critical fields first.

@@ -25,7 +25,13 @@ data class ParsedTicket(
     val category: BenchField<String> = BenchField.unknown(),
     val payMethod: BenchField<String> = BenchField.unknown(),
     val direction: BenchField<String> = BenchField.unknown(),
-    val installment: BenchField<Boolean> = BenchField.unknown()
+    val installment: BenchField<Boolean> = BenchField.unknown(),
+    /**
+     * Heuristic candidate (largest unlabeled amount) kept for display
+     * only — NOT scored. totalCents stays UNKNOWN without labeled
+     * evidence.
+     */
+    val totalCandidateCents: Long? = null
 )
 
 data class ExpectedFields(
@@ -84,6 +90,7 @@ data class CaseResult(
 
 data class BenchStats(
     val hits: Int = 0,
+    val inferredHits: Int = 0,
     val approx: Int = 0,
     val wrongValues: Int = 0,
     val misses: Int = 0,
@@ -92,21 +99,31 @@ data class BenchStats(
     val correctUnknowns: Int = 0
 ) {
     /** Field-level evaluated answers (excludes abstentions). */
-    val answered: Int get() = hits + approx + wrongValues + unsupported
+    val answered: Int get() =
+        hits + inferredHits + approx + wrongValues + unsupported
     val total: Int get() = answered + misses + inferred + correctUnknowns
 
-    fun add(o: FieldOutcome) = when (o) {
-        FieldOutcome.HIT -> copy(hits = hits + 1)
-        FieldOutcome.APPROX -> copy(approx = approx + 1)
-        FieldOutcome.WRONG_VALUE -> copy(wrongValues = wrongValues + 1)
-        FieldOutcome.MISS -> copy(misses = misses + 1)
-        FieldOutcome.UNSUPPORTED -> copy(unsupported = unsupported + 1)
-        FieldOutcome.INFERRED -> copy(inferred = inferred + 1)
-        FieldOutcome.CORRECT_UNKNOWN -> copy(correctUnknowns = correctUnknowns + 1)
+    /**
+     * Inferred-but-correct answers are counted in [inferredHits],
+     * never folded into confirmed [hits]. Inferred-and-wrong answers
+     * stay in [wrongValues].
+     */
+    fun add(f: FieldResult) = when {
+        f.outcome == FieldOutcome.HIT && f.inferred ->
+            copy(inferredHits = inferredHits + 1)
+        f.outcome == FieldOutcome.HIT -> copy(hits = hits + 1)
+        f.outcome == FieldOutcome.APPROX -> copy(approx = approx + 1)
+        f.outcome == FieldOutcome.WRONG_VALUE -> copy(wrongValues = wrongValues + 1)
+        f.outcome == FieldOutcome.MISS -> copy(misses = misses + 1)
+        f.outcome == FieldOutcome.UNSUPPORTED -> copy(unsupported = unsupported + 1)
+        f.outcome == FieldOutcome.INFERRED -> copy(inferred = inferred + 1)
+        f.outcome == FieldOutcome.CORRECT_UNKNOWN ->
+            copy(correctUnknowns = correctUnknowns + 1)
+        else -> this
     }
 
     override fun toString(): String =
-        "hit=$hits approx=$approx wrong=$wrongValues miss=$misses " +
-            "unsupported=$unsupported inferred=$inferred " +
-            "correctUnknown=$correctUnknowns n=$total"
+        "hit=$hits inferredHit=$inferredHits approx=$approx " +
+            "wrong=$wrongValues miss=$misses unsupported=$unsupported " +
+            "inferred=$inferred correctUnknown=$correctUnknowns n=$total"
 }

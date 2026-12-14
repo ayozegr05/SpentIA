@@ -6,14 +6,32 @@ import org.junit.Test
 
 class NanoTicketMapperTest {
 
+    private fun fullJson(vararg overrides: String): String {
+        val base = mutableMapOf(
+            "merchant" to "\"SHOP\"",
+            "total" to "43.20",
+            "currency" to "\"EUR\"",
+            "date" to "\"2025-03-12\"",
+            "time" to "\"18:45\"",
+            "category" to "null",
+            "payMethod" to "null",
+            "direction" to "\"EXPENSE\"",
+            "installment" to "false"
+        )
+        overrides.forEach { o ->
+            val k = o.substringBefore('=')
+            base[k] = o.substringAfter('=')
+        }
+        return base.entries.joinToString(",", "{", "}") { "\"${it.key}\":${it.value}" }
+    }
+
     @Test
     fun `full json maps every field`() {
-        val raw = """
-            {"merchant": "SUPERMERCADO LUNA S.A.", "total": 43.20,
-             "currency": "EUR", "date": "2025-03-12", "time": "18:45",
-             "category": "Alimentación", "payMethod": "tarjeta",
-             "direction": "EXPENSE", "installment": false}
-        """.trimIndent()
+        val raw = fullJson(
+            "merchant=\"SUPERMERCADO LUNA S.A.\"",
+            "category=\"Alimentación\"",
+            "payMethod=\"tarjeta\""
+        )
         val r = NanoTicketMapper.toParsedTicket(raw)
         assertTrue(r is NanoTicketMapper.Result.Parsed)
         val t = (r as NanoTicketMapper.Result.Parsed).ticket
@@ -27,41 +45,103 @@ class NanoTicketMapperTest {
     }
 
     @Test
-    fun `null fields become unknown`() {
+    fun `null fields are allowed and become unknown`() {
         val r = NanoTicketMapper.toParsedTicket(
-            """{"merchant": null, "total": null, "currency": "EUR",
-               "direction": "EXPENSE"}"""
-        ) as NanoTicketMapper.Result.Parsed
-        assertTrue(r.ticket.merchant.isUnknown)
-        assertTrue(r.ticket.totalCents.isUnknown)
-        assertEquals("EUR", r.ticket.currency.value)
-        assertTrue(r.ticket.date.isUnknown)
+            fullJson("merchant=null", "total=null", "date=null", "time=null")
+        )
+        assertTrue(r is NanoTicketMapper.Result.Parsed)
+        val t = (r as NanoTicketMapper.Result.Parsed).ticket
+        assertTrue(t.merchant.isUnknown)
+        assertTrue(t.totalCents.isUnknown)
+        assertTrue(t.date.isUnknown)
+        assertTrue(t.time.isUnknown)
+        assertEquals("EUR", t.currency.value)
+    }
+
+    @Test
+    fun `missing key is invalid`() {
+        val raw = """{"merchant":"SHOP","total":43.20,"currency":"EUR",
+            |"date":"2025-03-12","time":"18:45","category":null,
+            |"payMethod":null,"direction":"EXPENSE"}""".trimMargin()
+        val r = NanoTicketMapper.toParsedTicket(raw)
+        assertTrue(r is NanoTicketMapper.Result.Invalid)
+        assertTrue(
+            (r as NanoTicketMapper.Result.Invalid).reason.contains("installment")
+        )
+    }
+
+    @Test
+    fun `wrong types are invalid not unknown`() {
+        listOf(
+            fullJson("total=\"abc\""),
+            fullJson("installment=\"yes\""),
+            fullJson("merchant=123"),
+            fullJson("direction=1")
+        ).forEach {
+            assertTrue(
+                it,
+                NanoTicketMapper.toParsedTicket(it) is NanoTicketMapper.Result.Invalid
+            )
+        }
+    }
+
+    @Test
+    fun `out of enum values are invalid`() {
+        listOf(
+            fullJson("currency=\"XXX\""),
+            fullJson("direction=\"REFUND\"")
+        ).forEach {
+            assertTrue(
+                it,
+                NanoTicketMapper.toParsedTicket(it) is NanoTicketMapper.Result.Invalid
+            )
+        }
+    }
+
+    @Test
+    fun `malformed formats are invalid`() {
+        listOf(
+            fullJson("date=\"12/03/2025\""),
+            fullJson("time=\"9pm\"")
+        ).forEach {
+            assertTrue(
+                it,
+                NanoTicketMapper.toParsedTicket(it) is NanoTicketMapper.Result.Invalid
+            )
+        }
     }
 
     @Test
     fun `empty response is invalid`() {
-        val r = NanoTicketMapper.toParsedTicket("")
-        assertTrue(r is NanoTicketMapper.Result.Invalid)
+        assertTrue(NanoTicketMapper.toParsedTicket("") is NanoTicketMapper.Result.Invalid)
     }
 
     @Test
     fun `non json response is invalid`() {
-        val r = NanoTicketMapper.toParsedTicket("I cannot read this receipt")
-        assertTrue(r is NanoTicketMapper.Result.Invalid)
+        assertTrue(
+            NanoTicketMapper.toParsedTicket("I cannot read this receipt")
+                is NanoTicketMapper.Result.Invalid
+        )
     }
 
     @Test
     fun `truncated json is invalid`() {
-        val r = NanoTicketMapper.toParsedTicket("""{"merchant": "X", "total": 4""")
-        assertTrue(r is NanoTicketMapper.Result.Invalid)
+        assertTrue(
+            NanoTicketMapper.toParsedTicket("""{"merchant": "X", "total": 4""")
+                is NanoTicketMapper.Result.Invalid
+        )
     }
 
     @Test
     fun `markdown fenced json still parses`() {
-        val r = NanoTicketMapper.toParsedTicket(
-            "```json\n{\"merchant\": \"SHOP\", \"total\": 1.5}\n```"
-        )
+        val r = NanoTicketMapper.toParsedTicket("```json\n${fullJson()}\n```")
         assertTrue(r is NanoTicketMapper.Result.Parsed)
-        assertEquals("SHOP", (r as NanoTicketMapper.Result.Parsed).ticket.merchant.value)
+    }
+
+    @Test
+    fun `extra keys are tolerated`() {
+        val raw = fullJson().dropLast(1) + ",\"confidence\":0.9}"
+        val r = NanoTicketMapper.toParsedTicket(raw)
+        assertTrue(r is NanoTicketMapper.Result.Parsed)
     }
 }

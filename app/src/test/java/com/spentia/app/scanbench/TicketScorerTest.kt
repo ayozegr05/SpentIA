@@ -97,7 +97,7 @@ class TicketScorerTest {
     }
 
     @Test
-    fun `inferred correct value still counts as hit and flags inference`() {
+    fun `inferred correct value hits but tallies separately`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 340L)),
             ParsedTicket(totalCents = BenchField.inferred(340L))
@@ -105,6 +105,22 @@ class TicketScorerTest {
         val f = field(res, "totalCents")
         assertEquals(FieldOutcome.HIT, f.outcome)
         assertTrue(f.inferred)
+        val stats = TicketScorer.scoreAll(listOf(res))
+        assertEquals(0, stats["totalCents"]!!.hits)
+        assertEquals(1, stats["totalCents"]!!.inferredHits)
+    }
+
+    @Test
+    fun `inferred wrong value stays an error`() {
+        val res = TicketScorer.scoreCase(
+            BenchCase("c", "x", ExpectedFields(totalCents = 340L)),
+            ParsedTicket(totalCents = BenchField.inferred(999L))
+        )
+        val f = field(res, "totalCents")
+        assertEquals(FieldOutcome.WRONG_VALUE, f.outcome)
+        assertTrue(f.inferred)
+        val stats = TicketScorer.scoreAll(listOf(res))
+        assertEquals(1, stats["totalCents"]!!.wrongValues)
     }
 
     @Test

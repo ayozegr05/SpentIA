@@ -279,6 +279,10 @@ class ScanBenchActivity : ComponentActivity() {
         }
         row("merchant", ocr.merchant, nano?.merchant)
         row("totalCents", ocr.totalCents, nano?.totalCents)
+        append(
+            "  totalCandidateCents: ocr=${ocr.totalCandidateCents ?: "-"}" +
+                " (heuristic, not scored)"
+        )
         row("currency", ocr.currency, nano?.currency)
         row("date", ocr.date, nano?.date)
         row("time", ocr.time, nano?.time)
