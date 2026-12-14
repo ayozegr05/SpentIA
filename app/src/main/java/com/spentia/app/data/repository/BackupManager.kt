@@ -61,8 +61,20 @@ object BackupManager {
         data object Failed : RestoreResult
     }
 
-    suspend fun export(db: SpentIADatabase): String {
-        // One transaction = one consistent snapshot across all tables.
+    sealed interface ExportResult {
+        /** Backup generated AND revalidated against the restore contract. */
+        data class Success(val json: String) : ExportResult
+
+        /** The database contains records a valid backup cannot express. */
+        data class Incompatible(val reason: String) : ExportResult
+    }
+
+    /**
+     * Exports all five tables in one consistent snapshot. The output is
+     * revalidated through the SAME contract restore enforces — a file
+     * that cannot be restored is never reported as a successful backup.
+     */
+    suspend fun export(db: SpentIADatabase): ExportResult {
         val data = db.withTransaction {
             BackupData(
                 version = VERSION,
@@ -74,7 +86,13 @@ object BackupManager {
                 installments = db.installmentDao().getAll()
             )
         }
-        return gson.toJson(data)
+        val json = gson.toJson(data)
+        return when (val r = BackupValidator.parse(json)) {
+            is BackupValidator.Result.Ok -> ExportResult.Success(json)
+            is BackupValidator.Result.Invalid -> ExportResult.Incompatible(r.reason)
+            is BackupValidator.Result.Unsupported ->
+                ExportResult.Incompatible("format version ${r.version} not restorable")
+        }
     }
 
     /**
@@ -114,8 +132,47 @@ object BackupManager {
                 // at replaced expenses. No automatic repair is run: the
                 // file passed full referential validation already.
                 db.installmentDao().insertAll(parsed.installments.orEmpty())
+                db.raiseIdFloors(parsed)
             }
             RestoreResult.Success
         }.getOrElse { RestoreResult.Failed }
+    }
+
+    /**
+     * The file may legitimately preserve references to deleted records
+     * (dangling planId / expenseId / categoryId tolerated by the
+     * validator). Advancing the AUTOINCREMENT high-water marks past every
+     * retained reference prevents a future auto-generated row from
+     * reusing an id those references still point at — preserving the
+     * historical data without fabricating the missing record.
+     */
+    private suspend fun SpentIADatabase.raiseIdFloors(data: BackupData) {
+        val insts = data.installments.orEmpty()
+        val exps = data.expenses.orEmpty()
+        raiseFloor(
+            "expenses",
+            listOfNotNull(
+                insts.maxOfOrNull { it.planId },
+                insts.mapNotNull { it.expenseId }.maxOrNull(),
+                exps.mapNotNull { it.installmentPlanId }.maxOrNull()
+            ).maxOrNull() ?: 0
+        )
+        raiseFloor(
+            "categories",
+            insts.mapNotNull { it.categoryId }.maxOrNull() ?: 0
+        )
+    }
+
+    private fun SpentIADatabase.raiseFloor(table: String, minId: Long) {
+        if (minId <= 0) return
+        val w = openHelper.writableDatabase
+        w.execSQL(
+            "INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES (?, 0)",
+            arrayOf<Any>(table)
+        )
+        w.execSQL(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?",
+            arrayOf<Any>(minId, table)
+        )
     }
 }
