@@ -1,0 +1,433 @@
+package com.spentia.app.data.repository
+
+import androidx.room.Room
+import org.robolectric.RuntimeEnvironment
+import com.google.gson.JsonParser
+import com.spentia.app.core.InstallmentPlans
+import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.repository.BackupManager.RestoreResult
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+
+/**
+ * Backup integrity regression suite (BAK-01). Uses a real Room database
+ * (in-memory; file-backed for the close/reopen test) and fully synthetic
+ * fixtures — no user data is involved anywhere.
+ *
+ * Coherent fixture model: expense 10 is the anchor of installment plan
+ * 10 (installmentPlanId = its own id); installment 20 is PAID and linked
+ * to expense 11; installment 21 is PENDING.
+ */
+@RunWith(RobolectricTestRunner::class)
+class BackupManagerTest {
+
+    private lateinit var db: SpentIADatabase
+
+    private val cat1 = CategoryEntity(1, "Comida", "restaurant", "#FF0000")
+    private val cat2 = CategoryEntity(2, "Ocio", "game", "#00FF00", budgetCents = 50000)
+    private val rule1 = MerchantRuleEntity(1, "mercadona", "Mercadona", 1)
+    private val trip1 = TripEntity(1, "Viaje", 1000L, 2000L)
+    private val expPlan = ExpenseEntity(
+        id = 10, amountCents = 1500, currency = "EUR", merchant = "Tienda",
+        categoryId = 1, sourcePackage = "com.bank", rawText = "txt",
+        timestamp = 1_700_000_000_000L, type = "EXPENSE", payMethod = "PayPal",
+        installmentPlanId = 10, installmentNo = 1, installmentTotal = 3
+    )
+    private val expPaid = ExpenseEntity(
+        id = 11, amountCents = 1500, currency = "EUR", merchant = "Tienda",
+        categoryId = 1, sourcePackage = "com.bank", rawText = "txt2",
+        timestamp = 1_700_100_000_000L, type = "EXPENSE", payMethod = "PayPal",
+        installmentPlanId = 10, installmentNo = 2, installmentTotal = 3, tripId = 1
+    )
+    private val expFree = ExpenseEntity(
+        id = 12, amountCents = 240, currency = "EUR", merchant = "Café",
+        categoryId = null, sourcePackage = "com.bank", rawText = null,
+        timestamp = 1_700_200_000_000L
+    )
+    private val instPaid = InstallmentEntity(
+        id = 20, planId = 10, number = 2, total = 3, amountCents = 1500,
+        currency = "EUR", merchant = "Tienda", categoryId = 1,
+        dueDate = 1_700_100_000_000L, status = "PAID", expenseId = 11
+    )
+    private val instPending = InstallmentEntity(
+        id = 21, planId = 10, number = 3, total = 3, amountCents = 1500,
+        currency = "EUR", merchant = "Tienda", categoryId = 1,
+        dueDate = 1_700_200_000_000L, status = "PENDING", remindAfter = 123L
+    )
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(),
+            SpentIADatabase::class.java
+        ).build()
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private suspend fun seed() {
+        db.tripDao().insertAll(listOf(trip1))
+        db.categoryDao().insertAll(listOf(cat1, cat2))
+        db.merchantRuleDao().insertAll(listOf(rule1))
+        db.expenseDao().insertAll(listOf(expPlan, expPaid, expFree))
+        db.installmentDao().insertAll(listOf(instPaid, instPending))
+    }
+
+    // getAll() has no ORDER BY: compare id-sorted contents.
+    private suspend fun snapshot() = listOf(
+        db.categoryDao().getAll().sortedBy { it.id },
+        db.merchantRuleDao().getAll().sortedBy { it.id },
+        db.expenseDao().getAll().sortedBy { it.id },
+        db.tripDao().getAll().sortedBy { it.id },
+        db.installmentDao().getAll().sortedBy { it.id }
+    )
+
+    // ---------- round-trip ----------
+
+    @Test
+    fun `v2 round-trip preserves all five tables byte-for-byte`() = runBlocking {
+        seed()
+        val json = BackupManager.export(db)
+        val result = BackupManager.restore(db, json)
+        assertEquals(RestoreResult.Success, result)
+        assertEquals(
+            listOf(listOf(cat1, cat2), listOf(rule1), listOf(expPlan, expPaid, expFree),
+                listOf(trip1), listOf(instPaid, instPending)),
+            snapshot()
+        )
+    }
+
+    @Test
+    fun `export contains all five arrays and format version 2`() = runBlocking {
+        seed()
+        val obj = JsonParser.parseString(BackupManager.export(db)).asJsonObject
+        assertEquals(2, obj.get("version").asInt)
+        listOf("categories", "rules", "expenses", "trips", "installments").forEach {
+            assertTrue(obj.get(it).isJsonArray)
+        }
+    }
+
+    @Test
+    fun `double restore is idempotent`() = runBlocking {
+        seed()
+        val json = BackupManager.export(db)
+        BackupManager.restore(db, json)
+        BackupManager.restore(db, json)
+        assertEquals(
+            listOf(listOf(cat1, cat2), listOf(rule1), listOf(expPlan, expPaid, expFree),
+                listOf(trip1), listOf(instPaid, instPending)),
+            snapshot()
+        )
+    }
+
+    @Test
+    fun `legitimate empty v2 backup wipes to empty, bare object is rejected`() = runBlocking {
+        seed()
+        val before = snapshot()
+        // Legitimate empty backup: all keys present, all arrays empty.
+        val empty = """{"version":2,"categories":[],"rules":[],"expenses":[],"trips":[],"installments":[]}"""
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, empty))
+        assertEquals(listOf<List<Any>>(listOf(), listOf(), listOf(), listOf(), listOf()), snapshot())
+        // Incomplete file: missing every array — must be rejected, not wipe.
+        seed()
+        val r = BackupManager.restore(db, """{"version":2}""")
+        assertTrue(r is RestoreResult.Invalid)
+        assertEquals(before, snapshot())
+    }
+
+    // ---------- v1 compatibility ----------
+
+    private val v1ThreeTable = """{
+        "version":1,"exportedAt":1700000000000,
+        "categories":[{"id":1,"name":"Comida","icon":"restaurant","colorHex":"#FF0000"}],
+        "rules":[{"id":1,"keyword":"mercadona","merchantName":"Mercadona","categoryId":1}],
+        "expenses":[{"id":10,"amountCents":1500,"currency":"EUR","merchant":"Tienda",
+            "categoryId":1,"sourcePackage":"com.bank","rawText":"txt","timestamp":1700000000000}]
+    }"""
+
+    private val v1FourTable = """{
+        "version":1,"exportedAt":1700000000000,
+        "categories":[{"id":1,"name":"Comida","icon":"restaurant","colorHex":"#FF0000"}],
+        "rules":[{"id":1,"keyword":"mercadona","merchantName":"Mercadona","categoryId":1,"enabled":true}],
+        "expenses":[{"id":10,"amountCents":1500,"currency":"EUR","merchant":"Tienda",
+            "categoryId":1,"sourcePackage":"com.bank","rawText":"txt","timestamp":1700000000000,
+            "type":"EXPENSE","installmentPlanId":10,"installmentNo":1,"installmentTotal":3}],
+        "trips":[{"id":1,"name":"Viaje","startDate":1000,"endDate":2000}]
+    }"""
+
+    @Test
+    fun `v1 three-table file requires confirmation then restores`() = runBlocking {
+        seed()
+        val before = snapshot()
+        assertEquals(
+            RestoreResult.LegacyConfirmationRequired,
+            BackupManager.restore(db, v1ThreeTable)
+        )
+        // Nothing written until confirmed.
+        assertEquals(before, snapshot())
+
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, v1ThreeTable, confirmLegacy = true)
+        )
+        assertEquals(listOf(cat1), db.categoryDao().getAll())
+        assertEquals(listOf(rule1), db.merchantRuleDao().getAll())
+        val exps = db.expenseDao().getAll()
+        assertEquals(listOf(10L), exps.map { it.id })
+        assertEquals(1500L, exps[0].amountCents)
+        assertTrue(db.tripDao().getAll().isEmpty())
+        // v1 never exported installments: schedule starts empty.
+        assertTrue(db.installmentDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `v1 four-table file keeps meaningful installment metadata`() = runBlocking {
+        seed()
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, v1FourTable, confirmLegacy = true)
+        )
+        val e = db.expenseDao().getAll().single()
+        // The plan marker the old format DID preserve is kept as-is.
+        assertEquals(10L, e.installmentPlanId)
+        assertEquals(1, e.installmentNo)
+        assertEquals(3, e.installmentTotal)
+        assertEquals(listOf(trip1), db.tripDao().getAll())
+        // ...but the schedule itself was never in the file.
+        assertTrue(db.installmentDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `v1 restore clears unrelated local installment rows`() = runBlocking {
+        seed()
+        assertEquals(2, db.installmentDao().getAll().size)
+        BackupManager.restore(db, v1ThreeTable, confirmLegacy = true)
+        assertTrue(db.installmentDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `historical missing fields get explicit migration defaults`() = runBlocking {
+        // rule has no "enabled" key: Gson would default it to false;
+        // the format contract restores the real default (true).
+        // expense lacks every field added after v1 shipped.
+        BackupManager.restore(db, v1ThreeTable, confirmLegacy = true)
+        assertTrue(db.merchantRuleDao().getAll().single().enabled)
+        val e = db.expenseDao().getAll().single()
+        assertEquals("EXPENSE", e.type)
+        assertEquals(null, e.payMethod)
+        assertEquals(null, e.installmentPlanId)
+        assertEquals(false, e.tripManual)
+    }
+
+    // ---------- rejection: shape ----------
+
+    private suspend fun assertRejectedUnchanged(json: String) {
+        val before = snapshot()
+        val r = BackupManager.restore(db, json)
+        assertTrue("expected rejection, got $r", r is RestoreResult.Invalid)
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `malformed and truncated JSON rejected without touching data`() = runBlocking {
+        seed()
+        assertRejectedUnchanged("")
+        assertRejectedUnchanged("[]")
+        assertRejectedUnchanged("42")
+        assertRejectedUnchanged("""{"version":2,"expenses":[{"id":1,"amou""")
+        assertRejectedUnchanged("""{"version":2,"categories":[],"rules":[],"expenses":[""")
+    }
+
+    @Test
+    fun `missing null and wrongly-typed arrays rejected`() = runBlocking {
+        seed()
+        assertRejectedUnchanged("""{"version":2,"categories":[],"rules":[],"expenses":[],"trips":[]}""") // no installments
+        assertRejectedUnchanged("""{"version":2,"categories":null,"rules":[],"expenses":[],"trips":[],"installments":[]}""")
+        assertRejectedUnchanged("""{"version":2,"categories":"x","rules":[],"expenses":[],"trips":[],"installments":[]}""")
+        assertRejectedUnchanged("""{"version":2,"categories":[{}],"rules":[],"expenses":[],"trips":[],"installments":[]}""")
+        assertRejectedUnchanged("""{"version":2,"categories":[1],"rules":[],"expenses":[],"trips":[],"installments":[]}""")
+    }
+
+    @Test
+    fun `unsupported and malformed versions rejected`() = runBlocking {
+        seed()
+        val before = snapshot()
+        listOf(
+            """{"version":3}""" to 3, """{"version":0}""" to 0, """{"version":99}""" to 99
+        ).forEach { (json, v) ->
+            val r = BackupManager.restore(db, json)
+            assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)
+        }
+        assertTrue(BackupManager.restore(db, """{"version":"2"}""") is RestoreResult.Invalid)
+        assertTrue(BackupManager.restore(db, """{"categories":[]}""") is RestoreResult.Invalid)
+        assertEquals(before, snapshot())
+    }
+
+    // ---------- rejection: ids and values ----------
+
+    private fun v2With(expensesJson: String, installmentsJson: String = "") = """{
+        "version":2,"categories":[{"id":1,"name":"C","icon":"i","colorHex":"#FFF"}],
+        "rules":[],"expenses":[$expensesJson],"trips":[],"installments":[$installmentsJson]
+    }"""
+
+    private fun baseExpense(id: Int, extra: String = "") =
+        """{"id":$id,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1$extra}"""
+
+    @Test
+    fun `invalid and duplicate ids rejected`() = runBlocking {
+        seed()
+        assertRejectedUnchanged(v2With("""{"id":0,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("""{"id":-5,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("${baseExpense(1)},${baseExpense(1)}"))
+        assertRejectedUnchanged(v2With(baseExpense(1), """{"id":20,"planId":1,"number":1,"total":3,"amountCents":100,"currency":"EUR","dueDate":1,"status":"PENDING"},{"id":21,"planId":1,"number":1,"total":3,"amountCents":100,"currency":"EUR","dueDate":2,"status":"PENDING"}"""))
+    }
+
+    @Test
+    fun `wrong and null required field types rejected`() = runBlocking {
+        seed()
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":"100","currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":100,"currency":null,"sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":100,"currency":"EUR","timestamp":1}""")) // no sourcePackage
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":100,"currency":"EUR","sourcePackage":"p"}""")) // no timestamp
+        assertRejectedUnchanged("""{"version":2,"categories":[{}],"rules":[],"expenses":[],"trips":[],"installments":[]}""")
+    }
+
+    // ---------- rejection: references ----------
+
+    private fun instJson(id: Int, plan: Int, no: Int, status: String = "PENDING", extra: String = "") =
+        """{"id":$id,"planId":$plan,"number":$no,"total":3,"amountCents":100,"currency":"EUR","dueDate":1,"status":"$status"$extra}"""
+
+    @Test
+    fun `dangling hard references rejected`() = runBlocking {
+        seed()
+        assertRejectedUnchanged("""{"version":2,"categories":[],"rules":[{"id":1,"keyword":"k","merchantName":"m","categoryId":99}],"expenses":[],"trips":[],"installments":[]}""")
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","categoryId":99""")))
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","tripId":99""")))
+        // PENDING installment whose plan anchor is absent: the startup
+        // deduper would delete it — rejecting instead of promising loss.
+        assertRejectedUnchanged(v2With(baseExpense(1), """${instJson(20, 999, 2)}"""))
+        // Linked paid expense with incoherent plan fields.
+        assertRejectedUnchanged(
+            v2With(
+                """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3},
+                   {"id":11,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":9,"installmentTotal":3}""",
+                """${instJson(20, 10, 2, "PAID", ""","expenseId":11""")}"""
+            )
+        )
+    }
+
+    @Test
+    fun `legitimate runtime orphan paths are tolerated`() = runBlocking {
+        // PAID installment with deleted anchor expense (runtime leaves it).
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(
+                db, v2With(baseExpense(1), """${instJson(20, 999, 2, "PAID")}""")
+            )
+        )
+        // PENDING installment with dangling linked-expense + category refs.
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(
+                db,
+                v2With(
+                    """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}""",
+                    """${instJson(20, 10, 2, "PENDING", ""","expenseId":555,"categoryId":777""")}"""
+                )
+            )
+        )
+        // Expense whose planId dangles (anchor deleted at runtime).
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(
+                db,
+                v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":999,"installmentNo":1,"installmentTotal":3}""")
+            )
+        )
+    }
+
+    @Test
+    fun `invalid installment metadata rejected`() = runBlocking {
+        seed()
+        val anchor = """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}"""
+        assertRejectedUnchanged(v2With(anchor, """${instJson(20, 10, 2, "FOO")}"""))
+        assertRejectedUnchanged(v2With(anchor, """${instJson(20, 10, 9)}"""))
+        assertRejectedUnchanged(v2With(anchor, """${instJson(20, 10, 0)}"""))
+        // expense claims a plan but misses its own metadata
+        assertRejectedUnchanged(v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10}"""))
+        assertRejectedUnchanged(v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":9,"installmentTotal":3}"""))
+        // unknown expense type
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","type":"REFUND""")))
+    }
+
+    // ---------- atomicity / rollback ----------
+
+    @Test
+    fun `failure after destructive writes rolls back everything`() = runBlocking {
+        seed()
+        val before = snapshot()
+        // Deterministic mid-restore failure: a trigger raises on the
+        // first INSERT into installments — after expenses were already
+        // deleted and reinserted inside the same transaction.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_restore BEFORE INSERT ON installments " +
+                "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+        )
+        val json = BackupManager.export(db) // full valid v2 fixture
+        assertEquals(RestoreResult.Failed, BackupManager.restore(db, json))
+        assertEquals(before, snapshot())
+    }
+
+    // ---------- persistence across restart ----------
+
+    @Test
+    fun `restored data survives close-reopen and startup maintenance`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        val file = ctx.getDatabasePath("bak-test.db")
+        file.delete()
+        val fileDb = Room.databaseBuilder(ctx, SpentIADatabase::class.java, "bak-test.db")
+            .build()
+        try {
+            fileDb.tripDao().insertAll(listOf(trip1))
+            fileDb.categoryDao().insertAll(listOf(cat1, cat2))
+            fileDb.merchantRuleDao().insertAll(listOf(rule1))
+            fileDb.expenseDao().insertAll(listOf(expPlan, expPaid, expFree))
+            fileDb.installmentDao().insertAll(listOf(instPaid, instPending))
+            val json = BackupManager.export(fileDb)
+            assertEquals(RestoreResult.Success, BackupManager.restore(fileDb, json))
+        } finally {
+            fileDb.close()
+        }
+        // Reopen the same file and run the same maintenance the app
+        // performs on startup: coherent restored plans must survive.
+        val reopened = Room.databaseBuilder(ctx, SpentIADatabase::class.java, "bak-test.db")
+            .addMigrations(*SpentIADatabase.ALL_MIGRATIONS).build()
+        try {
+            InstallmentPlans.dedupePending(reopened)
+            assertEquals(
+                listOf(instPaid, instPending),
+                reopened.installmentDao().getAll().sortedBy { it.id }
+            )
+            assertEquals(
+                listOf(expPlan, expPaid, expFree),
+                reopened.expenseDao().getAll().sortedBy { it.id }
+            )
+        } finally {
+            reopened.close()
+            file.delete()
+        }
+    }
+}
