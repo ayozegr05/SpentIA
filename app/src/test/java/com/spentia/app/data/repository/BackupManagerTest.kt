@@ -542,16 +542,16 @@ class BackupManagerTest {
     private val ctx get() = RuntimeEnvironment.getApplication()
 
     /**
-     * Mirrors AjustesViewModel.restoreBackup: the destructive replace and
-     * the generation bump share the same critical section, so an action
-     * in flight either finishes on pre-restore data or sees the new
-     * generation and refuses.
+     * Mirrors AjustesViewModel.restoreBackup: invalidation is durable
+     * BEFORE the destructive replace inside the shared lock, so a crash
+     * can never leave restored rows exposed to stale intents — at worst
+     * pre-issued actions die while the database is preserved.
      */
     private suspend fun restoreAndBump(json: String, confirmLegacy: Boolean = false) =
         InstallmentReminders.withRestoreLock {
-            val r = BackupManager.restore(db, json, confirmLegacy)
-            if (r is RestoreResult.Success) InstallmentReminders.bumpGeneration(ctx)
-            r
+            BackupManager.restore(db, json, confirmLegacy) {
+                InstallmentReminders.bumpGeneration(ctx)
+            }
         }
 
     @Test
@@ -643,11 +643,11 @@ class BackupManagerTest {
     }
 
     @Test
-    fun `failed restore does not invalidate pending actions`() = runBlocking {
+    fun `rejected restore does not invalidate pending actions`() = runBlocking {
         seed()
         val gen = InstallmentReminders.generation(ctx)
-        // Same critical section as the ViewModel, but the restore fails:
-        // the generation must NOT move and the old action stays valid.
+        // Validation failure never reaches the destructive phase: the
+        // generation is untouched and old actions stay valid.
         InstallmentReminders.withRestoreLock {
             assertTrue(BackupManager.restore(db, """{"version":2}""") is RestoreResult.Invalid)
         }
@@ -659,6 +659,85 @@ class BackupManagerTest {
                 instPending.dueDate, gen
             )
         )
+    }
+
+    @Test
+    fun `generation persistence failure aborts restore before any write`() = runBlocking {
+        seed()
+        val before = snapshot()
+        val gen = InstallmentReminders.generation(ctx)
+        // The invalidation step fails: restore must abort BEFORE the
+        // destructive transaction, leaving data and generation intact.
+        val r = BackupManager.restore(db, exportJson()) { false }
+        assertEquals(RestoreResult.Failed, r)
+        assertEquals(before, snapshot())
+        assertEquals(gen, InstallmentReminders.generation(ctx))
+        assertTrue(
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, gen
+            )
+        )
+    }
+
+    @Test
+    fun `failed restore after invalidation preserves DB but kills stale actions`() = runBlocking {
+        seed()
+        val before = snapshot()
+        val oldGen = InstallmentReminders.generation(ctx)
+        // Deterministic mid-transaction failure AFTER the durable
+        // invalidation point — the accepted safety-first trade-off:
+        // stale actions stay dead, the financial database is preserved.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_restore BEFORE INSERT ON installments " +
+                "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+        )
+        assertEquals(RestoreResult.Failed, restoreAndBump(exportJson()))
+        assertEquals(before, snapshot())
+        assertTrue(InstallmentReminders.generation(ctx) > oldGen)
+        assertTrue(
+            !InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CONFIRM,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, oldGen
+            )
+        )
+        // Current-generation actions on the preserved data still work.
+        assertTrue(
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, InstallmentReminders.generation(ctx)
+            )
+        )
+    }
+
+    @Test
+    fun `crash between invalidation and restore leaves stale actions dead`() = runBlocking {
+        seed()
+        val oldGen = InstallmentReminders.generation(ctx)
+        // Simulated process termination: the generation commit landed,
+        // the restore never ran. Stale intents must be dead while the
+        // financial database is completely preserved.
+        assertTrue(InstallmentReminders.bumpGeneration(ctx))
+        assertTrue(
+            !InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CONFIRM,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, oldGen
+            )
+        )
+        assertEquals(instPending, db.installmentDao().getById(21))
+        // New-generation actions on the preserved rows remain functional.
+        assertTrue(
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, InstallmentReminders.generation(ctx)
+            )
+        )
+        assertEquals("CANCELLED", db.installmentDao().getById(21)!!.status)
     }
 
     // ---------- exact numeric validation ----------
