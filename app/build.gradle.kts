@@ -127,6 +127,10 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Local scanner bench (F1-05e PoC): debug-only, never shipped in
+    // dist/release builds.
+    debugImplementation("com.google.mlkit:text-recognition:16.0.1")
+    debugImplementation("com.google.mlkit:genai-prompt:1.0.0")
 }
 
 // Fails the build if the distributable APK embeds an API key pattern.
