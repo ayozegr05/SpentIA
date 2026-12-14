@@ -4,6 +4,7 @@ import androidx.room.Room
 import org.robolectric.RuntimeEnvironment
 import com.google.gson.JsonParser
 import com.spentia.app.core.InstallmentPlans
+import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
@@ -95,12 +96,15 @@ class BackupManagerTest {
         db.installmentDao().getAll().sortedBy { it.id }
     )
 
+    private suspend fun exportJson(d: SpentIADatabase = db) =
+        (BackupManager.export(d) as BackupManager.ExportResult.Success).json
+
     // ---------- round-trip ----------
 
     @Test
     fun `v2 round-trip preserves all five tables byte-for-byte`() = runBlocking {
         seed()
-        val json = BackupManager.export(db)
+        val json = exportJson()
         val result = BackupManager.restore(db, json)
         assertEquals(RestoreResult.Success, result)
         assertEquals(
@@ -113,7 +117,7 @@ class BackupManagerTest {
     @Test
     fun `export contains all five arrays and format version 2`() = runBlocking {
         seed()
-        val obj = JsonParser.parseString(BackupManager.export(db)).asJsonObject
+        val obj = JsonParser.parseString(exportJson()).asJsonObject
         assertEquals(2, obj.get("version").asInt)
         listOf("categories", "rules", "expenses", "trips", "installments").forEach {
             assertTrue(obj.get(it).isJsonArray)
@@ -123,7 +127,7 @@ class BackupManagerTest {
     @Test
     fun `double restore is idempotent`() = runBlocking {
         seed()
-        val json = BackupManager.export(db)
+        val json = exportJson()
         BackupManager.restore(db, json)
         BackupManager.restore(db, json)
         assertEquals(
@@ -338,14 +342,15 @@ class BackupManagerTest {
                 db, v2With(baseExpense(1), """${instJson(20, 999, 2, "PAID")}""")
             )
         )
-        // PENDING installment with dangling linked-expense + category refs.
+        // PAID installment with dangling linked-expense + category refs
+        // (runtime clears neither on deletion).
         assertEquals(
             RestoreResult.Success,
             BackupManager.restore(
                 db,
                 v2With(
                     """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}""",
-                    """${instJson(20, 10, 2, "PENDING", ""","expenseId":555,"categoryId":777""")}"""
+                    """${instJson(20, 10, 2, "PAID", ""","expenseId":555,"categoryId":777""")}"""
                 )
             )
         )
@@ -386,7 +391,7 @@ class BackupManagerTest {
             "CREATE TRIGGER fail_restore BEFORE INSERT ON installments " +
                 "BEGIN SELECT RAISE(ABORT, 'forced'); END"
         )
-        val json = BackupManager.export(db) // full valid v2 fixture
+        val json = exportJson() // full valid v2 fixture
         assertEquals(RestoreResult.Failed, BackupManager.restore(db, json))
         assertEquals(before, snapshot())
     }
@@ -406,7 +411,7 @@ class BackupManagerTest {
             fileDb.merchantRuleDao().insertAll(listOf(rule1))
             fileDb.expenseDao().insertAll(listOf(expPlan, expPaid, expFree))
             fileDb.installmentDao().insertAll(listOf(instPaid, instPending))
-            val json = BackupManager.export(fileDb)
+            val json = exportJson(fileDb)
             assertEquals(RestoreResult.Success, BackupManager.restore(fileDb, json))
         } finally {
             fileDb.close()
@@ -429,5 +434,158 @@ class BackupManagerTest {
             reopened.close()
             file.delete()
         }
+    }
+
+    // ---------- restored orphans vs ID reuse ----------
+
+    @Test
+    fun `restored orphan references cannot reconnect to new records`() = runBlocking {
+        // Legitimate historical orphans: PAID installment whose plan
+        // (999) and linked expense (888) no longer exist, plus a
+        // categoryId (777) cleared by category deletion.
+        val json = v2With(
+            """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":999,"installmentNo":1,"installmentTotal":3}""",
+            instJson(20, 999, 2, "PAID", ""","expenseId":888,"categoryId":777""")
+        )
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
+        // New auto-generated rows must skip every id the retained
+        // references still point at — otherwise they would silently
+        // reconnect to unrelated records.
+        val newExpenseId = db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1, sourcePackage = "t", rawText = null,
+                merchant = null, categoryId = null
+            )
+        )
+        val newCategoryId = db.categoryDao().insert(CategoryEntity(0, "N", "i", "#000"))
+        assertTrue("expense id $newExpenseId reuses an orphan reference", newExpenseId > 999)
+        assertTrue("category id $newCategoryId reuses an orphan reference", newCategoryId > 777)
+    }
+
+    // ---------- export restorability ----------
+
+    @Test
+    fun `export of a coherent database passes validation`() = runBlocking {
+        seed()
+        val r = BackupManager.export(db)
+        assertTrue(r is BackupManager.ExportResult.Success)
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, (r as BackupManager.ExportResult.Success).json)
+        )
+    }
+
+    @Test
+    fun `export refuses to emit an unrestorable backup`() = runBlocking {
+        db.categoryDao().insertAll(listOf(cat1))
+        // Runtime orphan the validator rejects: PENDING row whose plan
+        // anchor does not exist — exporting it would promise data the
+        // startup deduper deletes anyway.
+        db.installmentDao().insertAll(listOf(instPending.copy(id = 50, planId = 999)))
+        assertTrue(BackupManager.export(db) is BackupManager.ExportResult.Incompatible)
+        assertEquals(listOf(instPending.copy(id = 50, planId = 999)), db.installmentDao().getAll())
+    }
+
+    // ---------- genuine plan anchors & startup-safe values ----------
+
+    private val ordinaryExpense =
+        """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""
+
+    @Test
+    fun `pending installment on a non-anchor expense rejected`() = runBlocking {
+        seed()
+        assertRejectedUnchanged(v2With(ordinaryExpense, instJson(20, 10, 2)))
+        // Same for an expense that belongs to a different plan.
+        assertRejectedUnchanged(
+            v2With(
+                """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":7,"installmentNo":1,"installmentTotal":3}""",
+                instJson(20, 10, 2)
+            )
+        )
+    }
+
+    @Test
+    fun `pending installment diverging from anchor rejected`() = runBlocking {
+        seed()
+        val anchor = """{"id":10,"amountCents":100,"currency":"EUR","merchant":"T","categoryId":1,"sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}"""
+        val cat = """{"id":1,"name":"C","icon":"i","colorHex":"#FFF"}"""
+        fun file(inst: String) = """{
+            "version":2,"categories":[$cat],"rules":[],"expenses":[$anchor],
+            "trips":[],"installments":[$inst]
+        }"""
+        // Startup resyncPendingFromPlans would silently rewrite these
+        // fields from the anchor — the file must match or be rejected.
+        assertRejectedUnchanged(
+            file(instJson(20, 10, 2, "PENDING", ""","merchant":"T","categoryId":1""").replace("100", "101"))
+        )
+        assertRejectedUnchanged(
+            file(instJson(20, 10, 2, "PENDING", ""","merchant":"T","categoryId":1""").replace("EUR", "USD"))
+        )
+        assertRejectedUnchanged(
+            file(instJson(20, 10, 2, "PENDING", ""","merchant":"Other","categoryId":1"""))
+        )
+        assertRejectedUnchanged(
+            file(instJson(20, 10, 2, "PENDING", ""","merchant":"T","categoryId":2"""))
+        )
+        // A matching row restores untouched.
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(
+                db, file(instJson(20, 10, 2, "PENDING", ""","merchant":"T","categoryId":1"""))
+            )
+        )
+    }
+
+    // ---------- stale notification actions ----------
+
+    @Test
+    fun `stale notification action cannot modify a restored installment`() = runBlocking {
+        seed()
+        val before = db.installmentDao().getById(21)!!
+        // Action issued before the restore, when id 21 belonged to a
+        // different installment: identity proof does not match.
+        val applied = InstallmentReminders.applyAction(
+            db, InstallmentReminders.ACTION_CONFIRM,
+            id = 21, plan = 7, number = 1, due = 9_999L
+        )
+        assertTrue(!applied)
+        assertEquals(before, db.installmentDao().getById(21))
+        // Pre-BAK-01 intents carry no proof extras at all: -1 defaults
+        // can never match a real row either.
+        assertTrue(
+            !InstallmentReminders.applyAction(
+                db, InstallmentReminders.ACTION_CANCEL, 21, -1L, -1L, -1L
+            )
+        )
+        // The genuine action still works.
+        assertTrue(
+            InstallmentReminders.applyAction(
+                db, InstallmentReminders.ACTION_CANCEL,
+                21, before.planId, before.number.toLong(), before.dueDate
+            )
+        )
+        assertEquals("CANCELLED", db.installmentDao().getById(21)!!.status)
+    }
+
+    // ---------- exact numeric validation ----------
+
+    @Test
+    fun `fractional and overflowing numerics rejected without writes`() = runBlocking {
+        seed()
+        // fractional id / amount / installment number
+        assertRejectedUnchanged(v2With("""{"id":1.5,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":1.5,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(
+            v2With(
+                """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}""",
+                """{"id":20,"planId":10,"number":1.5,"total":3,"amountCents":100,"currency":"EUR","dueDate":1,"status":"PENDING"}"""
+            )
+        )
+        // fractional version
+        assertTrue(BackupManager.restore(db, """{"version":1.5}""") is RestoreResult.Invalid)
+        // numeric overflow / out-of-range
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":99999999999999999999,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        assertRejectedUnchanged(v2With("""{"id":1,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentNo":3000000000}"""))
+        assertTrue(BackupManager.restore(db, """{"version":99999999999}""") is RestoreResult.Invalid)
     }
 }
