@@ -608,6 +608,9 @@ class BackupManagerTest {
     fun `concurrent action and restore leave a consistent post-restore state`() = runBlocking {
         seed()
         val staleGen = InstallmentReminders.generation(ctx)
+        // Snapshot taken before the race starts — the lock guards the
+        // mutation-vs-replace ordering, not the export.
+        val json = exportJson()
         // Whatever the interleaving: either the action lands on
         // pre-restore data and is then replaced, or it waits out the
         // restore and is generation-rejected. Final state = fixture.
@@ -618,7 +621,7 @@ class BackupManagerTest {
                 instPending.dueDate, staleGen
             )
         }
-        val restore = async { restoreAndBump(exportJson()) }
+        val restore = async { restoreAndBump(json) }
         restore.await()
         action.await()
         assertEquals(
