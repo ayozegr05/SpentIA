@@ -119,6 +119,46 @@ class TicketParserTest {
     }
 
     @Test
+    fun `textual month parses and marks inferred`() {
+        val p = TicketParser.parse(
+            "EPIC GAMES\nHas gastado 3,08 €\n29 nov · 1:18\nTotal 3,08 €",
+            today = today
+        )
+        assertEquals("2026-11-29", p.date.value)
+        assertTrue(p.date.inferred)
+        assertEquals("01:18", p.time.value)
+    }
+
+    @Test
+    fun `textual month with year is not inferred`() {
+        val p = TicketParser.parse(
+            "TIENDA X\nTOTAL 10,00 €\n29 noviembre 2025",
+            today = today
+        )
+        assertEquals("2025-11-29", p.date.value)
+        assertFalse(p.date.inferred)
+    }
+
+    @Test
+    fun `time without nearby date stays unknown`() {
+        val p = TicketParser.parse(
+            "TALLER RAPIDO\nTOTAL 89,00 €\n8:18",
+            today = today
+        )
+        assertTrue(p.date.isUnknown)
+        assertTrue(p.time.isUnknown)
+    }
+
+    @Test
+    fun `month-like product name does not parse as date`() {
+        val p = TicketParser.parse(
+            "MERCADO X\n15 MAYONESAS\nTOTAL 5,00 €",
+            today = today
+        )
+        assertTrue(p.date.isUnknown)
+    }
+
+    @Test
     fun `no amounts yields unknown total`() {
         val p = TicketParser.parse("FLORISTERIA VERDE\nRAMO SURTIDO\nGRACIAS", today = today)
         assertTrue(p.totalCents.isUnknown)

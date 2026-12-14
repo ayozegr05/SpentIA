@@ -186,6 +186,36 @@ object BenchCorpus {
             )
         ),
         BenchCase(
+            "comprobante_textual",
+            """
+            EPIC GAMES
+            Has gastado 3,08 €
+            29 nov · 1:18
+            Comercio Epic Games
+            Total 3,08 €
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "EPIC GAMES",
+                totalCents = 308, currency = "EUR",
+                date = "${today.year}-11-29", time = "01:18",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "hora_sin_fecha",
+            """
+            TALLER RAPIDO
+            REVISION            89,00
+            TOTAL               89,00 €
+            8:18
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "TALLER RAPIDO",
+                totalCents = 8900, currency = "EUR",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
             "categoria_match",
             """
             CAFETERIA OCIO

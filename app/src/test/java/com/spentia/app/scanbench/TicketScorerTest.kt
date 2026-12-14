@@ -79,7 +79,7 @@ class TicketScorerTest {
     @Test
     fun `full corpus parser only benchmark`() {
         val cases = BenchCorpus.cases(today)
-        assertEquals(13, cases.size)
+        assertEquals(15, cases.size)
         val results = cases.map {
             TicketScorer.scoreCase(it, TicketParser.parse(it.ocrText, it.categories, today))
         }

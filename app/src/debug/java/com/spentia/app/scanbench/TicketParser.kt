@@ -9,6 +9,18 @@ object TicketParser {
     private val DATE_FULL = Regex("""\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b""")
     private val DATE_ISO = Regex("""\b(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\b""")
     private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
+    private val DATE_TEXT = Regex(
+        """\b(\d{1,2})\s+(?:DE\s+)?""" +
+            """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
+            """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
+            """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
+            """(?:\s+(\d{2,4}))?\b"""
+    )
+    private val MONTHS = mapOf(
+        "ENE" to 1, "FEB" to 2, "MAR" to 3, "ABR" to 4, "MAY" to 5,
+        "JUN" to 6, "JUL" to 7, "AGO" to 8, "SEP" to 9, "SET" to 9,
+        "OCT" to 10, "NOV" to 11, "DIC" to 12
+    )
     private val TIME = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
     private val SKIP_DATE_NEAR = Regex("""CADUC|VENC|EXPIR|VALID|VALIDA""")
 
@@ -88,13 +100,15 @@ object TicketParser {
 
         var date: String? = null
         var dateInferred = false
-        for (line in lines) {
+        var dateLineIdx = -1
+        for ((idx, line) in lines.withIndex()) {
             if (date != null) break
             val u = stripAccents(line.uppercase())
             val iso = DATE_ISO.find(line)
             if (iso != null) {
                 val (y, m, d) = iso.destructured
                 date = validDate(y.toInt(), m.toInt(), d.toInt(), today)
+                if (date != null) dateLineIdx = idx
                 continue
             }
             for (m in DATE_FULL.findAll(line)) {
@@ -110,16 +124,37 @@ object TicketParser {
                     y = if (y <= yy) 2000 + y else 1900 + y
                 }
                 date = validDate(y, m.groupValues[2].toInt(), m.groupValues[1].toInt(), today)
-                if (date != null) { dateInferred = inferred; break }
+                if (date != null) { dateInferred = inferred; dateLineIdx = idx; break }
+            }
+            if (date == null) {
+                for (m in DATE_TEXT.findAll(u)) {
+                    val mon = MONTHS[m.groupValues[2].take(3)] ?: continue
+                    val yearText = m.groupValues[3]
+                    var y = yearText.takeIf { it.isNotEmpty() }?.toInt()
+                    val inferred = y == null || y <= 99
+                    if (y != null && y <= 99) {
+                        val yy = today.year % 100
+                        y = if (y <= yy) 2000 + y else 1900 + y
+                    }
+                    date = validDate(
+                        y ?: today.year, mon,
+                        m.groupValues[1].toInt(), today
+                    )
+                    if (date != null) {
+                        dateInferred = inferred
+                        dateLineIdx = idx
+                        break
+                    }
+                }
             }
             if (date == null) {
                 for (m in DATE_SHORT.findAll(line)) {
-                    if (TIME.containsMatchIn(line) && m.value.contains(':')) continue
+                    if (m.value.contains(':')) continue
                     date = validDate(
                         today.year, m.groupValues[2].toInt(),
                         m.groupValues[1].toInt(), today
                     )
-                    if (date != null) { dateInferred = true; break }
+                    if (date != null) { dateInferred = true; dateLineIdx = idx; break }
                 }
             }
         }
@@ -129,9 +164,19 @@ object TicketParser {
             else -> BenchField.of(date!!)
         }
 
-        val time = TIME.find(raw)?.let {
-            String.format("%02d:%02d", it.groupValues[1].toInt(), it.groupValues[2].toInt())
-        }
+        // Time is only accepted on the date line or an adjacent line —
+        // stray clocks (e.g. a status bar in a screenshot) are rejected.
+        val time = if (dateLineIdx < 0) null else
+            (dateLineIdx - 1..dateLineIdx + 1)
+                .mapNotNull { lines.getOrNull(it) }
+                .firstNotNullOfOrNull { l ->
+                    TIME.find(l)?.let {
+                        String.format(
+                            "%02d:%02d",
+                            it.groupValues[1].toInt(), it.groupValues[2].toInt()
+                        )
+                    }
+                }
         val timeField = time?.let { BenchField.of(it) } ?: BenchField.unknown()
 
         val payMethod = when {
