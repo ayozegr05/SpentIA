@@ -12,6 +12,7 @@ import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.BackupManager.RestoreResult
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -311,8 +312,8 @@ class BackupManagerTest {
 
     // ---------- rejection: references ----------
 
-    private fun instJson(id: Int, plan: Int, no: Int, status: String = "PENDING", extra: String = "") =
-        """{"id":$id,"planId":$plan,"number":$no,"total":3,"amountCents":100,"currency":"EUR","dueDate":1,"status":"$status"$extra}"""
+    private fun instJson(id: Int, plan: Int, no: Int, status: String = "PENDING", extra: String = "", total: Int = 3) =
+        """{"id":$id,"planId":$plan,"number":$no,"total":$total,"amountCents":100,"currency":"EUR","dueDate":1,"status":"$status"$extra}"""
 
     @Test
     fun `dangling hard references rejected`() = runBlocking {
@@ -538,15 +539,31 @@ class BackupManagerTest {
 
     // ---------- stale notification actions ----------
 
+    private val ctx get() = RuntimeEnvironment.getApplication()
+
+    /**
+     * Mirrors AjustesViewModel.restoreBackup: the destructive replace and
+     * the generation bump share the same critical section, so an action
+     * in flight either finishes on pre-restore data or sees the new
+     * generation and refuses.
+     */
+    private suspend fun restoreAndBump(json: String, confirmLegacy: Boolean = false) =
+        InstallmentReminders.withRestoreLock {
+            val r = BackupManager.restore(db, json, confirmLegacy)
+            if (r is RestoreResult.Success) InstallmentReminders.bumpGeneration(ctx)
+            r
+        }
+
     @Test
     fun `stale notification action cannot modify a restored installment`() = runBlocking {
         seed()
         val before = db.installmentDao().getById(21)!!
+        val gen = InstallmentReminders.generation(ctx)
         // Action issued before the restore, when id 21 belonged to a
         // different installment: identity proof does not match.
         val applied = InstallmentReminders.applyAction(
-            db, InstallmentReminders.ACTION_CONFIRM,
-            id = 21, plan = 7, number = 1, due = 9_999L
+            ctx, db, InstallmentReminders.ACTION_CONFIRM,
+            id = 21, plan = 7, number = 1, due = 9_999L, generation = gen
         )
         assertTrue(!applied)
         assertEquals(before, db.installmentDao().getById(21))
@@ -554,17 +571,94 @@ class BackupManagerTest {
         // can never match a real row either.
         assertTrue(
             !InstallmentReminders.applyAction(
-                db, InstallmentReminders.ACTION_CANCEL, 21, -1L, -1L, -1L
+                ctx, db, InstallmentReminders.ACTION_CANCEL, 21, -1L, -1L, -1L, -1L
             )
         )
         // The genuine action still works.
         assertTrue(
             InstallmentReminders.applyAction(
-                db, InstallmentReminders.ACTION_CANCEL,
-                21, before.planId, before.number.toLong(), before.dueDate
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, before.planId, before.number.toLong(), before.dueDate, gen
             )
         )
         assertEquals("CANCELLED", db.installmentDao().getById(21)!!.status)
+    }
+
+    @Test
+    fun `exact identity collision across restore is generation-invalidated`() = runBlocking {
+        seed()
+        // An intent issued for the CURRENT row — every identity field
+        // matches what the restore will write back. The tuple alone
+        // cannot distinguish pre/post-restore; the generation must.
+        val issuedGen = InstallmentReminders.generation(ctx)
+        assertEquals(RestoreResult.Success, restoreAndBump(exportJson()))
+        assertTrue(
+            !InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CONFIRM,
+                id = 21, plan = instPending.planId,
+                number = instPending.number.toLong(),
+                due = instPending.dueDate, generation = issuedGen
+            )
+        )
+        // The restored row is untouched — the stale action mutated nothing.
+        assertEquals(instPending, db.installmentDao().getById(21))
+    }
+
+    @Test
+    fun `concurrent action and restore leave a consistent post-restore state`() = runBlocking {
+        seed()
+        val staleGen = InstallmentReminders.generation(ctx)
+        // Whatever the interleaving: either the action lands on
+        // pre-restore data and is then replaced, or it waits out the
+        // restore and is generation-rejected. Final state = fixture.
+        val action = async {
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CONFIRM,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, staleGen
+            )
+        }
+        val restore = async { restoreAndBump(exportJson()) }
+        restore.await()
+        action.await()
+        assertEquals(
+            listOf(instPaid, instPending),
+            db.installmentDao().getAll().sortedBy { it.id }
+        )
+    }
+
+    @Test
+    fun `current-generation action after restore still applies`() = runBlocking {
+        seed()
+        restoreAndBump(exportJson())
+        val gen = InstallmentReminders.generation(ctx)
+        assertTrue(
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, gen
+            )
+        )
+        assertEquals("CANCELLED", db.installmentDao().getById(21)!!.status)
+    }
+
+    @Test
+    fun `failed restore does not invalidate pending actions`() = runBlocking {
+        seed()
+        val gen = InstallmentReminders.generation(ctx)
+        // Same critical section as the ViewModel, but the restore fails:
+        // the generation must NOT move and the old action stays valid.
+        InstallmentReminders.withRestoreLock {
+            assertTrue(BackupManager.restore(db, """{"version":2}""") is RestoreResult.Invalid)
+        }
+        assertEquals(gen, InstallmentReminders.generation(ctx))
+        assertTrue(
+            InstallmentReminders.applyAction(
+                ctx, db, InstallmentReminders.ACTION_CANCEL,
+                21, instPending.planId, instPending.number.toLong(),
+                instPending.dueDate, gen
+            )
+        )
     }
 
     // ---------- exact numeric validation ----------
@@ -587,5 +681,88 @@ class BackupManagerTest {
         assertRejectedUnchanged(v2With("""{"id":1,"amountCents":99999999999999999999,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
         assertRejectedUnchanged(v2With("""{"id":1,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentNo":3000000000}"""))
         assertTrue(BackupManager.restore(db, """{"version":99999999999}""") is RestoreResult.Invalid)
+    }
+
+    // ---------- plan total coherence ----------
+
+    @Test
+    fun `installment total inconsistent with anchor rejected`() = runBlocking {
+        seed()
+        val anchor = """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":1,"installmentTotal":3}"""
+        // Anchor declares 1/3; the pending row claims 2/9.
+        assertRejectedUnchanged(v2With(anchor, instJson(20, 10, 2, total = 9)))
+        // Same for a retained PAID row: an inconsistent file is rejected
+        // rather than "silently repaired" on restore.
+        assertRejectedUnchanged(v2With(anchor, instJson(20, 10, 2, "PAID", ""","expenseId":10""", total = 4)))
+        // Matching totals restore fine.
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, v2With(anchor, instJson(20, 10, 2, total = 3)))
+        )
+        // Orphan rows (no anchor in file) keep being tolerated.
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, v2With(baseExpense(1), instJson(20, 999, 2, "PAID", total = 9)))
+        )
+    }
+
+    // ---------- sqlite_sequence hardening ----------
+
+    private fun seqEntries(table: String): List<Long> {
+        val out = mutableListOf<Long>()
+        db.openHelper.writableDatabase
+            .query("SELECT seq FROM sqlite_sequence WHERE name = ?", arrayOf<Any>(table))
+            .use { while (it.moveToNext()) out += it.getLong(0) }
+        return out
+    }
+
+    @Test
+    fun `repeated restores do not accumulate sqlite_sequence entries`() = runBlocking {
+        val json = v2With(
+            """{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":999,"installmentNo":1,"installmentTotal":3}""",
+            instJson(20, 999, 2, "PAID", ""","expenseId":888,"categoryId":777""")
+        )
+        repeat(3) { assertEquals(RestoreResult.Success, BackupManager.restore(db, json)) }
+        assertEquals(1, seqEntries("expenses").size)
+        assertEquals(1, seqEntries("categories").size)
+    }
+
+    @Test
+    fun `existing high-water marks are never lowered`() = runBlocking {
+        // A live sequence far above anything the backup references.
+        db.expenseDao().insert(
+            ExpenseEntity(id = 5000, amountCents = 1, currency = "EUR",
+                merchant = null, categoryId = null, rawText = null,
+                sourcePackage = "p", timestamp = 1)
+        )
+        val json = v2With(baseExpense(1), instJson(20, 999, 2, "PAID"))
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
+        assertTrue(seqEntries("expenses").single() >= 5000)
+        // And future inserts still skip every retained reference.
+        val newId = db.expenseDao().insert(
+            ExpenseEntity(amountCents = 1, currency = "EUR", merchant = null,
+                categoryId = null, rawText = null, sourcePackage = "t", timestamp = 2)
+        )
+        assertTrue(newId > 5000)
+    }
+
+    // ---------- ID exhaustion ----------
+
+    @Test
+    fun `ids at the AUTOINCREMENT edge rejected without writes`() = runBlocking {
+        seed()
+        val max = Long.MAX_VALUE
+        assertRejectedUnchanged(v2With("""{"id":$max,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        // Retained orphan references exhaust the range too — a future
+        // insert must never be able to reconnect them.
+        assertRejectedUnchanged(v2With(baseExpense(1), instJson(20, 999, 2, "PAID", ""","expenseId":$max""")))
+        assertRejectedUnchanged(v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":$max,"installmentNo":1,"installmentTotal":3}"""))
+        assertRejectedUnchanged(v2With(baseExpense(1), """{"id":20,"planId":$max,"number":2,"total":3,"amountCents":100,"currency":"EUR","dueDate":1,"status":"PAID"}"""))
+        // Long.MAX_VALUE - 1 is the largest importable id: raising the
+        // floor to it still leaves one insertable value (MAX_VALUE).
+        assertEquals(
+            RestoreResult.Success,
+            BackupManager.restore(db, v2With("""{"id":${max - 1},"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
+        )
     }
 }
