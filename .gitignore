@@ -21,3 +21,4 @@ qr_*.png
 spentia_qr.png
 spentia_v*.apk
 *_preview.html
+.kotlin/
