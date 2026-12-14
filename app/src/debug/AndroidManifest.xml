@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Debug-only bench entry point; never merged into dist/release. -->
+    <application>
+        <activity
+            android:name=".scanbench.ScanBenchActivity"
+            android:exported="true"
+            android:label="ScanBench" />
+    </application>
+</manifest>

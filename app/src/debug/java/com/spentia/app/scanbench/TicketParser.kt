@@ -1,0 +1,184 @@
+package com.spentia.app.scanbench
+
+import java.time.LocalDate
+
+object TicketParser {
+
+    private val AMOUNT = Regex("""(\d{1,3}(?:[.,\s]\d{3})*|\d+)[.,]([0-9OolI]{2})""")
+    private val NUMERIC_ANYWHERE = Regex("""\d""")
+    private val DATE_FULL = Regex("""\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b""")
+    private val DATE_ISO = Regex("""\b(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\b""")
+    private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
+    private val TIME = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
+    private val SKIP_DATE_NEAR = Regex("""CADUC|VENC|EXPIR|VALID|VALIDA""")
+
+    private val TOTAL_LINES = listOf("TOTAL A PAGAR", "A PAGAR", "IMPORTE", "TOTAL")
+    private val RECEIPT_HINTS = listOf("TOTAL", "IMPORTE", "TICKET", "FACTURA", "IVA", "COMPRA")
+    private val INCOME_HINTS = listOf(
+        "HAS RECIBIDO", "TE HAN ENVIADO", "REMITENTE", "INGRESO",
+        "ABONO", "DEVOLUCION", "REEMBOLSO", "COBRO RECIBIDO"
+    )
+    private val INSTALLMENT_HINTS = listOf("PLAZO", "CUOTA", "INSTALLMENT", "PAY IN")
+
+    private val ACCENTS: Map<Char, Char> = buildMap {
+        mapOf(
+            'a' to "áàäâÁÀÄÂ",
+            'e' to "éèëêÉÈËÊ",
+            'i' to "íìïîÍÌÏÎ",
+            'o' to "óòöôÓÒÖÔ",
+            'u' to "úùüûÚÙÜÛ",
+            'n' to "ñÑ",
+            'c' to "çÇ"
+        ).forEach { (plain, accented) ->
+            accented.forEach {
+                put(it, if (it.isUpperCase()) plain.uppercaseChar() else plain)
+            }
+        }
+    }
+
+    fun stripAccents(s: String): String =
+        s.map { ACCENTS[it] ?: it }.joinToString("")
+
+    private fun cleanAmount(s: String): String =
+        s.replace('O', '0').replace('o', '0').replace('l', '1').replace('I', '1')
+
+    private fun toCents(intPart: String, decPart: String): Long? {
+        val intClean = intPart.replace(Regex("[.,\\s]"), "")
+        val cents = (intClean.toLongOrNull() ?: return null) * 100 +
+            (cleanAmount(decPart).toLongOrNull() ?: return null)
+        return cents
+    }
+
+    private fun amountsIn(line: String): List<Long> =
+        AMOUNT.findAll(line).mapNotNull { toCents(it.groupValues[1], it.groupValues[2]) }.toList()
+
+    private fun parseInternal(
+        raw: String,
+        categories: List<String>,
+        today: LocalDate
+    ): ParsedTicket {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val upper = stripAccents(raw.uppercase())
+
+        val merchant = lines.take(4).firstOrNull { l ->
+            l.count { it.isLetter() } >= 3 &&
+                !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
+                !TOTAL_LINES.any { stripAccents(l.uppercase()).contains(it) }
+        }
+        val merchantField = merchant?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        var totalLineHit = false
+        var total: Long? = null
+        for (line in lines) {
+            val u = stripAccents(line.uppercase())
+            if (TOTAL_LINES.any { u.contains(it) }) {
+                amountsIn(line).lastOrNull()?.let { total = it; totalLineHit = true }
+            }
+        }
+        if (!totalLineHit) total = lines.flatMap { amountsIn(it) }.maxOrNull()
+        val totalField = total?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        val currency = when {
+            upper.contains("€") || upper.contains("EUR") -> "EUR"
+            upper.contains("$") || upper.contains("USD") -> "USD"
+            upper.contains("£") || upper.contains("GBP") -> "GBP"
+            else -> null
+        }
+        val currencyField = currency?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        var date: String? = null
+        var dateInferred = false
+        for (line in lines) {
+            if (date != null) break
+            val u = stripAccents(line.uppercase())
+            val iso = DATE_ISO.find(line)
+            if (iso != null) {
+                val (y, m, d) = iso.destructured
+                date = validDate(y.toInt(), m.toInt(), d.toInt(), today)
+                continue
+            }
+            for (m in DATE_FULL.findAll(line)) {
+                if (m.range.first > 0 &&
+                    SKIP_DATE_NEAR.containsMatchIn(
+                        u.substring(0, m.range.first).takeLast(12)
+                    )
+                ) continue
+                var y = m.groupValues[3].toInt()
+                val inferred = y <= 99
+                if (inferred) {
+                    val yy = today.year % 100
+                    y = if (y <= yy) 2000 + y else 1900 + y
+                }
+                date = validDate(y, m.groupValues[2].toInt(), m.groupValues[1].toInt(), today)
+                if (date != null) { dateInferred = inferred; break }
+            }
+            if (date == null) {
+                for (m in DATE_SHORT.findAll(line)) {
+                    if (TIME.containsMatchIn(line) && m.value.contains(':')) continue
+                    date = validDate(
+                        today.year, m.groupValues[2].toInt(),
+                        m.groupValues[1].toInt(), today
+                    )
+                    if (date != null) { dateInferred = true; break }
+                }
+            }
+        }
+        val dateField = when {
+            date == null -> BenchField.unknown()
+            dateInferred -> BenchField.inferred(date!!)
+            else -> BenchField.of(date!!)
+        }
+
+        val time = TIME.find(raw)?.let {
+            String.format("%02d:%02d", it.groupValues[1].toInt(), it.groupValues[2].toInt())
+        }
+        val timeField = time?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        val payMethod = when {
+            upper.contains("PAYPAL") -> "paypal"
+            upper.contains("BIZUM") -> "bizum"
+            else -> null
+        }
+        val payField = payMethod?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        val direction = when {
+            INCOME_HINTS.any { upper.contains(it) } -> "INCOME"
+            total != null || RECEIPT_HINTS.any { upper.contains(it) } -> "EXPENSE"
+            else -> null
+        }
+        val dirField = direction?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
+
+        val normText = stripAccents(raw.lowercase())
+        val category = categories.firstOrNull { c ->
+            c.isNotBlank() && normText.contains(stripAccents(c.lowercase()))
+        }
+        val catField = category?.let { BenchField.of(it) } ?: BenchField.unknown()
+
+        return ParsedTicket(
+            merchant = merchantField,
+            totalCents = totalField,
+            currency = currencyField,
+            date = dateField,
+            time = timeField,
+            category = catField,
+            payMethod = payField,
+            direction = dirField,
+            installment = BenchField.of(installment)
+        )
+    }
+
+    private fun validDate(y: Int, m: Int, d: Int, today: LocalDate): String? {
+        if (m !in 1..12 || d !in 1..31) return null
+        val date = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return null
+        if (date.isAfter(today)) return null
+        return date.toString()
+    }
+
+    fun parse(
+        ocrText: String,
+        categories: List<String> = emptyList(),
+        today: LocalDate = LocalDate.now()
+    ): ParsedTicket = parseInternal(ocrText, categories, today)
+}
