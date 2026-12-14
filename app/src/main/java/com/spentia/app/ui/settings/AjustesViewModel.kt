@@ -6,6 +6,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
@@ -42,17 +43,24 @@ class AjustesViewModel @Inject constructor(
         json: String,
         confirmLegacy: Boolean = false
     ): BackupManager.RestoreResult {
-        val result = BackupManager.restore(db, json, confirmLegacy)
-        if (result is BackupManager.RestoreResult.Success) {
-            SpentIAWidget.updateAll(context)
-            // Previously issued notifications reference rows the restore
-            // replaced; actions carry identity proof and are rejected
-            // anyway (InstallmentReminders.applyAction), but the visible
-            // prompts must not keep asking about the old database.
-            (context.getSystemService(Context.NOTIFICATION_SERVICE)
-                as android.app.NotificationManager).cancelAll()
+        // The lock + generation bump make notification actions atomic
+        // relative to the destructive replace: an action already in
+        // flight either completes on the old data before the restore
+        // begins, or observes the bumped generation and refuses.
+        return InstallmentReminders.withRestoreLock {
+            val result = BackupManager.restore(db, json, confirmLegacy)
+            if (result is BackupManager.RestoreResult.Success) {
+                InstallmentReminders.bumpGeneration(context)
+                SpentIAWidget.updateAll(context)
+                // Previously issued notifications reference rows the
+                // restore replaced; actions are generation-invalidated
+                // anyway, but the visible prompts must not keep asking
+                // about the old database.
+                (context.getSystemService(Context.NOTIFICATION_SERVICE)
+                    as android.app.NotificationManager).cancelAll()
+            }
+            result
         }
-        return result
     }
 
 
