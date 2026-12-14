@@ -47,28 +47,66 @@ data class BenchCase(
     val categories: List<String> = emptyList()
 )
 
+/**
+ * Field verdicts, per the audit-corrected semantics:
+ * - expected value + equal actual      -> HIT
+ * - expected value + close actual      -> APPROX
+ * - expected value + wrong actual      -> WRONG_VALUE (incorrect extraction)
+ * - expected value + unknown actual    -> MISS (missed extraction)
+ * - expected unknown + invented value  -> UNSUPPORTED
+ * - expected unknown + inferred value  -> INFERRED (flagged guess, reported apart)
+ * - expected unknown + unknown actual  -> CORRECT_UNKNOWN (abstention)
+ */
 enum class FieldOutcome {
-    HIT, APPROX, MISS, CORRECT_UNKNOWN, WRONG_VALUE, MISS_UNKNOWN
+    HIT, APPROX, WRONG_VALUE, MISS, UNSUPPORTED, INFERRED, CORRECT_UNKNOWN
 }
 
-data class FieldResult(val field: String, val outcome: FieldOutcome, val detail: String)
+data class FieldResult(
+    val field: String,
+    val outcome: FieldOutcome,
+    val detail: String,
+    val inferred: Boolean = false
+)
 
-data class CaseResult(val caseName: String, val fields: List<FieldResult>)
+/**
+ * A case that could not be processed at all (model unavailable, error,
+ * invalid model output) is NOT scored — it is reported, never counted
+ * as a correct extraction.
+ */
+enum class CaseStatus { COMPLETED, UNAVAILABLE, ERROR, INVALID_RESPONSE }
+
+data class CaseResult(
+    val caseName: String,
+    val status: CaseStatus = CaseStatus.COMPLETED,
+    val statusDetail: String = "",
+    val fields: List<FieldResult> = emptyList()
+)
 
 data class BenchStats(
     val hits: Int = 0,
     val approx: Int = 0,
-    val misses: Int = 0,
-    val correctUnknowns: Int = 0,
     val wrongValues: Int = 0,
-    val missUnknowns: Int = 0
+    val misses: Int = 0,
+    val unsupported: Int = 0,
+    val inferred: Int = 0,
+    val correctUnknowns: Int = 0
 ) {
+    /** Field-level evaluated answers (excludes abstentions). */
+    val answered: Int get() = hits + approx + wrongValues + unsupported
+    val total: Int get() = answered + misses + inferred + correctUnknowns
+
     fun add(o: FieldOutcome) = when (o) {
         FieldOutcome.HIT -> copy(hits = hits + 1)
         FieldOutcome.APPROX -> copy(approx = approx + 1)
-        FieldOutcome.MISS -> copy(misses = misses + 1)
-        FieldOutcome.CORRECT_UNKNOWN -> copy(correctUnknowns = correctUnknowns + 1)
         FieldOutcome.WRONG_VALUE -> copy(wrongValues = wrongValues + 1)
-        FieldOutcome.MISS_UNKNOWN -> copy(missUnknowns = missUnknowns + 1)
+        FieldOutcome.MISS -> copy(misses = misses + 1)
+        FieldOutcome.UNSUPPORTED -> copy(unsupported = unsupported + 1)
+        FieldOutcome.INFERRED -> copy(inferred = inferred + 1)
+        FieldOutcome.CORRECT_UNKNOWN -> copy(correctUnknowns = correctUnknowns + 1)
     }
+
+    override fun toString(): String =
+        "hit=$hits approx=$approx wrong=$wrongValues miss=$misses " +
+            "unsupported=$unsupported inferred=$inferred " +
+            "correctUnknown=$correctUnknowns n=$total"
 }

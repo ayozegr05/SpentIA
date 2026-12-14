@@ -4,6 +4,9 @@ import java.time.LocalDate
 
 object TicketScorer {
 
+    /** Financially critical fields, reported first in the totals. */
+    val CRITICAL_FIELDS = listOf("totalCents", "currency", "direction")
+
     private val LEGAL_SUFFIXES = Regex(
         """\b(s\.?\s?a\.?|s\.?\s?l\.?|inc\.?|ltd\.?|gmbh|s\.?\s?l\.?\s?u\.?)\b\.?"""
     )
@@ -55,51 +58,73 @@ object TicketScorer {
         return prev[b.length]
     }
 
+    private fun verdict(
+        field: String,
+        expectedPresent: Boolean,
+        actual: BenchField<*>,
+        onCompare: () -> FieldResult
+    ): FieldResult {
+        if (!expectedPresent) {
+            return when {
+                actual.isUnknown ->
+                    FieldResult(field, FieldOutcome.CORRECT_UNKNOWN, "-")
+                actual.inferred ->
+                    FieldResult(
+                        field, FieldOutcome.INFERRED,
+                        "${actual.value} (inferred, no ground truth)",
+                        inferred = true
+                    )
+                else ->
+                    FieldResult(field, FieldOutcome.UNSUPPORTED, "${actual.value}")
+            }
+        }
+        if (actual.isUnknown || actual.value == null) {
+            return FieldResult(field, FieldOutcome.MISS, "expected value")
+        }
+        return onCompare()
+    }
+
     private fun scoreString(
         field: String, expected: String?, actual: BenchField<String>,
         normalize: (String) -> String = { it.trim().lowercase() }
-    ): FieldResult {
-        if (expected == null && actual.isUnknown) {
-            return FieldResult(field, FieldOutcome.CORRECT_UNKNOWN, "-")
-        }
-        if (expected == null) {
-            return FieldResult(field, FieldOutcome.WRONG_VALUE, "${actual.value}")
-        }
-        if (actual.isUnknown || actual.value == null) {
-            return FieldResult(field, FieldOutcome.MISS_UNKNOWN, "expected $expected")
-        }
-        val e = normalize(expected)
+    ): FieldResult = verdict(field, expected != null, actual) {
+        val e = normalize(expected!!)
         val a = normalize(actual.value!!)
-        return when {
+        val suffix = if (actual.inferred) " (inferred)" else ""
+        when {
             e == a -> FieldResult(
-                field, FieldOutcome.HIT,
-                actual.value + if (actual.inferred) " (inferred)" else ""
+                field, FieldOutcome.HIT, actual.value + suffix,
+                inferred = actual.inferred
             )
             field == "merchant" && levenshtein(e, a) <= 2 ->
-                FieldResult(field, FieldOutcome.APPROX, "'${actual.value}' vs '$expected'")
-            else -> FieldResult(field, FieldOutcome.MISS, "'${actual.value}' vs '$expected'")
+                FieldResult(
+                    field, FieldOutcome.APPROX,
+                    "'${actual.value}' vs '$expected'",
+                    inferred = actual.inferred
+                )
+            else -> FieldResult(
+                field, FieldOutcome.WRONG_VALUE,
+                "'${actual.value}' vs '$expected'",
+                inferred = actual.inferred
+            )
         }
     }
 
     private fun <T> scoreExact(
         field: String, expected: T?, actual: BenchField<T>
-    ): FieldResult {
-        if (expected == null && actual.isUnknown) {
-            return FieldResult(field, FieldOutcome.CORRECT_UNKNOWN, "-")
-        }
-        if (expected == null) {
-            return FieldResult(field, FieldOutcome.WRONG_VALUE, "${actual.value}")
-        }
-        if (actual.isUnknown || actual.value == null) {
-            return FieldResult(field, FieldOutcome.MISS_UNKNOWN, "expected $expected")
-        }
-        return if (expected == actual.value) {
+    ): FieldResult = verdict(field, expected != null, actual) {
+        if (expected == actual.value) {
             FieldResult(
                 field, FieldOutcome.HIT,
-                "${actual.value}" + if (actual.inferred) " (inferred)" else ""
+                "${actual.value}" + if (actual.inferred) " (inferred)" else "",
+                inferred = actual.inferred
             )
         } else {
-            FieldResult(field, FieldOutcome.MISS, "${actual.value} vs $expected")
+            FieldResult(
+                field, FieldOutcome.WRONG_VALUE,
+                "${actual.value} vs $expected",
+                inferred = actual.inferred
+            )
         }
     }
 
@@ -107,12 +132,15 @@ object TicketScorer {
         val e = c.expected
         return CaseResult(
             c.name,
-            listOf(
-                scoreString("merchant", e.merchant, p.merchant, ::normalizeMerchant),
+            fields = listOf(
                 scoreExact("totalCents", e.totalCents, p.totalCents),
                 scoreString("currency", e.currency, p.currency) {
                     it.uppercase().trim()
                 },
+                scoreString("direction", e.direction, p.direction) {
+                    it.trim().uppercase()
+                },
+                scoreString("merchant", e.merchant, p.merchant, ::normalizeMerchant),
                 scoreString("date", e.date, p.date) {
                     normalizeDate(it) ?: it
                 },
@@ -123,21 +151,31 @@ object TicketScorer {
                 scoreString("payMethod", e.payMethod, p.payMethod) {
                     it.trim().lowercase()
                 },
-                scoreString("direction", e.direction, p.direction) {
-                    it.trim().uppercase()
-                },
                 scoreExact("installment", e.installment, p.installment)
             )
         )
     }
 
+    /** Only COMPLETED cases contribute field verdicts to the stats. */
     fun scoreAll(results: List<CaseResult>): Map<String, BenchStats> {
         val stats = linkedMapOf<String, BenchStats>()
-        for (r in results) for (f in r.fields) {
-            stats[f.field] = (stats[f.field] ?: BenchStats()).add(f.outcome)
+        for (r in results) {
+            if (r.status != CaseStatus.COMPLETED) continue
+            for (f in r.fields) {
+                stats[f.field] = (stats[f.field] ?: BenchStats()).add(f.outcome)
+            }
         }
-        return stats
+        // Financially critical fields first.
+        return stats.toList()
+            .sortedBy { (name, _) ->
+                CRITICAL_FIELDS.indexOf(name)
+                    .let { if (it < 0) Int.MAX_VALUE else it }
+            }
+            .toMap(linkedMapOf())
     }
+
+    fun unprocessed(caseName: String, status: CaseStatus, detail: String) =
+        CaseResult(caseName, status, detail)
 
     fun formatField(f: BenchField<*>): String = when (f.status) {
         FieldStatus.UNKNOWN -> "desconocido"

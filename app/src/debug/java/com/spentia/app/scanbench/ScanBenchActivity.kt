@@ -1,5 +1,8 @@
 package com.spentia.app.scanbench
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,25 +29,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.lifecycleScope
-import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 class ScanBenchActivity : ComponentActivity() {
 
-    private val jsonPrompt =
-        "Read this receipt image and reply ONLY with JSON: " +
-            "{\"merchant\": string|null, \"total\": number|null, " +
-            "\"currency\": \"EUR|USD|GBP\"|null, \"date\": \"YYYY-MM-DD\"|null, " +
-            "\"direction\": \"INCOME|EXPENSE\"|null}. No markdown."
+    private val benchCategories = listOf("Ocio", "Alimentación", "Transporte")
+
+    /** Single reused OCR client for the whole bench session. */
+    private val ocr = OcrBench()
+
+    private fun elapsedMs(t0: Long): Long =
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                var log by remember { mutableStateOf("Local scan bench (debug only)\n") }
+                var log by remember {
+                    mutableStateOf(
+                        "Local scan bench (debug only)\n" +
+                            "Buttons 1-4 run fully offline once the Nano " +
+                            "model is provisioned; 'Nano dl' needs network.\n"
+                    )
+                }
                 var running by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val append: (String) -> Unit = { log += it + "\n" }
@@ -61,27 +71,13 @@ class ScanBenchActivity : ComponentActivity() {
                 val picker = rememberLauncherForActivityResult(
                     ActivityResultContracts.PickVisualMedia()
                 ) { uri ->
-                    if (uri != null) run("picked image -> OCR+parser") {
-                        val image = withContext(Dispatchers.IO) {
-                            InputImage.fromFilePath(this@ScanBenchActivity, uri)
+                    if (uri != null) run("picked image -> OCR + Nano (same input)") {
+                        val bmp = decodeBitmap(uri)
+                        if (bmp == null) {
+                            append("could not decode image")
+                            return@run
                         }
-                        val bmp = withContext(Dispatchers.IO) {
-                            val r = com.google.mlkit.vision.text.TextRecognition
-                                .getClient(
-                                    com.google.mlkit.vision.text.latin
-                                        .TextRecognizerOptions.DEFAULT_OPTIONS
-                                )
-                            val res = com.google.android.gms.tasks.Tasks
-                                .await(r.process(image))
-                            res.textBlocks.flatMap { it.lines }.map { it.text }
-                        }
-                        append("OCR lines: ${bmp.size}")
-                        bmp.forEach { append("  $it") }
-                        val parsed = TicketParser.parse(
-                            bmp.joinToString("\n"),
-                            listOf("Ocio", "Alimentación", "Transporte")
-                        )
-                        appendParsed(append, parsed)
+                        runBothRoutes(append, bmp, "user_image", benchCategories)
                     }
                 }
 
@@ -105,14 +101,15 @@ class ScanBenchActivity : ComponentActivity() {
                                     results.forEach { r ->
                                         append("- ${r.caseName}")
                                         r.fields.forEach {
-                                            append("    ${it.field}: ${it.outcome} ${it.detail}")
+                                            append(
+                                                "    ${it.field}: " +
+                                                    "${it.outcome} ${it.detail}"
+                                            )
                                         }
                                     }
                                     append("-- totals --")
                                     TicketScorer.scoreAll(results).forEach {
-                                        append(
-                                            "  ${it.key}: ${it.value}"
-                                        )
+                                        append("  ${it.key}: ${it.value}")
                                     }
                                 }
                             }
@@ -120,43 +117,47 @@ class ScanBenchActivity : ComponentActivity() {
                         Button(
                             enabled = !running,
                             onClick = {
-                                run("OCR bench (rendered synthetic)") {
-                                    val cases = BenchCorpus.cases().take(5)
-                                    var initMs = 0L
+                                run("parity bench: OCR + Nano, same images") {
+                                    val ocrResults = mutableListOf<CaseResult>()
+                                    val nanoResults = mutableListOf<CaseResult>()
+                                    val cases = BenchCorpus.cases()
                                     cases.forEachIndexed { i, c ->
-                                        val bmp = SyntheticTicketRenderer.render(
-                                            c.ocrText
-                                        )
-                                        val t0 = System.currentTimeMillis()
-                                        val lines = OcrBench.recognizeLines(bmp)
-                                        val ms = System.currentTimeMillis() - t0
-                                        if (i == 0) initMs = ms
+                                        val bmp = SyntheticTicketRenderer
+                                            .render(c.ocrText)
+                                        val tag = if (i == 0) "cold" else "warm"
+                                        val (ocrRes, ocrMs) = runOcrRoute(c, bmp)
+                                        val t0 = System.nanoTime()
+                                        val nanoOutcome = GenAiBench.extractTicket(bmp)
+                                        val nanoMs = elapsedMs(t0)
+                                        val nanoRes = scoreNano(c, nanoOutcome)
+                                        ocrResults += ocrRes
+                                        nanoResults += nanoRes
                                         append(
-                                            "- ${c.name}: ${lines.size} lines, ${ms}ms"
+                                            "- ${c.name}: " +
+                                                "ocr=${ocrMs}ms($tag) " +
+                                                "nano=${nanoMs}ms e2e " +
+                                                nanoStatusLabel(nanoOutcome)
                                         )
-                                        val parsed = TicketParser.parse(
-                                            lines.joinToString("\n"), c.categories
+                                        reportNonHits(
+                                            append, "ocr", ocrRes
                                         )
-                                        TicketScorer.scoreCase(c, parsed).fields
-                                            .filter { it.outcome != FieldOutcome.HIT }
-                                            .forEach {
-                                                append(
-                                                    "    ${it.field}: ${it.outcome} ${it.detail}"
-                                                )
-                                            }
+                                        reportNonHits(
+                                            append, "nano", nanoRes
+                                        )
                                     }
-                                    append("init+cold ms=$initMs")
+                                    append("-- totals [ocr] n=${ocrResults.size} --")
+                                    TicketScorer.scoreAll(ocrResults).forEach {
+                                        append("  ${it.key}: ${it.value}")
+                                    }
+                                    append("-- totals [nano] n=${nanoResults.size} --")
+                                    TicketScorer.scoreAll(nanoResults).forEach {
+                                        append("  ${it.key}: ${it.value}")
+                                    }
+                                    countByStatus(append, "ocr", ocrResults)
+                                    countByStatus(append, "nano", nanoResults)
                                 }
                             }
-                        ) { Text("OCR") }
-                        Button(
-                            enabled = !running,
-                            onClick = {
-                                run("GenAI status") {
-                                    append("checkStatus: ${GenAiBench.statusName()}")
-                                }
-                            }
-                        ) { Text("GenAI") }
+                        ) { Text("Bench") }
                         Button(
                             enabled = !running,
                             onClick = {
@@ -173,24 +174,15 @@ class ScanBenchActivity : ComponentActivity() {
                         Button(
                             enabled = !running,
                             onClick = {
-                                run("GenAI describe (synthetic ticket)") {
-                                    val bmp = SyntheticTicketRenderer.render(
-                                        BenchCorpus.cases().first().ocrText
-                                    )
-                                    val t0 = System.currentTimeMillis()
-                                    append(
-                                        GenAiBench.describeImage(bmp, jsonPrompt)
-                                    )
-                                    append(
-                                        "ms=${System.currentTimeMillis() - t0}"
-                                    )
+                                run("GenAI status") {
+                                    append("checkStatus: ${GenAiBench.statusName()}")
                                 }
                             }
-                        ) { Text("Nano img") }
+                        ) { Text("GenAI") }
                         Button(
                             enabled = !running,
                             onClick = {
-                                run("GenAI download") {
+                                run("GenAI model download (network)") {
                                     append(GenAiBench.downloadIfNeeded())
                                 }
                             }
@@ -209,17 +201,114 @@ class ScanBenchActivity : ComponentActivity() {
             }
         }
     }
-}
 
-private fun appendParsed(append: (String) -> Unit, p: ParsedTicket) {
-    append("parsed:")
-    append("  merchant=${TicketScorer.formatField(p.merchant)}")
-    append("  totalCents=${TicketScorer.formatField(p.totalCents)}")
-    append("  currency=${TicketScorer.formatField(p.currency)}")
-    append("  date=${TicketScorer.formatField(p.date)}")
-    append("  time=${TicketScorer.formatField(p.time)}")
-    append("  category=${TicketScorer.formatField(p.category)}")
-    append("  payMethod=${TicketScorer.formatField(p.payMethod)}")
-    append("  direction=${TicketScorer.formatField(p.direction)}")
-    append("  installment=${TicketScorer.formatField(p.installment)}")
+    override fun onDestroy() {
+        ocr.close()
+        super.onDestroy()
+    }
+
+    private suspend fun decodeBitmap(uri: Uri): Bitmap? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+        }
+
+    private suspend fun runOcrRoute(
+        c: BenchCase, bmp: Bitmap
+    ): Pair<CaseResult, Long> {
+        val t0 = System.nanoTime()
+        val lines = ocr.recognizeLines(bmp)
+        val ms = elapsedMs(t0)
+        val parsed = TicketParser.parse(lines.joinToString("\n"), c.categories)
+        return TicketScorer.scoreCase(c, parsed) to ms
+    }
+
+    private fun scoreNano(c: BenchCase, outcome: GenAiBench.Outcome): CaseResult =
+        when (outcome) {
+            is GenAiBench.Outcome.Parsed ->
+                TicketScorer.scoreCase(c, outcome.ticket)
+            is GenAiBench.Outcome.Unavailable ->
+                TicketScorer.unprocessed(
+                    c.name, CaseStatus.UNAVAILABLE, outcome.status
+                )
+            is GenAiBench.Outcome.Error ->
+                TicketScorer.unprocessed(c.name, CaseStatus.ERROR, outcome.message)
+            is GenAiBench.Outcome.Invalid ->
+                TicketScorer.unprocessed(
+                    c.name, CaseStatus.INVALID_RESPONSE,
+                    "${outcome.reason}: ${outcome.raw}"
+                )
+        }
+
+    private fun nanoStatusLabel(o: GenAiBench.Outcome): String = when (o) {
+        is GenAiBench.Outcome.Parsed -> "parsed"
+        is GenAiBench.Outcome.Unavailable -> "UNAVAILABLE:${o.status}"
+        is GenAiBench.Outcome.Error -> "ERROR:${o.message}"
+        is GenAiBench.Outcome.Invalid -> "INVALID:${o.reason}"
+    }
+
+    private suspend fun runBothRoutes(
+        append: (String) -> Unit, bmp: Bitmap, label: String,
+        categories: List<String>
+    ) {
+        val t0 = System.nanoTime()
+        val lines = ocr.recognizeLines(bmp)
+        val ocrMs = elapsedMs(t0)
+        append("[ocr] ${lines.size} lines, ${ocrMs}ms")
+        val parsed = TicketParser.parse(lines.joinToString("\n"), categories)
+        val n0 = System.nanoTime()
+        val nano = GenAiBench.extractTicket(bmp)
+        val nanoMs = elapsedMs(n0)
+        append("[nano] ${nanoMs}ms e2e ${nanoStatusLabel(nano)}")
+        val nanoTicket = (nano as? GenAiBench.Outcome.Parsed)?.ticket
+        append("-- field comparison ($label) --")
+        printSideBySide(append, parsed, nanoTicket)
+    }
+
+    private fun printSideBySide(
+        append: (String) -> Unit, ocr: ParsedTicket, nano: ParsedTicket?
+    ) {
+        fun <T> row(name: String, a: BenchField<T>, b: BenchField<T>?) {
+            append(
+                "  $name: ocr=${TicketScorer.formatField(a)} | nano=" +
+                    (b?.let { TicketScorer.formatField(it) } ?: "n/a")
+            )
+        }
+        row("merchant", ocr.merchant, nano?.merchant)
+        row("totalCents", ocr.totalCents, nano?.totalCents)
+        row("currency", ocr.currency, nano?.currency)
+        row("date", ocr.date, nano?.date)
+        row("time", ocr.time, nano?.time)
+        row("category", ocr.category, nano?.category)
+        row("payMethod", ocr.payMethod, nano?.payMethod)
+        row("direction", ocr.direction, nano?.direction)
+        row("installment", ocr.installment, nano?.installment)
+    }
+
+    private fun reportNonHits(
+        append: (String) -> Unit, route: String, r: CaseResult
+    ) {
+        if (r.status != CaseStatus.COMPLETED) {
+            append("    [$route] ${r.status}: ${r.statusDetail}")
+            return
+        }
+        r.fields.filter { it.outcome != FieldOutcome.HIT }
+            .forEach {
+                append("    [$route] ${it.field}: ${it.outcome} ${it.detail}")
+            }
+    }
+
+    private fun countByStatus(
+        append: (String) -> Unit, route: String, results: List<CaseResult>
+    ) {
+        val counts = results.groupingBy { it.status }.eachCount()
+        append(
+            "  [$route] cases: " + counts.entries.joinToString(" ") {
+                "${it.key}=${it.value}"
+            }
+        )
+    }
 }

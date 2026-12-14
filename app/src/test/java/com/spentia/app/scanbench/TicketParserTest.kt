@@ -163,4 +163,105 @@ class TicketParserTest {
         val p = TicketParser.parse("FLORISTERIA VERDE\nRAMO SURTIDO\nGRACIAS", today = today)
         assertTrue(p.totalCents.isUnknown)
     }
+
+    @Test
+    fun `long spanish date with de year is not inferred`() {
+        val p = TicketParser.parse(
+            "MUEBLES RIVERA\nTOTAL 60,00 €\n29 de noviembre de 2025 13:05",
+            today = today
+        )
+        assertEquals("2025-11-29", p.date.value)
+        assertFalse(p.date.inferred)
+        assertEquals("13:05", p.time.value)
+    }
+
+    @Test
+    fun `card expiry mm yy is not mistaken for ticket date`() {
+        val p = TicketParser.parse(
+            """
+            TALLER CENTRO
+            CAMBIO ACEITE        45,00
+            TOTAL                45,00 €
+            TARJETA **** 1234 CADUCA 11/12
+            05/11/2026 12:30
+            """.trimIndent(),
+            today = today
+        )
+        assertEquals("2026-11-05", p.date.value)
+        assertFalse(p.date.inferred)
+    }
+
+    @Test
+    fun `card expiry full date near keyword is skipped`() {
+        val p = TicketParser.parse(
+            "SHOP\nTOTAL 20,00 €\nCADUCIDAD TARJETA 12/11/2030\n05/11/2026",
+            today = today
+        )
+        assertEquals("2026-11-05", p.date.value)
+    }
+
+    @Test
+    fun `total a pagar wins over tendered and change`() {
+        val p = TicketParser.parse(
+            """
+            BAR EL PUERTO
+            TOTAL A PAGAR        21,50 €
+            ENTREGADO            50,00
+            CAMBIO               28,50
+            """.trimIndent(),
+            today = today
+        )
+        assertEquals(2150L, p.totalCents.value)
+        assertFalse(p.totalCents.inferred)
+    }
+
+    @Test
+    fun `importe recibido is not picked as total`() {
+        val p = TicketParser.parse(
+            """
+            ESTANCO SUR
+            TOTAL                21,50 €
+            IMPORTE RECIBIDO     50,00
+            CAMBIO               28,50
+            """.trimIndent(),
+            today = today
+        )
+        assertEquals(2150L, p.totalCents.value)
+    }
+
+    @Test
+    fun `unlabeled largest amount is inferred not confirmed`() {
+        val p = TicketParser.parse(
+            "VERDULERIA LA HUERTA\nTOMATES 3,40\nCEBOLLAS 2,10\nGRACIAS",
+            today = today
+        )
+        assertEquals(340L, p.totalCents.value)
+        assertTrue(p.totalCents.inferred)
+    }
+
+    @Test
+    fun `time on non adjacent line is rejected`() {
+        val p = TicketParser.parse(
+            """
+            TALLER SOL
+            08:18 APERTURA
+            REVISION             45,00
+            TOTAL                45,00 €
+            05/11/2026 12:30
+            """.trimIndent(),
+            today = today
+        )
+        assertEquals("12:30", p.time.value)
+    }
+
+    @Test
+    fun `bizum received line still provides inferred amount`() {
+        val p = TicketParser.parse(
+            "MARIA PEREZ\nBizum - Has recibido 25,00 EUR",
+            today = today
+        )
+        assertEquals(2500L, p.totalCents.value)
+        assertTrue(p.totalCents.inferred)
+        assertEquals("INCOME", p.direction.value)
+    }
 }

@@ -14,7 +14,7 @@ object TicketParser {
             """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
             """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
             """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
-            """(?:\s+(\d{2,4}))?\b"""
+            """(?:\s+(?:DE(?:L)?\s+)?(\d{2,4}))?\b"""
     )
     private val MONTHS = mapOf(
         "ENE" to 1, "FEB" to 2, "MAR" to 3, "ABR" to 4, "MAY" to 5,
@@ -22,9 +22,21 @@ object TicketParser {
         "OCT" to 10, "NOV" to 11, "DIC" to 12
     )
     private val TIME = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
-    private val SKIP_DATE_NEAR = Regex("""CADUC|VENC|EXPIR|VALID|VALIDA""")
+    private val SKIP_DATE_NEAR = Regex(
+        """CADUC|VENC|EXPIR|VALID|VALIDA|VALIDEZ|THRU|EXP\b"""
+    )
 
+    /** Labels that name the amount due. */
     private val TOTAL_LINES = listOf("TOTAL A PAGAR", "A PAGAR", "IMPORTE", "TOTAL")
+
+    /**
+     * Lines that carry an amount but never name the amount due: subtotal,
+     * cash tendered, change given back, refunds received.
+     */
+    private val NON_TOTAL_LABELS = listOf(
+        "SUBTOTAL", "SUB-TOTAL", "ENTREGADO", "IMPORTE RECIBIDO",
+        "CAMBIO", "DEVUELT", "RESTO", "EFECTIVO "
+    )
     private val RECEIPT_HINTS = listOf("TOTAL", "IMPORTE", "TICKET", "FACTURA", "IVA", "COMPRA")
     private val INCOME_HINTS = listOf(
         "HAS RECIBIDO", "TE HAN ENVIADO", "REMITENTE", "INGRESO",
@@ -79,16 +91,29 @@ object TicketParser {
         }
         val merchantField = merchant?.let { BenchField.of(it) } ?: BenchField.unknown()
 
-        var totalLineHit = false
-        var total: Long? = null
+        // Total: only a line explicitly labeled as the amount due counts as
+        // confirmed evidence. SUBTOTAL / cash tendered / change lines are
+        // excluded. Without a labeled line we fall back to the largest
+        // amount, but that is a guess — it is marked INFERRED, never VALUE.
+        var totalLabeled: Long? = null
+        val unlabeledAmounts = mutableListOf<Long>()
         for (line in lines) {
             val u = stripAccents(line.uppercase())
+            val amounts = amountsIn(line)
+            if (amounts.isEmpty()) continue
+            if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
             if (TOTAL_LINES.any { u.contains(it) }) {
-                amountsIn(line).lastOrNull()?.let { total = it; totalLineHit = true }
+                amounts.lastOrNull()?.let { totalLabeled = it }
+            } else {
+                unlabeledAmounts += amounts
             }
         }
-        if (!totalLineHit) total = lines.flatMap { amountsIn(it) }.maxOrNull()
-        val totalField = total?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val totalField = when {
+            totalLabeled != null -> BenchField.of(totalLabeled!!)
+            else -> unlabeledAmounts.maxOrNull()
+                ?.let { BenchField.inferred(it) } ?: BenchField.unknown()
+        }
+        val total = totalField.value
 
         val currency = when {
             upper.contains("€") || upper.contains("EUR") -> "EUR"
@@ -114,7 +139,7 @@ object TicketParser {
             for (m in DATE_FULL.findAll(line)) {
                 if (m.range.first > 0 &&
                     SKIP_DATE_NEAR.containsMatchIn(
-                        u.substring(0, m.range.first).takeLast(12)
+                        u.substring(0, m.range.first).takeLast(24)
                     )
                 ) continue
                 var y = m.groupValues[3].toInt()
@@ -149,6 +174,11 @@ object TicketParser {
             }
             if (date == null) {
                 for (m in DATE_SHORT.findAll(line)) {
+                    if (m.range.first > 0 &&
+                        SKIP_DATE_NEAR.containsMatchIn(
+                            u.substring(0, m.range.first).takeLast(24)
+                        )
+                    ) continue
                     if (m.value.contains(':')) continue
                     date = validDate(
                         today.year, m.groupValues[2].toInt(),

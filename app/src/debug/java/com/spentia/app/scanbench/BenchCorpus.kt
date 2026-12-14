@@ -216,6 +216,121 @@ object BenchCorpus {
             )
         ),
         BenchCase(
+            "fecha_larga_es",
+            """
+            MUEBLES RIVERA
+            SILLA                60,00
+            TOTAL                60,00 €
+            29 de noviembre de 2025 13:05
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "MUEBLES RIVERA",
+                totalCents = 6000, currency = "EUR",
+                date = "2025-11-29", time = "13:05",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "fecha_iso",
+            """
+            LIBRERIA CENTRO
+            LIBRO               20,00
+            TOTAL               20,00 €
+            2026-11-05 10:15
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "LIBRERIA CENTRO",
+                totalCents = 2000, currency = "EUR",
+                date = "2026-11-05", time = "10:15",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "caducidad_tarjeta",
+            """
+            TALLER CENTRO
+            CAMBIO ACEITE        45,00
+            TOTAL                45,00 €
+            TARJETA **** 1234 CADUCA 11/12
+            05/11/2026 12:30
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "TALLER CENTRO",
+                totalCents = 4500, currency = "EUR",
+                date = "2026-11-05", time = "12:30",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "total_a_pagar_vs_cambio",
+            """
+            BAR EL PUERTO
+            CONSUMICIONES        21,50
+            TOTAL A PAGAR        21,50 €
+            ENTREGADO            50,00
+            CAMBIO               28,50
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "BAR EL PUERTO",
+                totalCents = 2150, currency = "EUR",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "importe_recibido_no_total",
+            """
+            ESTANCO SUR
+            TABACO               21,50
+            TOTAL                21,50 €
+            IMPORTE RECIBIDO     50,00
+            CAMBIO               28,50
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "ESTANCO SUR",
+                totalCents = 2150, currency = "EUR",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "hora_no_relacionada",
+            """
+            TALLER SOL
+            08:18 APERTURA
+            TOTAL                45,00 €
+            05/11/2026 12:30
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "TALLER SOL",
+                totalCents = 4500, currency = "EUR",
+                date = "2026-11-05", time = "12:30",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "sin_total_fiable",
+            """
+            VERDULERIA LA HUERTA
+            TOMATES               3,40
+            CEBOLLAS              2,10
+            GRACIAS
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "VERDULERIA LA HUERTA",
+                direction = "EXPENSE", installment = false
+            )
+        ),
+        BenchCase(
+            "documento_insuficiente",
+            """
+            PUNTOS ACUMULADOS
+            CONSULTE SU SALDO EN LA APP
+            """.trimIndent(),
+            // No real merchant/date/total evidence: the parser's first-line
+            // heuristic will propose the header as merchant — scored
+            // UNSUPPORTED honestly to document the heuristic's limit.
+            ExpectedFields(installment = false)
+        ),
+        BenchCase(
             "categoria_match",
             """
             CAFETERIA OCIO
