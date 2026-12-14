@@ -50,7 +50,10 @@ object BackupValidator {
         if (!versionEl.isJsonPrimitive || !versionEl.asJsonPrimitive.isNumber) {
             return Result.Invalid("version is not a number")
         }
-        val version = versionEl.asInt
+        // Exact integer only: fractional or overflowing versions are
+        // invalid files, not truncatable numbers.
+        val version = versionEl.asJsonPrimitive.asString.toIntOrNull()
+            ?: return Result.Invalid("version is not an integer")
         if (version !in BackupManager.MIN_VERSION..BackupManager.VERSION) {
             return Result.Unsupported(version)
         }
@@ -119,11 +122,24 @@ object BackupValidator {
             ?: fail("$key must be a primitive")
     }
 
+    // toLongOrNull rejects fractions ("1.5"), scientific notation and
+    // Long overflow — never silently truncates or wraps.
+    private fun JsonPrimitive.exactLong(key: String): Long {
+        if (!isNumber) fail("non-numeric $key")
+        return asString.toLongOrNull() ?: fail("$key is not an integer or out of range")
+    }
+
     private fun JsonObject.reqNum(key: String) =
-        field(key)?.takeIf { it.isNumber }?.asLong ?: fail("missing or non-numeric $key")
+        (field(key) ?: fail("missing $key")).exactLong(key)
 
     private fun JsonObject.optNum(key: String): Long? =
-        field(key)?.let { it.takeIf { p -> p.isNumber }?.asLong ?: fail("non-numeric $key") }
+        field(key)?.exactLong(key)
+
+    // Int-typed entity fields additionally check Int range.
+    private fun JsonObject.optInt(key: String): Int? =
+        field(key)?.exactLong(key)?.also {
+            if (it !in Int.MIN_VALUE..Int.MAX_VALUE) fail("$key out of range")
+        }?.toInt()
 
     private fun JsonObject.reqStr(key: String) =
         field(key)?.takeIf { it.isString }?.asString ?: fail("missing or non-string $key")
@@ -159,7 +175,7 @@ object BackupValidator {
         o.optStr("merchant"); o.optStr("rawText"); o.optStr("note")
         o.optStr("type"); o.optStr("payMethod")
         o.optNum("categoryId"); o.optNum("tripId")
-        o.optNum("installmentPlanId"); o.optNum("installmentNo"); o.optNum("installmentTotal")
+        o.optNum("installmentPlanId"); o.optInt("installmentNo"); o.optInt("installmentTotal")
         o.optBool("tripManual")
         return gson.fromJson(o, ExpenseEntity::class.java)
     }
@@ -170,7 +186,7 @@ object BackupValidator {
     }
 
     private fun installment(o: JsonObject): InstallmentEntity {
-        o.reqNum("id"); o.reqNum("planId"); o.reqNum("number"); o.reqNum("total")
+        o.reqNum("id"); o.reqNum("planId"); o.optInt("number"); o.optInt("total")
         o.reqNum("amountCents"); o.reqStr("currency"); o.reqNum("dueDate"); o.reqStr("status")
         o.optStr("merchant"); o.optNum("categoryId"); o.optNum("expenseId"); o.optNum("remindAfter")
         return gson.fromJson(o, InstallmentEntity::class.java)
@@ -208,8 +224,13 @@ object BackupValidator {
                 val no = e.installmentNo ?: fail("expense ${e.id} has planId but no installmentNo")
                 val total = e.installmentTotal ?: fail("expense ${e.id} has planId but no installmentTotal")
                 if (no < 1 || no > total) fail("expense ${e.id} has incoherent installment $no/$total")
-                if (pid !in expIds && insts.none { it.planId == pid }) {
-                    // anchor deleted at runtime — legitimate orphan, kept as-is
+                // When the anchor expense is present it must be the
+                // genuine plan opener (self-referencing planId); an
+                // unrelated expense that happens to reuse the id is
+                // rejected, not silently linked.
+                val anchor = exps.find { it.id == pid }
+                if (anchor != null && anchor.installmentPlanId != anchor.id) {
+                    fail("expense ${e.id} links to $pid, which is not a plan anchor")
                 }
             }
         }
@@ -229,8 +250,27 @@ object BackupValidator {
             // data that silently disappears on next launch. PAID and
             // CANCELLED rows keep dangling planIds legitimately after
             // the anchor expense is deleted; they are preserved as-is.
-            if (i.planId !in expIds && i.status == InstallmentStatus.PENDING) {
-                fail("pending installment ${i.id} references missing plan ${i.planId}")
+            val anchor = exps.find { it.id == i.planId }
+            if (anchor == null) {
+                if (i.status == InstallmentStatus.PENDING) {
+                    fail("pending installment ${i.id} references missing plan ${i.planId}")
+                }
+            } else {
+                // Genuine plan opener: the anchor expense always carries
+                // installmentPlanId == its own id (InstallmentPlans.openPlan).
+                if (anchor.installmentPlanId != anchor.id) {
+                    fail("installment ${i.id} references expense ${i.planId} which is not a plan anchor")
+                }
+                // resyncPendingFromPlans rewrites PENDING rows from the
+                // anchor on startup — a divergent file would silently
+                // lose financial data at the next launch, so it is
+                // rejected here instead.
+                if (i.status == InstallmentStatus.PENDING &&
+                    (i.amountCents != anchor.amountCents || i.currency != anchor.currency ||
+                        i.merchant != anchor.merchant || i.categoryId != anchor.categoryId)
+                ) {
+                    fail("pending installment ${i.id} diverges from its plan anchor")
+                }
             }
             i.categoryId?.let {
                 // Tolerated orphan path: category deletion clears
