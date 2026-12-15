@@ -42,12 +42,12 @@ import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
+import com.spentia.app.ui.util.formatCentsEditable
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.CategoryIcons
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,9 +63,7 @@ internal fun EditExpenseDialog(
 ) {
     var amountText by remember {
         mutableStateOf(
-            expense?.let {
-                String.format(Locale("es", "ES"), "%.2f", it.amountCents / 100.0)
-            } ?: ""
+            expense?.let { formatCentsEditable(it.amountCents) } ?: ""
         )
     }
     var amountError by remember { mutableStateOf<String?>(null) }

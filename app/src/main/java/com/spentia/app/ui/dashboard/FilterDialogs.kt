@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
+import com.spentia.app.ui.util.formatCentsEditable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,10 +41,10 @@ internal fun AdvancedFiltersDialog(
     var fromTs by remember { mutableStateOf(current.fromTs) }
     var toTs by remember { mutableStateOf(current.toTs) }
     var minText by remember {
-        mutableStateOf(current.minCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+        mutableStateOf(current.minCents?.let { formatCentsEditable(it) } ?: "")
     }
     var maxText by remember {
-        mutableStateOf(current.maxCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+        mutableStateOf(current.maxCents?.let { formatCentsEditable(it) } ?: "")
     }
     var pickingFrom by remember { mutableStateOf(false) }
     var pickingTo by remember { mutableStateOf(false) }

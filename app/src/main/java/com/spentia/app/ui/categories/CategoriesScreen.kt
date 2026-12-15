@@ -53,6 +53,7 @@ import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.CategoryIcons
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
+import com.spentia.app.ui.util.formatCentsEditable
 import com.spentia.app.ui.util.formatCents
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -198,7 +199,7 @@ private fun CategoryDialog(
     var icon by remember { mutableStateOf(initial?.icon ?: "category") }
     var color by remember { mutableStateOf(initial?.colorHex ?: CategoryColors.palette.first()) }
     var budgetText by remember {
-        mutableStateOf(initial?.budgetCents?.let { "%.2f".format(it / 100.0) } ?: "")
+        mutableStateOf(initial?.budgetCents?.let { formatCentsEditable(it) } ?: "")
     }
     var budgetError by remember { mutableStateOf<String?>(null) }
 
