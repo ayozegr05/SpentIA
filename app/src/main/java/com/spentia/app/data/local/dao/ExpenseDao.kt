@@ -74,9 +74,11 @@ interface ExpenseDao {
 
     @Query(
         "SELECT * FROM expenses WHERE amountCents = :cents AND currency = :currency " +
-            "AND timestamp >= :since ORDER BY timestamp DESC LIMIT 1"
+            "AND timestamp >= :since ORDER BY timestamp DESC"
     )
-    suspend fun findRecentDuplicate(cents: Long, currency: String, since: Long): ExpenseEntity?
+    suspend fun findRecentCandidates(
+        cents: Long, currency: String, since: Long
+    ): List<ExpenseEntity>
 
     @Query("SELECT * FROM expenses WHERE sourcePackage = :pkg AND timestamp >= :since")
     suspend fun getBySourceSince(pkg: String, since: Long): List<ExpenseEntity>

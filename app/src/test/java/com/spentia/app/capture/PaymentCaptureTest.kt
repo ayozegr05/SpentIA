@@ -75,12 +75,14 @@ class PaymentCaptureTest {
     }
 
     @Test
-    fun `fuente de peor ranking que llega despues se descarta`() = runBlocking {
+    fun `fuente de peor ranking que llega despues se fusiona`() = runBlocking {
         process(bank, text = "Compra en MERCADONA por 12,34 €")
 
         val dup = process(wallet, text = "MERCADONA 12,34 € con Visa Card")
 
-        assertTrue(dup is PaymentCapture.CaptureResult.Discarded)
+        // Confirmado (comercio corroborado): un solo gasto, sin insertar
+        // otra fila ni notificar dos veces.
+        assertTrue(dup is PaymentCapture.CaptureResult.Merged)
         assertEquals(1, allExpenses().size)
     }
 

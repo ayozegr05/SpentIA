@@ -54,39 +54,46 @@ class PaymentNotificationListener : NotificationListenerService() {
             !PaymentCapture.isPaypalMail(sbn.packageName, title)
         ) return
 
-        val logTs = NotificationLogger.log(applicationContext, sbn.packageName, title, text)
+        val logId = NotificationLogger.log(applicationContext, sbn.packageName, title, text)
 
         scope.launch {
             val result = try {
                 PaymentCapture.process(
-                    db, sbn.packageName, title, text, settings.ignoreKeywords.value
+                    db, sbn.packageName, title, text,
+                    settings.ignoreKeywords.value, sbn.key, sbn.postTime
                 )
             } catch (e: Exception) {
                 NotificationLogger.setResult(
-                    applicationContext, logTs,
+                    applicationContext, logId,
                     "✗ error interno: ${e.javaClass.simpleName}"
                 )
                 return@launch
             }
-            NotificationLogger.setResult(
-                applicationContext, logTs,
-                when (result) {
-                    is PaymentCapture.CaptureResult.Inserted -> "✓ capturado"
-                    is PaymentCapture.CaptureResult.Merged -> "⇄ fusionado"
-                    is PaymentCapture.CaptureResult.Discarded -> "✗ ${result.reason}"
-                }
-            )
+            val summary = when (result) {
+                is PaymentCapture.CaptureResult.Inserted ->
+                    "✓ capturado #${result.expense.id}"
+                is PaymentCapture.CaptureResult.Merged ->
+                    "⇄ fusionado #${result.expense.id}"
+                is PaymentCapture.CaptureResult.Discarded -> "✗ ${result.reason}"
+                PaymentCapture.CaptureResult.Replayed -> "↻ reenvío (ya procesado)"
+            }
             when (result) {
                 is PaymentCapture.CaptureResult.Inserted -> {
                     CaptureNotifier.notify(applicationContext, result.expense)
                     BudgetAlerts.checkAndNotify(applicationContext, db, result.expense)
                     SpentIAWidget.updateAll(applicationContext)
+                    NotificationLogger.setResult(
+                        applicationContext, logId,
+                        "$summary · push #${result.expense.id}"
+                    )
                 }
                 // Fusionado: el gasto ya existía (p.ej. Wallet + banco) y se
                 // enriqueció con la mejor fuente. Sin notificación duplicada.
-                is PaymentCapture.CaptureResult.Merged ->
+                is PaymentCapture.CaptureResult.Merged -> {
                     SpentIAWidget.updateAll(applicationContext)
-                else -> Unit
+                    NotificationLogger.setResult(applicationContext, logId, summary)
+                }
+                else -> NotificationLogger.setResult(applicationContext, logId, summary)
             }
         }
     }

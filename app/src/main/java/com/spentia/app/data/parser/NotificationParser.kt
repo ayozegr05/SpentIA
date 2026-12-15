@@ -147,11 +147,47 @@ object NotificationParser {
         "fondo de inversión", "plan de pensiones"
     )
 
-    /** True si el texto huele a marketing y no a un movimiento real. */
-    fun isPromotion(text: String): Boolean {
-        val lower = text.lowercase()
-        return promoKeywords.any { lower.contains(it) }
+    /**
+     * Cada keyword es una raíz de palabra: casa "promo"/"promoción" y
+     * "publi"/"publicidad", pero NUNCA dentro de otra palabra — antes
+     * "publi" era substring de "republi-c" y todas las notificaciones
+     * de Wallet con "Trade Republic Visa Card" morían como publicidad
+     * (D1). El límite de palabra solo se exige al inicio del término.
+     */
+    private val promoRegexes = promoKeywords.map {
+        Regex("""\b${Regex.escape(it)}""", RegexOption.IGNORE_CASE)
     }
+
+    /** True si el texto huele a marketing y no a un movimiento real. */
+    fun isPromotion(text: String): Boolean =
+        promoRegexes.any { it.containsMatchIn(text) }
+
+    /**
+     * Clasificación de mensajes PayPal (app o correo Gmail).
+     *
+     * - [UPCOMING]: recordatorio de cuota futura ("está en camino",
+     *   "próximo pago de 18,82 € se cargará") — nunca un gasto.
+     * - [PERFORMED]: pago ya realizado/en proceso ("Has realizado un
+     *   pago de 13,69 € correspondiente a tu plan", "se ha procesado").
+     * - [PLAN_TOTAL_AMBIGUOUS]: vocabulario de plan/total sin evidencia
+     *   de pago realizado ni de recordatorio ("El pago de 133,81 € se
+     *   ha completado") — no puede confirmarse solo: se descarta con
+     *   motivo diagnóstico, sin crear ni mutar nada.
+     * - [OTHER]: cualquier otro texto.
+     */
+    enum class PaypalClass { UPCOMING, PERFORMED, PLAN_TOTAL_AMBIGUOUS, OTHER }
+
+    private val upcomingRegex = Regex(
+        """está en camino|esta en camino|pr[oó]ximo pago|se cargar|upcoming payment""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val performedRegex = Regex(
+        """has realizado un pago|se ha procesado|se está procesando|""" +
+            """se esta procesando|has pagado|has enviado un pago|""" +
+            """payment (was |has been )?processed|you (paid|sent)""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
      * PayPal "Pay in 3": la notificación "El pago de €133,81 se ha
@@ -164,8 +200,15 @@ object NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
+    fun classifyPaypalMessage(text: String): PaypalClass = when {
+        upcomingRegex.containsMatchIn(text) -> PaypalClass.UPCOMING
+        performedRegex.containsMatchIn(text) -> PaypalClass.PERFORMED
+        planTotalRegex.containsMatchIn(text) -> PaypalClass.PLAN_TOTAL_AMBIGUOUS
+        else -> PaypalClass.OTHER
+    }
+
     fun isInstallmentPlanTotal(text: String): Boolean =
-        planTotalRegex.containsMatchIn(text)
+        classifyPaypalMessage(text) == PaypalClass.PLAN_TOTAL_AMBIGUOUS
 
     /**
      * Vocabulario de movimiento de dinero (ES/EN/DE): una notificación

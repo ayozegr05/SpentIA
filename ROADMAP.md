@@ -61,6 +61,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] BAK-01 — Backup & restore integrity: v2 format covering all five tables (installments included), strict pre-write validation, atomic restore, structured results with explicit legacy confirmation
 - [x] MON-01 — Monetary integrity: shared exact MoneyParser (integer cents, no Double), full-token validation (no suffix reinterpretation), explicit separator policy EU/US with ambiguity rejection, multi-amount notifications discarded instead of blind selection, unified manual input validation with visible errors, scanner currency requires explicit selection when unknown
 - [x] DEDUP-00 — Installment preservation: startup maintenance no longer deletes pending installments of other plans by merchant/amount/number similarity (cross-plan decisions deferred to DEDUP-01c)
+- [x] DEDUP-01a — Capture integrity: persistent notification-event identity (capture_events), three-level transaction matching with merchant corroboration, atomic dedup, PayPal upcoming/performed/ambiguous classification, safe Gmail provisional reconciliation, notification tag isolation and currency-aware formatting
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
 ## Fase 5 — Ideas futuras (backlog)

@@ -139,9 +139,11 @@ class MigrationTest {
         assertEquals(1, trips.size)
         assertEquals("Viaje Test", trips.first().name)
 
-        // The migration really ran: user_version is now 21 and new rows
-        // can carry the manual-override flag.
-        assertEquals(21, migrated.openHelper.readableDatabase.version)
+        // The migration really ran: user_version is now 22 and new rows
+        // can carry the manual-override flag. The 21→22 step adds the
+        // capture_events identity table without touching existing data.
+        assertEquals(22, migrated.openHelper.readableDatabase.version)
+        assertTrue(migrated.captureEventDao().getAll().isEmpty())
         val newId = migrated.expenseDao().insert(
             expenses.first().copy(
                 id = 0,

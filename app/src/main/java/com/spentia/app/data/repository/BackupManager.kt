@@ -144,6 +144,11 @@ object BackupManager {
                 // at replaced expenses. No automatic repair is run: the
                 // file passed full referential validation already.
                 db.installmentDao().insertAll(parsed.installments.orEmpty())
+                // Event history is operational identity state: rows in
+                // the file describe pre-restore deliveries. Keeping them
+                // would let stale events reference newly-restored
+                // expenses — the table is always invalidated on restore.
+                db.captureEventDao().deleteAll()
                 db.raiseIdFloors(parsed)
             }
             RestoreResult.Success

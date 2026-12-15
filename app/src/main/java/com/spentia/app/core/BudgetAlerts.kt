@@ -53,8 +53,12 @@ object BudgetAlerts {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
-        manager.notify(notificationId, notification)
+        // Tag propio: los ids de categoría no colisionan con gastos ni
+        // plazos (D8).
+        manager.notify(TAG, notificationId, notification)
     }
+
+    private const val TAG = "budget"
 
     private fun euros(cents: Long): String =
         String.format(Locale("es", "ES"), "%.2f €", cents / 100.0)
