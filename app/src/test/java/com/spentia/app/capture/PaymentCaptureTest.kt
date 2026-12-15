@@ -390,4 +390,56 @@ class PaymentCaptureTest {
         assertTrue(allExpenses().isEmpty())
     }
 
+    // ---------- Ronda 4: token malformado no deja pasar al secundario ----------
+
+    @Test
+    fun `comision no sustituye a primario con apostrofo`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Has pagado €12'345,67 Comisión: 2,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `comision no sustituye a primario con apostrofo sufijo`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Has pagado 12'345,67 € Comisión: 2,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `apostrofo tipografico no inserta nada`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Has pagado €12’345,67 Comisión: 2,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `rechazo por apostrofo no modifica registros previos`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        val before = allExpenses()
+        assertEquals(1, before.size)
+
+        val result = process(
+            bank,
+            text = "Has pagado €12'345,67 Comisión: 2,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        val after = allExpenses()
+        assertEquals(1, after.size)
+        assertEquals(1234L, after[0].amountCents)
+    }
+
 }

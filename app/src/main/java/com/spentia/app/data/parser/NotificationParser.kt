@@ -35,13 +35,17 @@ object NotificationParser {
         """us\$|euros?|eur|usd|gbp|dólares?|dolares?|dollars?|libras?|pounds?"""
     private val CURR =
         """€|£|(?<![\p{L}])(?:us)?\$|(?<![\p{L}])(?:$CURR_WORD)(?![\p{L}])"""
-    // Token numérico completo: dígitos + separadores . , espacio/NBSP.
+    // Token monetario completo: dígitos + separadores . , espacio/NBSP/
+    // thin space, tab y apóstrofos. Reconocer ≠ validar: el apóstrofo se
+    // RECONOCE como parte del token para que llegue entero a
+    // MoneyParser (que lo rechaza) — así un importe mal formado nunca
+    // desaparece en tokenización ni se lee como prefijo/sufijo menor.
     // El interior no admite saltos de línea.
-    // Fronteras: un token nunca empieza en medio de otro numero (digito,
-    // separador o apostrofo delante) ni termina antes de 'digito — asi
-    // "1'234,56" no se acepta como "1" ni se lee "234,56".
+    // Fronteras: un token nunca empieza en medio de otro número (dígito,
+    // separador o apóstrofo delante) ni termina antes de dígito o
+    // apóstrofo — así "1'234,56" se rechaza entero, nunca "1" o "234,56".
     private val TOKEN =
-        """(?<![\d.,'’\t])\d(?:[\d., \t\u00A0\u202F\u2009]*\d)?(?![\d'’])"""
+        """(?<![\d.,'’\t])\d(?:[\d., '’\t\u00A0\u202F\u2009]*\d)?(?![\d'’])"""
 
     private val pairRegex = Regex(
         """($CURR)\s*($TOKEN)|($TOKEN)\s*($CURR)""",

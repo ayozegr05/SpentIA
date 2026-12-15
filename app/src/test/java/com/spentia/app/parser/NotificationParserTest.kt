@@ -350,11 +350,14 @@ class NotificationParserTest {
 
     @Test
     fun `apostrofo de miles no se acepta ni produce sufijo`() {
-        // "1'234,56" nunca se lee como 1 ni como 234,56
+        // "1'234,56" se reconoce como token monetario completo y
+        // MoneyParser lo rechaza: nunca "1" ni "234,56", y ahora el
+        // candidato inválido queda registrado como INVALID_TOKEN en vez
+        // de desaparecer silenciosamente en la tokenización.
         val r = NotificationParser.analyzeAmount("Pago de 1'234,56 €")
         assertNull(r.amount)
         assertEquals(
-            NotificationParser.Rejection.NONE_FOUND, r.rejection
+            NotificationParser.Rejection.INVALID_TOKEN, r.rejection
         )
     }
 
@@ -430,6 +433,61 @@ class NotificationParserTest {
         assertEquals(
             ParsedAmount(500, "EUR"),
             NotificationParser.extractAmount("Has pagado 5,00 € (xx 9.999.999,99 US$)")
+        )
+    }
+
+    // ---------- Ronda 4: token malformado nunca desaparece ----------
+
+    @Test
+    fun `apostrofo en primario invalida aunque haya secundario valido`() {
+        // El token malformado llega entero a MoneyParser -> INVALID_TOKEN;
+        // la comisión válida NUNCA lo sustituye.
+        val r1 = NotificationParser.analyzeAmount(
+            "Has pagado €12'345,67 Comisión: 2,00 €"
+        )
+        assertNull(r1.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r1.rejection)
+
+        val r2 = NotificationParser.analyzeAmount(
+            "Has pagado 12'345,67 € Comisión: 2,00 €"
+        )
+        assertNull(r2.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r2.rejection)
+    }
+
+    @Test
+    fun `apostrofo tipografico en primario tambien invalida`() {
+        val r1 = NotificationParser.analyzeAmount(
+            "Has pagado €12’345,67 Comisión: 2,00 €"
+        )
+        assertNull(r1.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r1.rejection)
+
+        val r2 = NotificationParser.analyzeAmount(
+            "Has pagado 12’345,67 € Comisión: 2,00 €"
+        )
+        assertNull(r2.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r2.rejection)
+    }
+
+    @Test
+    fun `token malformado sin secundario se descarta nunca parcial`() {
+        val r = NotificationParser.analyzeAmount("Pago €12'345,67 en TIENDA")
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r.rejection)
+        assertNull(NotificationParser.extractAmount("Pago €12'345,67 en TIENDA"))
+        assertNull(NotificationParser.extractAmount("Pago 12'345,67 € en TIENDA"))
+    }
+
+    @Test
+    fun `equivalente informativo malformado no invalida al primario`() {
+        // "12'345,67 US$" entre paréntesis es informativo: se ignora
+        // completo y el primario válido se captura.
+        assertEquals(
+            ParsedAmount(500, "EUR"),
+            NotificationParser.extractAmount(
+                "Has pagado 5,00 € (equiv 12'345,67 US$)"
+            )
         )
     }
 
