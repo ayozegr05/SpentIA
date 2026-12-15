@@ -188,4 +188,118 @@ class NotificationParserTest {
         assertTrue(com.spentia.app.core.PaymentCapture.isPaypalMail("com.google.android.gm", "servicio@paypal.es"))
         assertFalse(com.spentia.app.core.PaymentCapture.isPaypalMail("com.google.android.gm", "Amazon.es"))
     }
+
+    // ---------- MON-01: tokens completos, nunca sufijos ----------
+
+    @Test
+    fun `moneda pegada al importe con separadores`() {
+        // Antes: el patrón cogía un sufijo ("€1234,56" -> 123 €)
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Compra: €1234,56")
+        )
+        assertEquals(
+            ParsedAmount(123456, "USD"),
+            NotificationParser.extractAmount("You paid $1234.56")
+        )
+        assertEquals(
+            ParsedAmount(123456, "USD"),
+            NotificationParser.extractAmount("Charged 1,234.56 USD")
+        )
+    }
+
+    @Test
+    fun `separador de miles con espacio y NBSP`() {
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago de 1 234,56 €")
+        )
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago de 1 234,56 €")
+        )
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago de 1 234,56 €")
+        )
+    }
+
+    @Test
+    fun `token fuera de rango no se reinterpreta como sufijo`() {
+        // Antes: "€1.000.001,00" devolvía 1,00 € y "2.345.678,90 €" 678,90 €
+        assertNull(NotificationParser.extractAmount("Pago de 1.000.001,00 €"))
+        assertNull(NotificationParser.extractAmount("Pago de 2.345.678,90 €"))
+        assertEquals(
+            NotificationParser.Rejection.INVALID_TOKEN,
+            NotificationParser.analyzeAmount("Pago de 1.000.001,00 €").rejection
+        )
+    }
+
+    @Test
+    fun `separador unico de tres digitos es ambiguo segun moneda`() {
+        // EUR: punto = miles (preservado), coma = ambiguo
+        assertEquals(123400L, NotificationParser.extractAmountCents("Has pagado 1.234 €"))
+        assertNull(NotificationParser.extractAmount("Pago de 1,234 €"))
+        assertNull(NotificationParser.extractAmount("Pago de 7,555 €"))
+        // USD/GBP: coma = miles, punto = ambiguo
+        assertEquals(
+            ParsedAmount(123400, "USD"),
+            NotificationParser.extractAmount("You paid 1,234 USD")
+        )
+        assertEquals(
+            ParsedAmount(755500, "GBP"),
+            NotificationParser.extractAmount("Charged 7,555 £")
+        )
+        assertNull(NotificationParser.extractAmount("You paid 1.234 USD"))
+        assertEquals(
+            NotificationParser.Rejection.AMBIGUOUS,
+            NotificationParser.analyzeAmount("Pago de 7,555 €").rejection
+        )
+    }
+
+    @Test
+    fun `varios importes monetarios distintos son ambiguos`() {
+        // Sin evidencia de cuál es el cargo real -> no se elige.
+        val r = NotificationParser.analyzeAmount(
+            "Pagaste en 3 plazos de 5,00 € total 15,00 €"
+        )
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.AMBIGUOUS, r.rejection)
+    }
+
+    @Test
+    fun `mismo importe repetido no es ambiguo`() {
+        assertEquals(
+            ParsedAmount(500, "EUR"),
+            NotificationParser.extractAmount("Cargo de 5,00 €. Importe: 5,00 €")
+        )
+    }
+
+    @Test
+    fun `saldo en la misma linea no es el cargo`() {
+        assertEquals(
+            ParsedAmount(1250, "EUR"),
+            NotificationParser.extractAmount(
+                "Has pagado 12,50 € en REPSOL\nSaldo disponible: 800,00 €"
+            )
+        )
+    }
+
+    @Test
+    fun `alias de moneda no casan dentro de palabras`() {
+        // "USDT", "EURONET" o "eurobonus" no son moneda
+        assertNull(NotificationParser.extractAmount("Swap de 100 USDT"))
+        assertNull(NotificationParser.extractAmount("Puntos: 500 EURONET"))
+        // y el símbolo/alias correcto sí
+        assertEquals(
+            ParsedAmount(5000, "USD"),
+            NotificationParser.extractAmount("Recibiste 50 US$")
+        )
+    }
+
+    @Test
+    fun `importe sin pista de moneda adyacente no se captura`() {
+        assertNull(NotificationParser.extractAmount("El total es 1234,56"))
+    }
+
 }

@@ -227,4 +227,98 @@ class PaymentCaptureTest {
         assertTrue(result is PaymentCapture.CaptureResult.Discarded)
         assertTrue(allExpenses().isEmpty())
     }
+
+    // ---------- MON-01: integridad monetaria ----------
+
+    @Test
+    fun `importe con miles y decimales se captura exacto`() = runBlocking {
+        val result = process(bank, text = "Compra en HIPER por 1.234,56 €")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(123456L, allExpenses().single().amountCents)
+    }
+
+    @Test
+    fun `moneda pegada al importe no trunca el token`() = runBlocking {
+        // Antes: "€1234,56" se leía como 1,23 €
+        val result = process(bank, text = "Has pagado €1234,56 en AMAZON")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(123456L, allExpenses().single().amountCents)
+    }
+
+    @Test
+    fun `importe fuera de rango se descarta sin insertar`() = runBlocking {
+        // Antes: "1.000.001,00 €" colaba como 1,00 €
+        val result = process(bank, text = "Has pagado 1.000.001,00 € en X")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertEquals(
+            "importe no válido o fuera de rango",
+            (result as PaymentCapture.CaptureResult.Discarded).reason
+        )
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `separador ambiguo en euros se descarta`() = runBlocking {
+        val result = process(bank, text = "Has pagado 7,555 € en TIENDA")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertEquals(
+            "importe ambiguo (varios valores)",
+            (result as PaymentCapture.CaptureResult.Discarded).reason
+        )
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `varios importes distintos se descartan sin elegir`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Pagaste en 3 plazos de 5,00 € total 15,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `notificacion rechazada no modifica gastos existentes`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        assertEquals(1, allExpenses().size)
+
+        process(bank, text = "Pagaste en 3 plazos de 5,00 € total 15,00 €")
+        process(bank, text = "Has pagado 1.000.001,00 €")
+
+        val all = allExpenses()
+        assertEquals(1, all.size)
+        assertEquals(1234L, all.single().amountCents)
+    }
+
+    @Test
+    fun `equivalente entre parentesis y saldo no son el cargo`() = runBlocking {
+        val result = process(
+            "com.revolut.revolut",
+            title = "YouTube",
+            text = "Has pagado 6,75 € (7,29 US$) en YouTube\n" +
+                "Saldo del Pocket EUR: 8,22 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        val e = allExpenses().single()
+        assertEquals(675L, e.amountCents)
+        assertEquals("EUR", e.currency)
+    }
+
+    @Test
+    fun `importe de miles USD con coma se captura`() = runBlocking {
+        val result = process(bank, text = "You paid 1,234 USD at STORE")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        val e = allExpenses().single()
+        assertEquals(123400L, e.amountCents)
+        assertEquals("USD", e.currency)
+    }
+
 }

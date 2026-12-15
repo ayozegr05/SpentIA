@@ -75,8 +75,19 @@ object PaymentCapture {
             return CaptureResult.Discarded("sin vocabulario de transacción")
         }
 
-        val parsed = NotificationParser.extractAmount(content)
-            ?: return CaptureResult.Discarded("sin importe reconocible")
+        // Importe no fiable -> descarte honesto, sin insertar nada:
+        // ambiguo (varios importes monetarios distintos), token mal
+        // formado/fuera de rango o sin par importe-moneda.
+        val analysis = NotificationParser.analyzeAmount(content)
+        val parsed = analysis.amount ?: return CaptureResult.Discarded(
+            when (analysis.rejection) {
+                NotificationParser.Rejection.AMBIGUOUS ->
+                    "importe ambiguo (varios valores)"
+                NotificationParser.Rejection.INVALID_TOKEN ->
+                    "importe no válido o fuera de rango"
+                else -> "sin importe reconocible"
+            }
+        )
 
         // PayPal "se ha completado" es ambiguo: puede ser el resumen del
         // TOTAL de un plan a plazos (llega una cuota de OTRO importe) o un
