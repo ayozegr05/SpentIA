@@ -41,7 +41,8 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
-import com.spentia.app.data.parser.NotificationParser
+import com.spentia.app.data.money.MoneyParser
+import com.spentia.app.ui.util.amountErrorMessage
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import java.time.Instant
 import java.time.LocalDate
@@ -77,6 +78,23 @@ internal fun TicketConfirmDialog(
             analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
         )
     }
+    var amountError by remember { mutableStateOf<String?>(null) }
+    // Moneda del ticket: solo se preselecciona si el análisis la
+    // reconoció. Desconocida o ausente -> el usuario la elige antes
+    // de guardar (nunca se guarda EUR en silencio por un código
+    // extraño como CHF).
+    var currency by remember {
+        mutableStateOf(
+            when (analysis.currency?.uppercase()?.trim()) {
+                "EUR", "€", "EURO", "EUROS" -> "EUR"
+                "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
+                "GBP", "£", "LIBRAS" -> "GBP"
+                else -> null
+            }
+        )
+    }
+    var currencyMenuOpen by remember { mutableStateOf(false) }
+    var currencyError by remember { mutableStateOf<String?>(null) }
     var selectedCategory by remember {
         mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
     }
@@ -181,11 +199,49 @@ internal fun TicketConfirmDialog(
                 )
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Importe (${analysis.currency ?: "EUR"})") },
+                    onValueChange = { amountText = it; amountError = null },
+                    label = { Text("Importe") },
                     singleLine = true,
+                    isError = amountError != null,
+                    supportingText = { amountError?.let { Text(it) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
+                ExposedDropdownMenuBox(
+                    expanded = currencyMenuOpen,
+                    onExpandedChange = { currencyMenuOpen = it }
+                ) {
+                    OutlinedTextField(
+                        value = currency ?: "",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Moneda") },
+                        placeholder = { Text("Elige la moneda del ticket") },
+                        isError = currencyError != null,
+                        supportingText = { currencyError?.let { Text(it) } },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(currencyMenuOpen)
+                        },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = currencyMenuOpen,
+                        onDismissRequest = { currencyMenuOpen = false },
+                        modifier = Modifier.exposedDropdownSize()
+                    ) {
+                        listOf("EUR", "USD", "GBP").forEach { code ->
+                            DropdownMenuItem(
+                                text = { Text(code) },
+                                onClick = {
+                                    currency = code
+                                    currencyError = null
+                                    currencyMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
                 ExposedDropdownMenuBox(
                     expanded = expanded,
                     onExpandedChange = { expanded = it }
@@ -332,20 +388,23 @@ internal fun TicketConfirmDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val cents = NotificationParser.toCents(amountText.replace("€", "").trim())
+                val parsed = MoneyParser.parseTransactionAmount(amountText)
+                val cents = (parsed as? MoneyParser.Result.Valid)?.cents
                 if (cents == null || cents <= 0) {
-                    Toast.makeText(context, "Importe no válido", Toast.LENGTH_SHORT).show()
+                    amountError = if (cents != null)
+                        "Introduce un importe mayor que cero"
+                    else amountErrorMessage(parsed)
+                } else if (currency == null) {
+                    currencyError = "Selecciona la moneda del ticket"
+                    Toast.makeText(
+                        context, "Selecciona la moneda", Toast.LENGTH_SHORT
+                    ).show()
                 } else {
                     val timestamp = selectedDateMillis
-                    val currency = when (analysis.currency?.uppercase()?.trim()) {
-                        "USD", "$" -> "USD"
-                        "GBP", "£" -> "GBP"
-                        else -> "EUR"
-                    }
                     onSave(
                         merchant,
                         cents,
-                        currency,
+                        currency!!,
                         selectedCategory?.id,
                         timestamp,
                         source,

@@ -40,12 +40,14 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.MoneyParser
+import com.spentia.app.ui.util.amountErrorMessage
+import com.spentia.app.ui.util.formatCentsEditable
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.CategoryIcons
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,11 +63,10 @@ internal fun EditExpenseDialog(
 ) {
     var amountText by remember {
         mutableStateOf(
-            expense?.let {
-                String.format(Locale("es", "ES"), "%.2f", it.amountCents / 100.0)
-            } ?: ""
+            expense?.let { formatCentsEditable(it.amountCents) } ?: ""
         )
     }
+    var amountError by remember { mutableStateOf<String?>(null) }
     var merchantText by remember { mutableStateOf(expense?.merchant ?: "") }
     var noteText by remember { mutableStateOf(expense?.note ?: "") }
     var selectedCategoryId by remember { mutableStateOf(expense?.categoryId) }
@@ -158,9 +159,11 @@ internal fun EditExpenseDialog(
                 }
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = { amountText = it; amountError = null },
                     label = { Text("Importe (€)") },
-                    singleLine = true
+                    singleLine = true,
+                    isError = amountError != null,
+                    supportingText = { amountError?.let { Text(it) } }
                 )
                 OutlinedTextField(
                     value = merchantText,
@@ -340,11 +343,11 @@ internal fun EditExpenseDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val euros = amountText.replace(',', '.').toDoubleOrNull()
-                if (euros != null && euros > 0) {
+                val parsed = MoneyParser.parseTransactionAmount(amountText)
+                if (parsed is MoneyParser.Result.Valid && parsed.cents > 0) {
                     onSave(
                         expense?.copy(
-                            amountCents = (euros * 100).toLong(),
+                            amountCents = parsed.cents,
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null }?.let {
                                 noteSuggestions.firstOrNull { s ->
@@ -361,7 +364,7 @@ internal fun EditExpenseDialog(
                             tripId = effTripId,
                             tripManual = effTripManual
                         ) ?: ExpenseEntity(
-                            amountCents = (euros * 100).toLong(),
+                            amountCents = parsed.cents,
                             merchant = merchantText.ifBlank { null },
                             note = noteText.ifBlank { null }?.let {
                                 noteSuggestions.firstOrNull { s ->
@@ -383,6 +386,10 @@ internal fun EditExpenseDialog(
                             chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null
                     )
+                } else {
+                    amountError = if (parsed is MoneyParser.Result.Valid)
+                        "Introduce un importe mayor que cero"
+                    else amountErrorMessage(parsed)
                 }
             }) { Text("Guardar") }
         },

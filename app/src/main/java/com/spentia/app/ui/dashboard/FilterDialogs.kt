@@ -23,6 +23,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.money.MoneyParser
+import com.spentia.app.ui.util.amountErrorMessage
+import com.spentia.app.ui.util.formatCentsEditable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,13 +41,16 @@ internal fun AdvancedFiltersDialog(
     var fromTs by remember { mutableStateOf(current.fromTs) }
     var toTs by remember { mutableStateOf(current.toTs) }
     var minText by remember {
-        mutableStateOf(current.minCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+        mutableStateOf(current.minCents?.let { formatCentsEditable(it) } ?: "")
     }
     var maxText by remember {
-        mutableStateOf(current.maxCents?.let { "%.2f".format(Locale("es", "ES"), it / 100.0) } ?: "")
+        mutableStateOf(current.maxCents?.let { formatCentsEditable(it) } ?: "")
     }
     var pickingFrom by remember { mutableStateOf(false) }
     var pickingTo by remember { mutableStateOf(false) }
+    var minError by remember { mutableStateOf<String?>(null) }
+    var maxError by remember { mutableStateOf<String?>(null) }
+    var rangeError by remember { mutableStateOf<String?>(null) }
 
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy", Locale("es", "ES")) }
 
@@ -72,31 +78,49 @@ internal fun AdvancedFiltersDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = minText,
-                        onValueChange = { minText = it },
+                        onValueChange = { minText = it; minError = null; rangeError = null },
                         modifier = Modifier.weight(1f),
                         label = { Text("Mín") },
                         singleLine = true,
+                        isError = minError != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
                     OutlinedTextField(
                         value = maxText,
-                        onValueChange = { maxText = it },
+                        onValueChange = { maxText = it; maxError = null; rangeError = null },
                         modifier = Modifier.weight(1f),
                         label = { Text("Máx") },
                         singleLine = true,
+                        isError = maxError != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+                (minError ?: maxError ?: rangeError)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                onApply(
-                    fromTs,
-                    toTs,
-                    minText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() },
-                    maxText.replace(',', '.').toDoubleOrNull()?.let { (it * 100).toLong() }
-                )
+                // Vacío -> sin límite; inválido -> error visible y el
+                // filtro actual se conserva (no se aplica nada).
+                val minR = MoneyParser.parseLimitAmount(minText)
+                val maxR = MoneyParser.parseLimitAmount(maxText)
+                val minCents = (minR as? MoneyParser.Result.Valid)?.cents
+                val maxCents = (maxR as? MoneyParser.Result.Valid)?.cents
+                minError = amountErrorMessage(minR, required = false)
+                maxError = amountErrorMessage(maxR, required = false)
+                if (minError == null && maxError == null) {
+                    if (minCents != null && maxCents != null && minCents > maxCents) {
+                        rangeError = "El mínimo no puede ser mayor que el máximo"
+                    } else {
+                        onApply(fromTs, toTs, minCents, maxCents)
+                    }
+                }
             }) { Text("Aplicar") }
         },
         dismissButton = {
