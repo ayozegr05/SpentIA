@@ -602,6 +602,108 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
+    fun `status wording en proceso is never merchant evidence`() = runBlocking {
+        // Defecto reproducido por Codex: "en proceso" se extraía como
+        // comercio por el conector genérico "en" y dos cuotas PayPal
+        // independientes con la misma plantilla se fusionaban.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Tu pago de 13,69 € EUR está en proceso",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal en proceso"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `status wording en proceso stays separate reverse order`() = runBlocking {
+        // Cargo primero, correo después: el correo no se descarta
+        // apoyándose en "en proceso" compartido.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = openbank,
+                rawText = "Cargo de 13,69 EUR de PayPal en proceso",
+                payMethod = "PayPal", seenSources = openbank
+            )
+        )
+        val r = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Tu pago de 13,69 € EUR está en proceso"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `status wording en curso and en camino stay separate`() = runBlocking {
+        // Otras descripciones de estado ordinarias tras conector no son
+        // comercio: dos cuotas distintas con la misma redacción.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Tu pago de 13,69 € EUR está en curso",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal en curso"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+
+        // Segundo par con "en camino" — también conservado.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Tu pago de 13,69 € EUR está en camino",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r2 = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal en camino"
+        )
+        assertTrue(r2 is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(4, allExpenses().size)
+    }
+
+    @Test
+    fun `unknown paypal formats stay unsupported`() = runBlocking {
+        // Formato no reconocido sin campo de comercio delimitado:
+        // la reconciliación automática queda sin soporte — se conserva,
+        // no se adivina.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = null,
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Movimiento PayPal: 13,69 EUR registrado",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal (Europe)"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
     fun `gmail mail after unrelated bank charge inserts as provisional`() = runBlocking {
         db.expenseDao().insert(
             ExpenseEntity(

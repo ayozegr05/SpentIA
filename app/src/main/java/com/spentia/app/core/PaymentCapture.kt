@@ -227,8 +227,13 @@ object PaymentCapture {
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
 
-        val merchant = rule?.merchantName
-            ?: if (packageName == GMAIL_PKG) "PayPal" else extractMerchant(content)
+        // PayPal: solo formatos reconocidos aportan comercio — el
+        // fallback de conectores genéricos ("en proceso" -> "proceso")
+        // no puede inventar un comercio para esta fuente.
+        val merchant = rule?.merchantName ?: when (packageName) {
+            GMAIL_PKG, PAYPAL_PKG -> paypalMerchantOf(content) ?: "PayPal"
+            else -> extractMerchant(content)
+        }
         val expense = ExpenseEntity(
             amountCents = parsed.cents,
             currency = parsed.currency,
@@ -619,32 +624,45 @@ object PaymentCapture {
             ?: emptySet()
 
     /**
-     * Nombre propio tras conector ("a TEMU", "a Temu", "at Temu",
-     * "en Mercadona"): insensible a mayúsculas — "temu", "Temu" y "TEMU"
-     * aportan la misma evidencia. El token debe pasar el filtro de
-     * vocabulario de plantilla, así "a plazos" o "de PayPal" no cuentan.
+     * Comercio del correo de PayPal: formato reconocido "un pago de
+     * <importe> a <comercio>" — el comercio va delimitado al final tras
+     * "a". Cualquier otra redacción no aporta evidencia de comercio
+     * (formato no soportado -> movimiento separado, nunca se adivina).
      */
-    private val properMerchantRegex = Regex(
-        """(?:a|at|to|en|para|from|de)\s+([\p{L}][\p{L}0-9.&\-']{2,39})""",
+    private val paypalMailMerchantRegex = Regex(
+        """\ba\s+([\p{L}][\p{L}0-9.&\-' ]{1,40})\.?\s*$""",
         RegexOption.IGNORE_CASE
     )
 
-    private fun properMerchantTokens(text: String?): Set<String> =
+    /** Comercio según los formatos PayPal reconocidos, si lo hay. */
+    private fun paypalMerchantOf(content: String): String? =
+        paypalMerchantRegex.find(content)?.groupValues?.get(1)?.trim()?.take(40)
+            ?: paypalMailMerchantRegex.find(content)?.groupValues?.get(1)
+                ?.trim()?.take(40)
+
+    /**
+     * Evidencia de comercio SOLO de formatos de transacción reconocidos
+     * y campos delimitados: "compra en X —" (app PayPal) y
+     * "pago de <importe> a X" (correo). Palabras tras conectores
+     * genéricos ("en proceso", "en curso", "en camino") no son comercio
+     * — la normalización es insensible a mayúsculas ("temu" = "TEMU").
+     */
+    private fun formatMerchantTokens(text: String?): Set<String> =
         text?.let {
-            properMerchantRegex.findAll(it)
-                .map { m -> m.groupValues[1] }
-                .flatMap { g -> significantTokens(g) }
-                .toSet()
+            listOfNotNull(
+                paypalMerchantRegex.find(it)?.groupValues?.get(1),
+                paypalMailMerchantRegex.find(it)?.groupValues?.get(1)
+            ).flatMap { g -> significantTokens(g) }.toSet()
         } ?: emptySet()
 
     /**
      * Identidad comparable de un lado: comercio extraído, tokens en
-     * mayúsculas y nombres propios tras conector — nunca vocabulario
-     * de plantilla de notificación.
+     * mayúsculas y comercio de formatos reconocidos — nunca vocabulario
+     * de plantilla de notificación ni palabras de estado.
      */
     private fun identityTokens(merchant: String?, text: String?): Set<String> =
         significantTokens(merchant) + merchantishTokens(text) +
-            properMerchantTokens(text)
+            formatMerchantTokens(text)
 
     /**
      * Corroboración: un identificador de comercio de un lado aparece en
