@@ -230,8 +230,18 @@ class Dedup01aIntegrityTest {
     @Test
     fun `same amount clearly different merchants stay separate`() = runBlocking {
         process(bank, text = "Compra en FARMACIA por 50,00 €")
-        val other = process(wallet, text = "OTRATIENDA 50,00 € con Visa Card")
+        val other = process(wallet, text = "OTRATIENDA 50,00 € con Trade Republic Visa Card")
         assertTrue(other is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet without identifiable issuer never merges`() = runBlocking {
+        // "con Visa Card" no identifica la tarjeta subyacente: dos
+        // compras independientes del mismo comercio no se fusionan.
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
         assertEquals(2, allExpenses().size)
     }
 
@@ -247,7 +257,7 @@ class Dedup01aIntegrityTest {
 
     @Test
     fun `cross-source merge works bank after wallet`() = runBlocking {
-        process(wallet, text = "LIMA&LIMON 2,40 € con Visa Card")
+        process(wallet, text = "LIMA&LIMON 2,40 € con Trade Republic Visa Card")
         val second = process(bank, text = "Compra en LIMA&LIMON por 2,40 €")
         assertTrue(second is PaymentCapture.CaptureResult.Merged)
         val all = allExpenses()
@@ -258,7 +268,7 @@ class Dedup01aIntegrityTest {
     @Test
     fun `cross-source merge works wallet after bank`() = runBlocking {
         process(bank, text = "Compra en LIMA&LIMON por 2,40 €")
-        val second = process(wallet, text = "LIMA&LIMON 2,40 € con Visa Card")
+        val second = process(wallet, text = "LIMA&LIMON 2,40 € con Trade Republic Visa Card")
         assertTrue(second is PaymentCapture.CaptureResult.Merged)
         assertEquals(1, allExpenses().size)
         // El banco (mejor rango) conserva la fuente.
@@ -324,20 +334,24 @@ class Dedup01aIntegrityTest {
 
     @Test
     fun `multiple plausible candidates are never picked arbitrarily`() = runBlocking {
-        // Dos cargos bancarios distintos del mismo importe+comercio:
-        // la notificación de Wallet no puede saber cuál es el suyo.
+        // Dos compras legítimas en el mismo comercio e importe cobradas
+        // por Trade Republic: la notificación de Wallet (tarjeta TR)
+        // corrobora ambas — no se elige ninguna arbitrariamente.
         process(bank, text = "Compra en MERCADONA por 12,34 €", key = "t1")
-        process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA", key = "r1")
-        val w = process(wallet, text = "MERCADONA 12,34 € con Visa Card", key = "w1")
+        process(bank, text = "Compra en MERCADONA por 12,34 €", key = "t2")
+        val w = process(
+            wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card", key = "w1"
+        )
         assertTrue(w is PaymentCapture.CaptureResult.Inserted)
         assertEquals(3, allExpenses().size)
     }
 
     @Test
     fun `merchant names sharing generic tokens stay separate`() = runBlocking {
-        // "TIENDA" es genérico: TIENDA A vs TIENDA B no corroboran.
+        // "TIENDA" es genérico: TIENDA A vs TIENDA B no corroboran
+        // aunque el emisor de tarjeta coincida.
         process(bank, text = "Compra en TIENDA A por 12,34 €")
-        val w = process(wallet, text = "TIENDA B 12,34 € con Visa Card")
+        val w = process(wallet, text = "TIENDA B 12,34 € con Trade Republic Visa Card")
         assertTrue(w is PaymentCapture.CaptureResult.Inserted)
         assertEquals(2, allExpenses().size)
     }
@@ -358,7 +372,7 @@ class Dedup01aIntegrityTest {
     fun `unrelated bank third source after merge stays separate`() = runBlocking {
         // Wallet + TR fusionados: un cargo de OTRO banco con el mismo
         // importe es una transacción independiente, no una tercera fuente.
-        process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card")
         process(bank, text = "Compra en MERCADONA por 12,34 €")
         assertEquals(1, allExpenses().size)
         val third = process(
@@ -369,8 +383,30 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
+    fun `second bank never merges into row already representing a bank`() = runBlocking {
+        // El provisional gmail fue absorbido por el cargo de Openbank;
+        // un cargo de Trade Republic del mismo importe NO puede anexarse
+        // a un movimiento que ya representa a otro banco.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Has realizado un pago de 13,69 € EUR",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        process(openbank, text = "Cargo de 13,69 EUR de PayPal (Europe)")
+        assertEquals(1, allExpenses().size)
+
+        val second = process(bank, text = "Compra de 13,69 € de PayPal")
+        assertTrue(second is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
     fun `corroborated paypal third source merges`() = runBlocking {
-        process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card")
         process(bank, text = "Compra en MERCADONA por 12,34 €")
         assertEquals(1, allExpenses().size)
         val third = process(
@@ -389,7 +425,7 @@ class Dedup01aIntegrityTest {
             allExpenses().single().copy(merchant = "MiTienda", categoryId = 7)
         )
 
-        val merge = process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        val merge = process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card")
         assertTrue(merge is PaymentCapture.CaptureResult.Merged)
         val e = db.expenseDao().getById(id)!!
         assertEquals("MiTienda", e.merchant)
@@ -578,6 +614,161 @@ class Dedup01aIntegrityTest {
         assertEquals(3, allExpenses().size)
     }
 
+    // ---------- Ronda 3: PayPal / procedencia ----------
+
+    @Test
+    fun `independent paypal purchases different merchants stay separate`() = runBlocking {
+        // App PayPal + correo Gmail de OTRO comercio con el mismo
+        // importe: el canal compartido no prueba la transacción.
+        process(paypalApp,
+            text = "Tu compra en ALIEXPRESS — El pago de 13,69 € se está procesando")
+        val g = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR a TEMU"
+        )
+        assertTrue(g is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `independent paypal purchases different merchants reverse order`() = runBlocking {
+        process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR a TEMU"
+        )
+        val p = process(paypalApp,
+            text = "Tu compra en ALIEXPRESS — El pago de 13,69 € se está procesando")
+        assertTrue(p is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `bank charge does not absorb provisional naming another merchant`() = runBlocking {
+        // El provisional evidencia TEMU; el cargo PayPal del banco no
+        // nombra comercio alguno — la identidad es ambigua: se conserva.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Has realizado un pago de 13,69 € EUR a TEMU",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r = process(openbank, text = "Cargo de 13,69 EUR de PayPal (Europe)")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `gmail naming different merchant is not discarded by bank charge`() = runBlocking {
+        // Cargo PayPal ya registrado; un correo que nombra OTRO comercio
+        // con el mismo importe es un pago independiente: inserta.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = openbank,
+                rawText = "Cargo de 13,69 EUR de PayPal (Europe)",
+                payMethod = "PayPal", seenSources = openbank
+            )
+        )
+        val r = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR a TEMU"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `consumed bank charge records gmail in seenSources atomically`() = runBlocking {
+        // Correo llegando tras el cargo: se descarta Y el cargo queda
+        // marcado como consumido — un correo idéntico posterior es un
+        // pago independiente, no un duplicado.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = openbank,
+                rawText = "Cargo de 13,69 EUR de PayPal (Europe)",
+                payMethod = "PayPal", seenSources = openbank
+            )
+        )
+        val first = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR", key = "g1", postTime = 1000
+        )
+        assertTrue(first is PaymentCapture.CaptureResult.Discarded)
+        assertEquals(1, allExpenses().size)
+        assertTrue(allExpenses().single().seenSources!!.contains(gmail))
+
+        val second = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR", key = "g2", postTime = 2000
+        )
+        assertTrue(second is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `legacy row without seenSources keeps original provenance`() = runBlocking {
+        // Fila legacy (seenSources NULL): al absorber, la fuente original
+        // gmail no se pierde — queda {gmail, openbank}.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Has realizado un pago de 13,69 € EUR",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = null
+            )
+        )
+        process(openbank, text = "Cargo de 13,69 EUR de PayPal (Europe)")
+        val seen = allExpenses().single().seenSources!!
+        assertTrue(seen.contains(gmail))
+        assertTrue(seen.contains(openbank))
+    }
+
+    @Test
+    fun `seenSources survives export and restore round trip`() = runBlocking {
+        process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card")
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        val seen = allExpenses().single().seenSources!!
+        assertTrue(seen.contains(wallet))
+        assertTrue(seen.contains(bank))
+
+        val exported = BackupManager.export(db).let {
+            (it as BackupManager.ExportResult.Success).json
+        }
+        assertTrue(exported.contains("seenSources"))
+        assertEquals(
+            BackupManager.RestoreResult.Success,
+            BackupManager.restore(db, exported)
+        )
+        assertTrue(allExpenses().single().seenSources!!.contains(bank))
+    }
+
+    @Test
+    fun `failed restore inside transaction preserves events and data`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
+        // Fallo REAL dentro de la transacción: la primera operación de
+        // la restauración (deleteAll de installments) lanza porque la
+        // tabla fue destruida — rollback atómico completo.
+        db.openHelper.writableDatabase.execSQL("DROP TABLE installments")
+        val json = """{"version":2,"categories":[],"rules":[],""" +
+            """"expenses":[{"id":50,"amountCents":900,"currency":"EUR",""" +
+            """"merchant":"RESTORED","categoryId":null,"sourcePackage":"x",""" +
+            """"rawText":null,"timestamp":1}],"trips":[],"installments":[]}"""
+        val r = BackupManager.restore(db, json)
+        assertTrue(r is BackupManager.RestoreResult.Failed)
+        // Nada se escribió: gasto original e identidad de evento intactos,
+        // incluido el vínculo expenseId (clearExpenseLinks no se ejecutó).
+        assertEquals(1, allExpenses().size)
+        assertEquals(bank, allExpenses().single().sourcePackage)
+        assertEquals(1, allEvents().size)
+        assertEquals(allExpenses().single().id, allEvents().single().expenseId)
+    }
+
     // ---------- Concurrencia determinista ----------
 
     @Test
@@ -625,7 +816,11 @@ class Dedup01aIntegrityTest {
         val results = coroutineScope {
             listOf(
                 async(Dispatchers.IO) {
-                    process(wallet, text = "LIMA&LIMON 2,40 € con Visa Card", key = "w1")
+                    process(
+                        wallet,
+                        text = "LIMA&LIMON 2,40 € con Trade Republic Visa Card",
+                        key = "w1"
+                    )
                 },
                 async(Dispatchers.IO) {
                     process(bank, text = "Compra en LIMA&LIMON por 2,40 €", key = "b1")

@@ -62,7 +62,7 @@ class PaymentCaptureTest {
 
     @Test
     fun `wallet y banco del mismo cargo se fusionan en un gasto`() = runBlocking {
-        val first = process(wallet, text = "LIMA&LIMON 2,40 € con Visa Card")
+        val first = process(wallet, text = "LIMA&LIMON 2,40 € con Trade Republic Visa Card")
         assertTrue(first is PaymentCapture.CaptureResult.Inserted)
 
         val second = process(bank, text = "Compra en LIMA&LIMON por 2,40 €")
@@ -78,7 +78,7 @@ class PaymentCaptureTest {
     fun `fuente de peor ranking que llega despues se fusiona`() = runBlocking {
         process(bank, text = "Compra en MERCADONA por 12,34 €")
 
-        val dup = process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        val dup = process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card")
 
         // Confirmado (comercio corroborado): un solo gasto, sin insertar
         // otra fila ni notificar dos veces.
