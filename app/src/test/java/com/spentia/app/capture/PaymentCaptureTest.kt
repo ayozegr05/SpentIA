@@ -321,4 +321,44 @@ class PaymentCaptureTest {
         assertEquals("USD", e.currency)
     }
 
+    // ---------- Auditoría MON-01 ronda 2 ----------
+
+    @Test
+    fun `saldo informativo no sustituye al importe primario invalido`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Has pagado 1.000.001,00 €\nSaldo: 8,22 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `notificacion de solo saldo no inserta gasto`() = runBlocking {
+        val result = process(bank, text = "Saldo de tu tarjeta: 500 €")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `dolar con prefijo no soportado se descarta`() = runBlocking {
+        val result = process(bank, text = "Has pagado CAD$30,00 en SHOP")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `rechazos no tocan registros previos`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        process(bank, text = "Has pagado 1,234 € (12 USD)")
+        process(bank, text = "Has pagado CAD$30,00")
+
+        val all = allExpenses()
+        assertEquals(1, all.size)
+        assertEquals(1234L, all.single().amountCents)
+    }
+
 }

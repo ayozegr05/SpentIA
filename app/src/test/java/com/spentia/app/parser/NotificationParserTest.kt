@@ -302,4 +302,84 @@ class NotificationParserTest {
         assertNull(NotificationParser.extractAmount("El total es 1234,56"))
     }
 
+    // ---------- Auditoría MON-01 ronda 2 ----------
+
+    @Test
+    fun `saldo nunca se promueve cuando el importe primario es invalido`() {
+        // El importe real está fuera de rango; el saldo es informativo
+        // y no puede convertirse en la transacción.
+        val r = NotificationParser.analyzeAmount(
+            "Has pagado 1.000.001,00 €\nSaldo: 8,22 €"
+        )
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r.rejection)
+    }
+
+    @Test
+    fun `equivalente en parentesis no sustituye a un primario ambiguo`() {
+        val r = NotificationParser.analyzeAmount("Has pagado 1,234 € (12 USD)")
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.AMBIGUOUS, r.rejection)
+    }
+
+    @Test
+    fun `notificacion de solo saldo no produce importe`() {
+        val r = NotificationParser.analyzeAmount("Saldo de tu tarjeta: 500 €")
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.NONE_FOUND, r.rejection)
+    }
+
+    @Test
+    fun `revolut con equivalente y saldo sigue capturando el primario`() {
+        val t = "Has pagado 6,75 € (7,29 US$) en YouTube\n" +
+            "Saldo del Pocket EUR: 8,22 €"
+        assertEquals(ParsedAmount(675, "EUR"), NotificationParser.extractAmount(t))
+    }
+
+    @Test
+    fun `espacio fino U+2009 agrupa miles en ambas posiciones`() {
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago: €1 234,56")
+        )
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago de 1 234,56 €")
+        )
+    }
+
+    @Test
+    fun `apostrofo de miles no se acepta ni produce sufijo`() {
+        // "1'234,56" nunca se lee como 1 ni como 234,56
+        val r = NotificationParser.analyzeAmount("Pago de 1'234,56 €")
+        assertNull(r.amount)
+        assertEquals(
+            NotificationParser.Rejection.NONE_FOUND, r.rejection
+        )
+    }
+
+    @Test
+    fun `prefijos de dolar no soportados no son USD`() {
+        assertEquals(
+            ParsedAmount(3000, "USD"),
+            NotificationParser.extractAmount("You paid $30,00")
+        )
+        assertEquals(
+            ParsedAmount(3000, "USD"),
+            NotificationParser.extractAmount("You paid US$30,00")
+        )
+        assertNull(NotificationParser.extractAmount("You paid CAD$30,00"))
+        assertNull(NotificationParser.extractAmount("You paid A$30,00"))
+        assertNull(NotificationParser.extractAmount("You paid HK$30,00"))
+    }
+
+    @Test
+    fun `limite sobre el importe completo con decimales`() {
+        assertEquals(
+            ParsedAmount(100000000, "EUR"),
+            NotificationParser.extractAmount("Pago de 1.000.000,00 €")
+        )
+        assertNull(NotificationParser.extractAmount("Pago de 1.000.000,01 €"))
+    }
+
 }

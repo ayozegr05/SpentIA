@@ -34,10 +34,14 @@ object NotificationParser {
     private const val CURR_WORD =
         """us\$|euros?|eur|usd|gbp|dólares?|dolares?|dollars?|libras?|pounds?"""
     private val CURR =
-        """[€$£]|(?<![\p{L}])(?:$CURR_WORD)(?![\p{L}])"""
+        """€|£|(?<![\p{L}])(?:us)?\$|(?<![\p{L}])(?:$CURR_WORD)(?![\p{L}])"""
     // Token numérico completo: dígitos + separadores . , espacio/NBSP.
     // El interior no admite saltos de línea.
-    private val TOKEN = """\d(?:[\d.,   ]*\d)?"""
+    // Fronteras: un token nunca empieza en medio de otro numero (digito,
+    // separador o apostrofo delante) ni termina antes de 'digito — asi
+    // "1'234,56" no se acepta como "1" ni se lee "234,56".
+    private val TOKEN =
+        """(?<![\d.,'’])\d(?:[\d., \u00A0\u202F\u2009]*\d)?(?!['’]\d)"""
 
     private val pairRegex = Regex(
         """($CURR)\s*($TOKEN)|($TOKEN)\s*($CURR)""",
@@ -100,10 +104,11 @@ object NotificationParser {
             }
         }
 
-        var pool: List<Candidate> = candidates
-        pool.filter { !it.isBalance }.takeIf { it.isNotEmpty() }?.let { pool = it }
-        pool.filter { !it.inParens }.takeIf { it.isNotEmpty() }?.let { pool = it }
-        val distinct = pool.distinctBy { it.cents to it.currency }
+        // Solo compite el contexto transaccional: un saldo o un
+        // equivalente en otra moneda entre parentesis es informativo y
+        // NUNCA se promueve aunque no quede ningun candidato primario.
+        val primary = candidates.filter { !it.isBalance && !it.inParens }
+        val distinct = primary.distinctBy { it.cents to it.currency }
         return when {
             distinct.size == 1 -> AmountAnalysis(
                 ParsedAmount(distinct[0].cents, distinct[0].currency), null
