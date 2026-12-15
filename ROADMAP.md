@@ -59,6 +59,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] Icono y splash definitivos (adaptive icon robot+moneda+campana generado con IA; splash con el mismo robot sobre el color del icono)
 - [x] Respaldo/restauración local de la base de datos en JSON (SAF: exportar/importar archivo)
 - [x] BAK-01 — Backup & restore integrity: v2 format covering all five tables (installments included), strict pre-write validation, atomic restore, structured results with explicit legacy confirmation
+- [x] MON-01 — Monetary integrity: shared exact MoneyParser (integer cents, no Double), full-token validation (no suffix reinterpretation), explicit separator policy EU/US with ambiguity rejection, multi-amount notifications discarded instead of blind selection, unified manual input validation with visible errors, scanner currency requires explicit selection when unknown
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
 
 ## Fase 5 — Ideas futuras (backlog)
