@@ -13,15 +13,18 @@ interface CaptureEventDao {
 
     @Query(
         "SELECT * FROM capture_events WHERE sourcePackage = :pkg " +
-            "AND sbnKey = :sbnKey ORDER BY recordedAt DESC LIMIT 1"
+            "AND sbnKey = :sbnKey"
     )
-    suspend fun findByKey(pkg: String, sbnKey: String): CaptureEventEntity?
+    suspend fun findByKey(pkg: String, sbnKey: String): List<CaptureEventEntity>
 
     @Query("DELETE FROM capture_events WHERE recordedAt < :cutoff")
     suspend fun deleteBefore(cutoff: Long): Int
 
     @Query("DELETE FROM capture_events")
     suspend fun deleteAll()
+
+    @Query("UPDATE capture_events SET expenseId = NULL")
+    suspend fun clearExpenseLinks()
 
     @Query("SELECT * FROM capture_events ORDER BY id DESC")
     suspend fun getAll(): List<CaptureEventEntity>

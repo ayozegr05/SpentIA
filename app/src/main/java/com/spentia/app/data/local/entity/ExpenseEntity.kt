@@ -24,7 +24,15 @@ data class ExpenseEntity(
     // true = the user deliberately linked this movement to the trip even
     // though automatic rules exclude it (PayPal, recurring merchant).
     // Legacy links keep false until deliberately edited.
-    val tripManual: Boolean = false
+    val tripManual: Boolean = false,
+    /**
+     * Comma-separated source packages already represented by this
+     * movement (DEDUP-01a): a reconciled transaction remembers which
+     * source apps reported it so an independent later event from an
+     * already-seen source is not absorbed again. NULL on legacy rows
+     * means "only sourcePackage".
+     */
+    val seenSources: String? = null
 )
 
 object ExpenseType {

@@ -22,19 +22,22 @@ import java.text.Normalizer
  *
  * Identidad a dos niveles (DEDUP-01a):
  *
- * - Identidad de EVENTO (tabla capture_events): una entrega de
- *   notificación ya procesada (mismo paquete + misma clave SBN + mismo
- *   contenido) no vuelve a mutar nada — sobrevive a reenvíos del
- *   sistema y reinicios del proceso. La clave SBN o el hash de
- *   contenido por separado NUNCA prueban una transacción.
+ * - Identidad de EVENTO (tabla capture_events): una entrega ya
+ *   procesada (paquete + clave SBN + postTime + hash idénticos) no
+ *   vuelve a mutar nada — sobrevive a reenvíos del sistema y reinicios
+ *   del proceso. Una repost con postTime distinto NO es replay: si no
+ *   puede distinguirse de una compra legítima, se conserva el
+ *   movimiento. La clave SBN o el hash por separado NUNCA prueban una
+ *   transacción.
  *
- * - Identidad de TRANSACCIÓN (política de tres niveles): un mismo pago
- *   suele notificar dos apps (Google Wallet + banco). Importe + moneda
- *   + dirección + ventana solo generan CANDIDATOS; para fusionar se
- *   exige corroboración (token de comercio significativo compartido o
- *   evidencia PayPal específica del camino provisional). Sin
- *   corroboración el movimiento se inserta por separado — nunca se
- *   descarta silenciosamente.
+ * - Identidad de TRANSACCIÓN (política source-aware): las fuentes
+ *   tienen rol — bancos (instituciones financieras independientes),
+ *   intermediarios (Wallet, PayPal) y canales (Gmail). Un cargo solo
+ *   puede fusionar banco<->intermediario/canal, nunca banco<->banco.
+ *   Importe + moneda + dirección + ventana solo generan CANDIDATOS; la
+ *   fusión exige corroboración contextual y un único candidato
+ *   plausible. Sin identidad suficiente el movimiento se inserta por
+ *   separado — nunca se descarta silenciosamente.
  *
  * Atomicidad: la decisión de dedup y la mutación financiera ocurren
  * dentro de una transacción Room, serializada por [captureMutex]. No
@@ -45,6 +48,7 @@ object PaymentCapture {
     private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
+    private const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
     private const val DAY_MS = 86_400_000L
     private const val EVENT_RETENTION_MS = 30 * DAY_MS
 
@@ -69,7 +73,7 @@ object PaymentCapture {
         data class Merged(val expense: ExpenseEntity) : CaptureResult()
         data class Discarded(val reason: String) : CaptureResult()
 
-        /** El evento (paquete + clave + contenido) ya fue procesado. */
+        /** El evento (paquete + clave + postTime + contenido) ya fue procesado. */
         data object Replayed : CaptureResult()
     }
 
@@ -107,7 +111,7 @@ object PaymentCapture {
             // casi seguro marketing ("1.200 ETFs... 1€ de comisión"). Se
             // exime Wallet, que legitima manda texto pelado
             // ("LIMA&LIMON 2,40€ con Visa Card") sin verbo.
-            if (packageName != "com.google.android.apps.walletnfcrel" &&
+            if (packageName != WALLET_PKG &&
                 !NotificationParser.hasTransactionHint(content)
             ) {
                 return@run CaptureResult.Discarded("sin vocabulario de transacción")
@@ -145,18 +149,40 @@ object PaymentCapture {
         val eventTime = postTime ?: System.currentTimeMillis()
         return captureMutex.withLock {
             db.withTransaction {
-                // Identidad de evento: misma entrega o reenvío del mismo
-                // contenido bajo la misma clave -> ya procesado. Contenido
-                // distinto bajo la misma clave = notificación actualizada:
-                // se evalúa como evento nuevo.
+                // Retención antes de la búsqueda: un evento expirado no
+                // puede colapsar una entrega nueva.
+                db.captureEventDao().deleteBefore(
+                    System.currentTimeMillis() - EVENT_RETENTION_MS
+                )
+                // Identidad de evento: misma entrega (clave + postTime +
+                // contenido) -> ya procesada. Se revisa TODA la historia
+                // retenida de la clave, no solo la última revisión: una
+                // republicación con postTime nuevo es evento nuevo.
                 if (sbnKey != null) {
-                    val prior = db.captureEventDao().findByKey(packageName, sbnKey)
-                    if (prior != null && prior.contentHash == hash) {
-                        return@withTransaction CaptureResult.Replayed
-                    }
+                    val replayed = db.captureEventDao()
+                        .findByKey(packageName, sbnKey)
+                        .any { it.postTime == eventTime && it.contentHash == hash }
+                    if (replayed) return@withTransaction CaptureResult.Replayed
                 }
 
-                val result = early ?: decideAndRecord(
+                // Descarte temprano (sin gasto): se registra como evento
+                // procesado para correlación, igual que el resto.
+                if (early != null) {
+                    db.captureEventDao().insert(
+                        CaptureEventEntity(
+                            sourcePackage = packageName,
+                            sbnKey = sbnKey,
+                            postTime = eventTime,
+                            contentHash = hash,
+                            outcome = CaptureOutcome.DISCARDED,
+                            reason = early.reason,
+                            expenseId = null
+                        )
+                    )
+                    return@withTransaction early
+                }
+
+                val (result, note) = decideAndRecord(
                     db, packageName, content, parsed!!, paypalLike
                 )
 
@@ -172,16 +198,13 @@ object PaymentCapture {
                             is CaptureResult.Discarded -> CaptureOutcome.DISCARDED
                             CaptureResult.Replayed -> CaptureOutcome.DISCARDED
                         },
-                        reason = (result as? CaptureResult.Discarded)?.reason,
+                        reason = note ?: (result as? CaptureResult.Discarded)?.reason,
                         expenseId = when (result) {
                             is CaptureResult.Inserted -> result.expense.id
                             is CaptureResult.Merged -> result.expense.id
                             else -> null
                         }
                     )
-                )
-                db.captureEventDao().deleteBefore(
-                    System.currentTimeMillis() - EVENT_RETENTION_MS
                 )
                 result
             }
@@ -191,7 +214,8 @@ object PaymentCapture {
     /**
      * Decide y muta dentro de la transacción: absorb de plazo
      * confirmado, provisional Gmail, dedup entre fuentes e inserción.
-     * El resultado ya viene con la nota de diagnóstico aplicable.
+     * Devuelve el resultado y una nota diagnóstica opcional para el
+     * registro del evento.
      */
     private suspend fun decideAndRecord(
         db: SpentIADatabase,
@@ -199,7 +223,7 @@ object PaymentCapture {
         content: String,
         parsed: NotificationParser.ParsedAmount,
         paypalLike: Boolean
-    ): CaptureResult {
+    ): Pair<CaptureResult, String?> {
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
 
@@ -215,7 +239,8 @@ object PaymentCapture {
             type = NotificationParser.detectDirection(content).name,
             payMethod = if (paypalLike ||
                 merchant.equals("PayPal", ignoreCase = true)
-            ) "PayPal" else null
+            ) "PayPal" else null,
+            seenSources = packageName
         )
 
         // Plazo ya confirmado a mano desde el aviso: el cargo real que
@@ -223,60 +248,82 @@ object PaymentCapture {
         if (expense.type != ExpenseType.INCOME) {
             InstallmentPlans.absorbIntoConfirmed(
                 db, packageName, content, parsed.cents, parsed.currency
-            )?.let { return CaptureResult.Merged(it) }
+            )?.let {
+                return CaptureResult.Merged(
+                    it.copy(seenSources = appendSource(it.seenSources, packageName))
+                        .also { merged -> db.expenseDao().update(merged) }
+                ) to null
+            }
             absorbProvisional(db, packageName, content, expense)
-                ?.let { return it }
+                ?.let { return it to null }
         }
 
-        // Dedup entre fuentes: candidatos = mismo importe + moneda +
-        // dirección en la ventana; la fusión exige corroboración.
+        // Dedup entre fuentes. Candidatos: mismo importe + moneda +
+        // dirección en la ventana, de una fuente con rol compatible que
+        // todavía no está representada en el movimiento.
         val since = System.currentTimeMillis() - DEDUP_WINDOW_MS
-        val dup = db.expenseDao().findRecentCandidates(
+        val sameAmount = db.expenseDao().findRecentCandidates(
             parsed.cents, parsed.currency, since
-        ).filter {
-            it.sourcePackage != packageName && directionOf(it) == expense.type
-        }.filter { merchantCorroborated(content, expense.merchant, it) }
-            .minByOrNull { kotlin.math.abs(it.timestamp - expense.timestamp) }
-
-        if (dup != null) {
-            val isPaypal = paypalLike || dup.payMethod == "PayPal" ||
-                dup.sourcePackage in setOf(PAYPAL_PKG, GMAIL_PKG)
-            // La mejor fuente aporta paquete y texto; los campos ya
-            // cubiertos (comercio, categoría — incluso editados a mano)
-            // no se pisan.
-            val better = sourceRank(packageName) > sourceRank(dup.sourcePackage)
-            val merged = dup.copy(
-                merchant = dup.merchant?.takeIf { it.isNotBlank() }
-                    ?: expense.merchant,
-                categoryId = dup.categoryId ?: expense.categoryId,
-                sourcePackage = if (better) packageName else dup.sourcePackage,
-                payMethod = if (isPaypal) "PayPal" else dup.payMethod,
-                rawText = if (better) content else dup.rawText
-            )
-            if (merged != dup) db.expenseDao().update(merged)
-            return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged))
+        ).filter { it.sourcePackage != packageName }
+        val plausible = sameAmount.filter {
+            directionOf(it) == expense.type &&
+                packageName !in seenSourcesOf(it) &&
+                mergeEligible(roleOf(packageName), roleOf(it.sourcePackage)) &&
+                !issuerConflict(packageName, content, it)
+        }
+        val corroborated = plausible.filter {
+            corroboratedFor(roleOf(packageName), content, expense.merchant, it)
+        }
+        val note = when {
+            corroborated.size > 1 -> "candidatos múltiples: movimiento conservado"
+            corroborated.isEmpty() && sameAmount.any {
+                directionOf(it) == expense.type
+            } -> "posible duplicado sin corroboración"
+            else -> null
+        }
+        val dup = corroborated.singleOrNull() ?: run {
+            // Sin identidad suficiente: movimiento independiente, nunca
+            // descarte silencioso ni elección arbitraria del candidato.
+            val id = db.expenseDao().insert(expense)
+            var linked = InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
+            // Viaje activo: entra solo el gasto discrecional (fuera
+            // ingresos, plazos, PayPal y recurrentes).
+            TripLinker.autoTripId(db, linked)?.let { tripId ->
+                linked = linked.copy(tripId = tripId)
+                db.expenseDao().update(linked)
+            }
+            return CaptureResult.Inserted(linked) to note
         }
 
-        val id = db.expenseDao().insert(expense)
-        var linked = InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
-        // Viaje activo: entra solo el gasto discrecional (fuera ingresos,
-        // plazos, PayPal y recurrentes). Se resuelve después de enlazar
-        // plazos para no contar cuotas.
-        TripLinker.autoTripId(db, linked)?.let { tripId ->
-            linked = linked.copy(tripId = tripId)
-            db.expenseDao().update(linked)
-        }
-        return CaptureResult.Inserted(linked)
+        val isPaypal = paypalLike || dup.payMethod == "PayPal" ||
+            dup.sourcePackage in setOf(PAYPAL_PKG, GMAIL_PKG)
+        // La mejor fuente aporta paquete y texto; los campos ya
+        // cubiertos (comercio, categoría — incluso editados a mano)
+        // no se pisan. La procedencia de fuentes se acumula.
+        val better = sourceRank(packageName) > sourceRank(dup.sourcePackage)
+        val merged = dup.copy(
+            merchant = dup.merchant?.takeIf { it.isNotBlank() }
+                ?: expense.merchant,
+            categoryId = dup.categoryId ?: expense.categoryId,
+            sourcePackage = if (better) packageName else dup.sourcePackage,
+            payMethod = if (isPaypal) "PayPal" else dup.payMethod,
+            rawText = if (better) content else dup.rawText,
+            seenSources = appendSource(dup.seenSources, packageName)
+        )
+        if (merged != dup) db.expenseDao().update(merged)
+        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged)) to null
     }
 
     /**
      * Gmail es provisional: el correo de PayPal llega días antes que el
      * cargo del banco, más allá de la ventana normal de dedup.
      * - Banco tras correo: el cargo sustituye al provisional SOLO si el
-     *   propio cargo evidencia PayPal — un cargo ajeno del mismo importe
-     *   nunca absorbe un provisional (D10).
-     * - Correo tras banco: el cargo ya está y está corroborado como
-     *   PayPal -> el correo se descarta; si no, entra como provisional.
+     *   propio cargo evidencia el canal PayPal y hay un único
+     *   provisional compatible — "PayPal" es el canal, no la transacción
+     *   (D10).
+     * - Correo tras banco: descartado solo si hay UN cargo ajeno
+     *   corroborado como PayPal que aún no consumió un correo — un
+     *   segundo correo idéntico es un pago independiente, no un duplicado.
      */
     private suspend fun absorbProvisional(
         db: SpentIADatabase,
@@ -289,23 +336,32 @@ object PaymentCapture {
         fun ExpenseEntity.sameCharge() = type != ExpenseType.INCOME &&
             kotlin.math.abs(amountCents - expense.amountCents) <= 1 &&
             currency == expense.currency
-        fun ExpenseEntity.paypalEvidence() = payMethod == "PayPal" ||
-            installmentPlanId != null ||
-            rawText?.contains("paypal", ignoreCase = true) == true
         if (packageName == GMAIL_PKG) {
-            val already = db.expenseDao().findRecentFromOtherSources(since, GMAIL_PKG)
-                .any { it.sameCharge() && it.paypalEvidence() }
-            return if (already) CaptureResult.Discarded("duplicado: el banco ya lo registró") else null
+            // "El banco ya lo registró" exige una fila BANCARIA real:
+            // la app de PayPal tampoco es el banco — su confirmación
+            // previa no consume el correo de un pago independiente.
+            val registered = db.expenseDao().findRecentFromOtherSources(since, GMAIL_PKG)
+                .filter {
+                    it.sameCharge() && it.paypalEvidence() &&
+                        roleOf(it.sourcePackage) == Role.BANK &&
+                        GMAIL_PKG !in seenSourcesOf(it)
+                }
+            // Solo un único cargo PayPal corroborado prueba que el banco
+            // ya registró ESTE pago; con varios plausibles no se elige.
+            return if (registered.size == 1) {
+                CaptureResult.Discarded("duplicado: el banco ya lo registró")
+            } else null
         }
-        // La transacción entrante debe evidenciar PayPal por sí misma:
-        // mismo importe+moneda+fecha a 10 días NO es identidad (D10).
+        // La transacción entrante debe evidenciar el canal PayPal por sí
+        // misma: mismo importe+moneda+fecha a 10 días NO es identidad.
         val paypalEvidence = packageName == PAYPAL_PKG ||
             content.contains("paypal", ignoreCase = true)
         if (!paypalEvidence) return null
-        val provisional = db.expenseDao().getBySourceSince(GMAIL_PKG, since)
-            .filter { it.sameCharge() }
-            .minByOrNull { now - it.timestamp }
-            ?: return null
+        val provisionals = db.expenseDao().getBySourceSince(GMAIL_PKG, since)
+            .filter { it.sameCharge() && packageName !in seenSourcesOf(it) }
+        // Un único provisional plausible o ninguno: con varios candidatos
+        // no se absorbe nunca el equivocado (movimiento separado).
+        val provisional = provisionals.singleOrNull() ?: return null
         // La app de PayPal tampoco es el banco: el gasto sigue provisional
         // hasta que llegue el cargo real.
         val merged = provisional.copy(
@@ -313,7 +369,8 @@ object PaymentCapture {
             rawText = content,
             amountCents = expense.amountCents,
             categoryId = provisional.categoryId ?: expense.categoryId,
-            payMethod = "PayPal"
+            payMethod = "PayPal",
+            seenSources = appendSource(provisional.seenSources, packageName)
         )
         db.expenseDao().update(merged)
         return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged))
@@ -321,14 +378,150 @@ object PaymentCapture {
 
     private const val PROVISIONAL_WINDOW_MS = 10 * DAY_MS
 
-    // ---------- Corroboración de identidad de transacción ----------
+    // ---------- Política source-aware ----------
+
+    /** Rol de la fuente: institución financiera vs intermediario/canal. */
+    private enum class Role { BANK, WALLET, PAYPAL, GMAIL }
+
+    private fun roleOf(pkg: String): Role = when (pkg) {
+        GMAIL_PKG -> Role.GMAIL
+        PAYPAL_PKG -> Role.PAYPAL
+        WALLET_PKG -> Role.WALLET
+        else -> Role.BANK
+    }
+
+    /**
+     * Parejas que pueden representar UNA transacción: banco<->
+     * intermediario o intermediario<->canal. Dos bancos distintos son
+     * cuentas distintas: TR + Revolut jamás fusionan.
+     */
+    private fun mergeEligible(newRole: Role, oldRole: Role): Boolean = when {
+        newRole == oldRole -> false
+        setOf(newRole, oldRole) in setOf(
+            setOf(Role.BANK, Role.WALLET),
+            setOf(Role.BANK, Role.PAYPAL),
+            setOf(Role.BANK, Role.GMAIL),
+            setOf(Role.PAYPAL, Role.GMAIL)
+        ) -> true
+        else -> false
+    }
+
+    /**
+     * Corroboración contextual por pareja: el comercio extraído
+     * compartido siempre vale; para canal PayPal se exige que el lado
+     * BANCO evidencie PayPal en su propio texto (el provisional nunca
+     * corrobora un cargo ajeno).
+     */
+    private fun corroboratedFor(
+        newRole: Role,
+        content: String,
+        newMerchant: String?,
+        existing: ExpenseEntity
+    ): Boolean {
+        val oldRole = roleOf(existing.sourcePackage)
+        val merchantMatch = merchantCorroborated(content, newMerchant, existing)
+        return when (setOf(newRole, oldRole)) {
+            setOf(Role.BANK, Role.WALLET) -> merchantMatch
+            setOf(Role.PAYPAL, Role.GMAIL) -> true // mismo canal PayPal
+            else -> merchantMatch || bankSidePaypalEvidence(
+                newRole, content, oldRole, existing
+            )
+        }
+    }
+
+    /** PayPal evidenciado por el lado bancario de la pareja. */
+    private fun bankSidePaypalEvidence(
+        newRole: Role, content: String, oldRole: Role, existing: ExpenseEntity
+    ): Boolean = when {
+        newRole == Role.BANK ->
+            content.contains("paypal", ignoreCase = true)
+        oldRole == Role.BANK -> existing.paypalEvidence()
+        else -> false
+    }
+
+    private fun ExpenseEntity.paypalEvidence() = payMethod == "PayPal" ||
+        installmentPlanId != null ||
+        rawText?.contains("paypal", ignoreCase = true) == true
+
+    // ---------- Emisor de tarjeta ----------
+
+    /**
+     * Emisores conocidos -> nombre canónico. Solo se detecta evidencia
+     * explícita en el texto ("con Trade Republic Visa Card").
+     */
+    private val issuerAliases = listOf(
+        "trade republic" to "traderepublic",
+        "revolut" to "revolut",
+        "n26" to "n26",
+        "openbank" to "openbank",
+        "caixabank" to "caixa", "caixa" to "caixa",
+        "bbva" to "bbva",
+        "santander" to "santander",
+        "ing" to "ing",
+        "wise" to "wise",
+        "vivid" to "vivid",
+        "bnext" to "bnext",
+        "paypal" to "paypal"
+    ).map { (alias, canonical) ->
+        Regex("""\b${Regex.escape(alias)}\b""", RegexOption.IGNORE_CASE) to canonical
+    }
+
+    private fun issuerOf(content: String?): String? =
+        content?.let { c ->
+            issuerAliases.firstOrNull { (re, _) -> re.containsMatchIn(c) }?.second
+        }
+
+    /** Emisor por paquete cuando la fuente ES la institución. */
+    private fun issuerOfPackage(pkg: String): String? = when (pkg) {
+        "de.traderepublic.app" -> "traderepublic"
+        "com.revolut.revolut" -> "revolut"
+        "de.number26.android" -> "n26"
+        "es.openbank.mobile" -> "openbank"
+        "es.lacaixa.mobile.android.newwapicon" -> "caixa"
+        "com.bbva.bbvacontigo" -> "bbva"
+        "es.bancosantander.apps" -> "santander"
+        "www.ingdirect.nativeframe" -> "ing"
+        "com.transferwise.android" -> "wise"
+        "com.vivid.money" -> "vivid"
+        "com.bnext.app" -> "bnext"
+        else -> null
+    }
+
+    /**
+     * Conflicto de emisor: ambas partes nombran emisores distintos.
+     * Sin evidencia no hay conflicto — pero la corroboración sigue
+     * siendo necesaria aparte.
+     */
+    private fun issuerConflict(
+        packageName: String,
+        content: String,
+        existing: ExpenseEntity
+    ): Boolean {
+        val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
+        val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
+        return newIssuer != null && oldIssuer != null && newIssuer != oldIssuer
+    }
+
+    // ---------- Procedencia de fuentes ----------
+
+    /** Fuentes ya representadas por el movimiento (csv; NULL = sourcePackage). */
+    private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
+        (e.seenSources ?: e.sourcePackage).split(",").toSet()
+
+    private fun appendSource(seen: String?, pkg: String): String =
+        (seen?.split(",")?.toSet() ?: emptySet()).plus(pkg)
+            .filter { it.isNotBlank() }
+            .sorted()
+            .joinToString(",")
+
+    // ---------- Corroboración de comercio ----------
 
     /** Tokens genéricos que no aportan identidad (D5). */
     private val genericTokens = setOf(
         "visa", "card", "tarjeta", "mastercard", "paypal", "google",
         "apple", "bizum", "compra", "pago", "con", "por", "los", "las",
         "eur", "euro", "euros", "usd", "gbp", "dollar", "dollars",
-        "libra", "libras"
+        "libra", "libras", "tienda"
     )
 
     private fun normalize(s: String): String =
@@ -394,7 +587,7 @@ object PaymentCapture {
      */
     private fun sourceRank(pkg: String): Int = when (pkg) {
         GMAIL_PKG -> 0
-        "com.google.android.apps.walletnfcrel" -> 1
+        WALLET_PKG -> 1
         PAYPAL_PKG -> 3
         else -> 2
     }

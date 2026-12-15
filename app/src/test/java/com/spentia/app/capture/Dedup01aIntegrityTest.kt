@@ -3,6 +3,7 @@ package com.spentia.app.capture
 import androidx.room.Room
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CaptureOutcome
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
@@ -77,12 +78,62 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
-    fun `source repost same key new postTime same content is replay`() = runBlocking {
+    fun `repost same key and text with new postTime is preserved`() = runBlocking {
         process(bank, text = "Gastaste 5,00 € en CAFE", key = "k1", postTime = 1000)
-        // La fuente republica la misma notificación (postTime nuevo).
+        // La fuente republica el mismo texto bajo la misma clave con
+        // postTime distinto: no es la misma entrega. Si no se puede
+        // distinguir de una compra legítima, el movimiento se conserva.
         val repost = process(bank, text = "Gastaste 5,00 € en CAFE",
             key = "k1", postTime = 2000)
-        assertTrue(repost is PaymentCapture.CaptureResult.Replayed)
+        assertTrue(repost is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `historical revision replay collapses not only latest`() = runBlocking {
+        // La clave k1 fue usada por dos revisiones; el sistema reenvía
+        // la PRIMERA revisión: sigue siendo la misma entrega.
+        process(bank, text = "Gastaste 5,00 € en CAFE", key = "k1", postTime = 1000)
+        process(bank, text = "Gastaste 7,50 € en CAFE", key = "k1", postTime = 2000)
+        assertEquals(2, allExpenses().size)
+
+        val replay = process(bank, text = "Gastaste 5,00 € en CAFE",
+            key = "k1", postTime = 1000)
+        assertTrue(replay is PaymentCapture.CaptureResult.Replayed)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `event without delivery metadata is always evaluated as new`() = runBlocking {
+        // Sin clave SBN no hay evidencia de identidad de evento: se
+        // procesa como nuevo (la política de transacción decide).
+        process(bank, text = "Gastaste 5,00 € en CAFE", key = null, postTime = 1000)
+        val again = process(bank, text = "Gastaste 5,00 € en CAFE",
+            key = null, postTime = 1000)
+        assertTrue(again is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `expired event identity does not collapse a new delivery`() = runBlocking {
+        // Un evento fuera de retención (>30 días) se poda antes de la
+        // búsqueda de replay: la entrega antigua no tapona la nueva.
+        val old = System.currentTimeMillis() - 31 * 86_400_000L
+        db.captureEventDao().insert(
+            CaptureEventEntity(
+                sourcePackage = bank, sbnKey = "k1", postTime = 1000,
+                contentHash = PaymentCapture::class.java
+                    .getDeclaredMethod("contentHash", String::class.java)
+                    .let {
+                        it.isAccessible = true
+                        it.invoke(PaymentCapture, "Gastaste 5,00 € en CAFE") as Long
+                    },
+                outcome = CaptureOutcome.INSERTED, recordedAt = old
+            )
+        )
+        val r = process(bank, text = "Gastaste 5,00 € en CAFE",
+            key = "k1", postTime = 1000)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
         assertEquals(1, allExpenses().size)
     }
 
@@ -154,11 +205,13 @@ class Dedup01aIntegrityTest {
 
     @Test
     fun `replay after expense deletion does not resurrect the row`() = runBlocking {
-        process(bank, text = "Compra en MERCADONA por 12,34 €", key = "k1")
+        process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
         db.expenseDao().deleteById(allExpenses().single().id)
 
+        // La misma entrega reenviada tras borrar el gasto no lo recrea.
         val replay = process(bank, text = "Compra en MERCADONA por 12,34 €",
-            key = "k1")
+            key = "k1", postTime = 1000)
         assertTrue(replay is PaymentCapture.CaptureResult.Replayed)
         assertTrue(allExpenses().isEmpty())
     }
@@ -212,12 +265,117 @@ class Dedup01aIntegrityTest {
         assertEquals(bank, allExpenses().single().sourcePackage)
     }
 
+    // ---------- Política source-aware ----------
+
     @Test
-    fun `third source after a merge still merges`() = runBlocking {
+    fun `two banks same merchant and amount stay separate`() = runBlocking {
+        // Trade Republic y Revolut son instituciones financieras
+        // distintas: nunca se fusionan aunque todo coincida.
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        val second = process(
+            "com.revolut.revolut", text = "You paid 12,34 € at MERCADONA"
+        )
+        assertTrue(second is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `revolut wallet same purchase merges in both orders`() = runBlocking {
+        // Revolut + Wallet (tarjeta Revolut): una sola compra.
+        process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet first revolut charge merges`() = runBlocking {
+        process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        val b = process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA")
+        assertTrue(b is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `conflicting card issuer evidence prevents merging`() = runBlocking {
+        // El cargo es de Trade Republic pero la notificación de Wallet
+        // evidencia la tarjeta Revolut: emisores en conflicto.
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `reconciled wallet plus independent identical wallet stays separate`() = runBlocking {
+        // Compra 1: Wallet + TR se fusionan. Compra 2 (idéntica): la
+        // notificación de Wallet no debe ser absorbida por la transacción
+        // ya reconciliada — la fuente wallet ya está representada.
+        process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card",
+            key = "w1")
+        process(bank, text = "Compra en MERCADONA por 12,34 €", key = "b1")
+        assertEquals(1, allExpenses().size)
+
+        val second = process(wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card",
+            key = "w2")
+        assertTrue(second is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `multiple plausible candidates are never picked arbitrarily`() = runBlocking {
+        // Dos cargos bancarios distintos del mismo importe+comercio:
+        // la notificación de Wallet no puede saber cuál es el suyo.
+        process(bank, text = "Compra en MERCADONA por 12,34 €", key = "t1")
+        process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA", key = "r1")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Visa Card", key = "w1")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(3, allExpenses().size)
+    }
+
+    @Test
+    fun `merchant names sharing generic tokens stay separate`() = runBlocking {
+        // "TIENDA" es genérico: TIENDA A vs TIENDA B no corroboran.
+        process(bank, text = "Compra en TIENDA A por 12,34 €")
+        val w = process(wallet, text = "TIENDA B 12,34 € con Visa Card")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `paypal app plus gmail confirmation merge to one expense`() = runBlocking {
+        // PayPal (app) + correo de confirmación del mismo pago: un gasto.
+        process(paypalApp, text = "Tu compra en MERCADONA — El pago de 12,34 € se está procesando")
+        val g = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 12,34 € EUR en MERCADONA"
+        )
+        assertTrue(g is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `unrelated bank third source after merge stays separate`() = runBlocking {
+        // Wallet + TR fusionados: un cargo de OTRO banco con el mismo
+        // importe es una transacción independiente, no una tercera fuente.
         process(wallet, text = "MERCADONA 12,34 € con Visa Card")
         process(bank, text = "Compra en MERCADONA por 12,34 €")
+        assertEquals(1, allExpenses().size)
         val third = process(
             "com.revolut.revolut", text = "You paid 12,34 € at MERCADONA"
+        )
+        assertTrue(third is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `corroborated paypal third source merges`() = runBlocking {
+        process(wallet, text = "MERCADONA 12,34 € con Visa Card")
+        process(bank, text = "Compra en MERCADONA por 12,34 €")
+        assertEquals(1, allExpenses().size)
+        val third = process(
+            paypalApp,
+            text = "Tu compra en MERCADONA — El pago de 12,34 € se está procesando"
         )
         assertTrue(third is PaymentCapture.CaptureResult.Merged)
         assertEquals(1, allExpenses().size)
@@ -370,6 +528,56 @@ class Dedup01aIntegrityTest {
         assertEquals(2, allExpenses().size)
     }
 
+    @Test
+    fun `repeated gmail confirmation of independent payment is preserved`() = runBlocking {
+        // Correo provisional + cargo PayPal del banco que lo absorbe:
+        // un SEGUNDO correo idéntico (pago independiente, misma cuota)
+        // no puede re-consumir el cargo ya reconciliado.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Has realizado un pago de 13,69 € EUR",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        process(openbank, text = "Cargo de 13,69 EUR de PayPal (Europe)")
+        assertEquals(1, allExpenses().size)
+
+        val second = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Has realizado un pago de 13,69 € EUR",
+            key = "g2", postTime = 2000
+        )
+        assertTrue(second is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `multiple provisionals for one charge are never arbitrarily absorbed`() = runBlocking {
+        // Dos correos provisionales del mismo importe: el cargo no
+        // puede saber cuál es — conserva todo, no elige.
+        val ts = System.currentTimeMillis() - 5 * 86_400_000L
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "pago 1", timestamp = ts, payMethod = "PayPal"
+            )
+        )
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "PayPal",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "pago 2", timestamp = ts, payMethod = "PayPal"
+            )
+        )
+        val r = process(openbank, text = "Cargo de 13,69 EUR de PayPal (Europe)")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(3, allExpenses().size)
+    }
+
     // ---------- Concurrencia determinista ----------
 
     @Test
@@ -447,8 +655,9 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
-    fun `restore invalidates event history inside the transaction`() = runBlocking {
-        process(bank, text = "Compra en MERCADONA por 12,34 €", key = "k1")
+    fun `restore keeps event identity but unlinks stale expense refs`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
         assertEquals(1, allEvents().size)
 
         val json = """{"version":2,"categories":[],"rules":[],""" +
@@ -459,12 +668,58 @@ class Dedup01aIntegrityTest {
             BackupManager.RestoreResult.Success,
             BackupManager.restore(db, json)
         )
-        assertTrue(allEvents().isEmpty())
+        // La identidad de evento sobrevive al restore (la entrega ya fue
+        // procesada), pero el expenseId queda NULO: los ids restaurados
+        // podrían referirse a filas ajenas.
+        val ev = allEvents().single()
+        assertNull(ev.expenseId)
         assertEquals("RESTORED", allExpenses().single().merchant)
 
-        // Y el proceso sigue funcionando sobre la historia nueva.
-        val r = process(bank, text = "Compra en OTRO por 1,00 €", key = "k1")
-        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        // Replay de la entrega pre-restore: sigue siendo replay, no se
+        // duplica el movimiento aunque el backup lo borrara.
+        val replay = process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
+        assertTrue(replay is PaymentCapture.CaptureResult.Replayed)
+        assertEquals(1, allExpenses().size)
+
+        // Una compra nueva idéntica tras el restore inserta con normalidad.
+        val fresh = process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k2", postTime = 2000)
+        assertTrue(fresh is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `failed restore preserves event history and financial data`() = runBlocking {
+        process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
+        val r = BackupManager.restore(db, "esto no es json")
+        assertTrue(r is BackupManager.RestoreResult.Invalid)
+        // Historia intacta: la entrega sigue contando como procesada.
+        assertEquals(1, allEvents().size)
+        assertEquals(1, allExpenses().size)
+        val replay = process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
+        assertTrue(replay is PaymentCapture.CaptureResult.Replayed)
+    }
+
+    @Test
+    fun `restore with overlapping expense ids cannot attach stale event refs`() = runBlocking {
+        // El evento 1 apuntaba al gasto id=50 pre-restore; tras restaurar
+        // un dataset distinto que TAMBIÉN tiene id=50, el evento ya no
+        // puede asociarse a esa fila ajena.
+        process(bank, text = "Compra en MERCADONA por 12,34 €",
+            key = "k1", postTime = 1000)
+        val json = """{"version":2,"categories":[],"rules":[],""" +
+            """"expenses":[{"id":50,"amountCents":999,"currency":"EUR",""" +
+            """"merchant":"OTRA COSA","categoryId":null,""" +
+            """"sourcePackage":"x","rawText":null,"timestamp":1}],""" +
+            """"trips":[],"installments":[]}"""
+        assertEquals(
+            BackupManager.RestoreResult.Success,
+            BackupManager.restore(db, json)
+        )
+        assertNull(allEvents().single().expenseId)
     }
 
     @Test
