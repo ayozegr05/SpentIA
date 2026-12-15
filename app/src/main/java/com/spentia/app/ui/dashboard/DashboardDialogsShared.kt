@@ -32,7 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
-import com.spentia.app.data.parser.NotificationParser
+import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.formatCents
 import java.time.Instant
 import java.time.ZoneId
@@ -157,8 +157,11 @@ internal fun InstallmentSection(
                     )
                 }
             }
-            NotificationParser.toCents(amountText.replace("€", "").trim())
-                ?.takeIf { it > 0 }
+            // La vista previa usa el mismo motor de validación que el
+            // botón Guardar: nunca interpreta el importe de otro modo.
+            (MoneyParser.parseTransactionAmount(amountText.replace("€", "").trim())
+                as? MoneyParser.Result.Valid)
+                ?.cents?.takeIf { it > 0 }
                 ?.let {
                     Text(
                         "Total del plan: ≈ ${formatCents(it * total)}",

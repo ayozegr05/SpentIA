@@ -51,6 +51,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.CategoryIcons
+import com.spentia.app.data.money.MoneyParser
+import com.spentia.app.ui.util.amountErrorMessage
 import com.spentia.app.ui.util.formatCents
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -198,6 +200,7 @@ private fun CategoryDialog(
     var budgetText by remember {
         mutableStateOf(initial?.budgetCents?.let { "%.2f".format(it / 100.0) } ?: "")
     }
+    var budgetError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -212,9 +215,11 @@ private fun CategoryDialog(
                 )
                 OutlinedTextField(
                     value = budgetText,
-                    onValueChange = { budgetText = it },
+                    onValueChange = { budgetText = it; budgetError = null },
                     label = { Text("Presupuesto mensual (€, opcional)") },
-                    singleLine = true
+                    singleLine = true,
+                    isError = budgetError != null,
+                    supportingText = { budgetError?.let { Text(it) } }
                 )
                 Text("Icono", style = MaterialTheme.typography.labelMedium)
                 LazyVerticalGrid(
@@ -278,16 +283,24 @@ private fun CategoryDialog(
         confirmButton = {
             TextButton(onClick = {
                 if (name.isNotBlank()) {
-                    val budgetCents = budgetText.replace(',', '.').toDoubleOrNull()
-                        ?.let { (it * 100).toLong() }
-                    onSave(
-                        (initial ?: CategoryEntity(name = "", icon = "", colorHex = "")).copy(
-                            name = name.trim(),
-                            icon = icon,
-                            colorHex = color,
-                            budgetCents = budgetCents
-                        )
-                    )
+                    // Vacío -> sin presupuesto; inválido -> error visible y
+                    // NO se guarda nada (el presupuesto previo se conserva).
+                    when (val r = MoneyParser.parseLimitAmount(budgetText)) {
+                        is MoneyParser.Result.Valid, MoneyParser.Result.Empty -> {
+                            val budgetCents = (r as? MoneyParser.Result.Valid)?.cents
+                            onSave(
+                                (initial ?: CategoryEntity(
+                                    name = "", icon = "", colorHex = ""
+                                )).copy(
+                                    name = name.trim(),
+                                    icon = icon,
+                                    colorHex = color,
+                                    budgetCents = budgetCents
+                                )
+                            )
+                        }
+                        else -> budgetError = amountErrorMessage(r, required = false)
+                    }
                 }
             }) { Text("Guardar") }
         },
