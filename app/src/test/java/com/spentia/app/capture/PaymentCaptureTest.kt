@@ -361,4 +361,33 @@ class PaymentCaptureTest {
         assertEquals(1234L, all.single().amountCents)
     }
 
+    // ---------- Disputa de auditoría: verificación empírica ----------
+
+    @Test
+    fun `comision valida no sustituye a primario ambiguo`() = runBlocking {
+        val result = process(bank, text = "Has pagado 1,234 € Comisión: 2,00 €")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `comision valida no sustituye a primario fuera de rango`() = runBlocking {
+        val result = process(
+            bank,
+            text = "Has pagado 1.000.001,00 € Comisión: 2,00 €"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
+    @Test
+    fun `apostrofo tras simbolo no inserta prefijo menor`() = runBlocking {
+        val result = process(bank, text = "Pago €12'345,67 en TIENDA")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(allExpenses().isEmpty())
+    }
+
 }

@@ -382,4 +382,55 @@ class NotificationParserTest {
         assertNull(NotificationParser.extractAmount("Pago de 1.000.000,01 €"))
     }
 
+    // ---------- Disputa de auditoría: verificación empírica ----------
+
+    @Test
+    fun `apostrofo tras prefijo de moneda no produce prefijo menor`() {
+        // "€12'345,67" nunca se lee como 1 EUR (el backtracking del
+        // token retrocedía a "1" antes de la frontera de dígitos).
+        assertNull(NotificationParser.extractAmount("Pago €12'345,67"))
+        assertNull(NotificationParser.extractAmount("Pago €123’456,78"))
+    }
+
+    @Test
+    fun `tabulador agrupa miles en ambas posiciones`() {
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago €1	234,56")
+        )
+        assertEquals(
+            ParsedAmount(123456, "EUR"),
+            NotificationParser.extractAmount("Pago 1	234,56 €")
+        )
+    }
+
+    @Test
+    fun `primario ambiguo invalida aunque haya secundario valido`() {
+        // "1,234 €" ambiguo + "2,00 €" válido: no se captura la comisión
+        val r = NotificationParser.analyzeAmount(
+            "Has pagado 1,234 € Comisión: 2,00 €"
+        )
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.AMBIGUOUS, r.rejection)
+    }
+
+    @Test
+    fun `primario fuera de rango invalida aunque haya secundario valido`() {
+        val r = NotificationParser.analyzeAmount(
+            "Has pagado 1.000.001,00 € Comisión: 2,00 €"
+        )
+        assertNull(r.amount)
+        assertEquals(NotificationParser.Rejection.INVALID_TOKEN, r.rejection)
+    }
+
+    @Test
+    fun `token informativo invalido no invalida al primario valido`() {
+        // El equivalente entre paréntesis mal formado se ignora entero:
+        // ni compite ni invalida (informativo, no primario).
+        assertEquals(
+            ParsedAmount(500, "EUR"),
+            NotificationParser.extractAmount("Has pagado 5,00 € (xx 9.999.999,99 US$)")
+        )
+    }
+
 }

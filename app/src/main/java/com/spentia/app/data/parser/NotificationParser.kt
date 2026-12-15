@@ -41,20 +41,14 @@ object NotificationParser {
     // separador o apostrofo delante) ni termina antes de 'digito — asi
     // "1'234,56" no se acepta como "1" ni se lee "234,56".
     private val TOKEN =
-        """(?<![\d.,'’])\d(?:[\d., \u00A0\u202F\u2009]*\d)?(?!['’]\d)"""
+        """(?<![\d.,'’\t])\d(?:[\d., \t\u00A0\u202F\u2009]*\d)?(?![\d'’])"""
 
     private val pairRegex = Regex(
         """($CURR)\s*($TOKEN)|($TOKEN)\s*($CURR)""",
         RegexOption.IGNORE_CASE
     )
 
-    private data class Candidate(
-        val cents: Long,
-        val currency: String,
-        val start: Int,
-        val inParens: Boolean,
-        val isBalance: Boolean
-    )
+    private data class Candidate(val cents: Long, val currency: String)
 
     /**
      * Contexto informativo, no transaccional: saldos/balances y
@@ -66,10 +60,12 @@ object NotificationParser {
 
     /**
      * Analiza todos los pares importe↔moneda del texto:
-     * - Un solo valor distinto en contexto transaccional -> amount.
-     * - Varios valores distintos plausibles -> AMBIGUOUS (no elegir).
-     * - Tokens adyacentes a moneda mal formados/fuera de rango se
-     *   descartan sin reinterpretar; si no queda nada -> INVALID_TOKEN.
+     * - Los pares informativos (saldo/balance, entre paréntesis) se
+     *   ignoran por completo: ni compiten ni invalidan.
+     * - Un primario ambiguo o inválido invalida todo -> AMBIGUOUS /
+     *   INVALID_TOKEN; ningún válido secundario lo sustituye.
+     * - Un solo valor distinto en contexto transaccional -> amount;
+     *   varios -> AMBIGUOUS (no elegir).
      */
     fun analyzeAmount(text: String): AmountAnalysis {
         var sawAmbiguous = false
@@ -85,37 +81,36 @@ object NotificationParser {
             }
             val currency = normalizeCurrency(curr)
             val style = if (currency == "EUR") AmountStyle.EUROPEAN else AmountStyle.US
+            // El contexto se decide para CADA par, no solo los válidos:
+            // un saldo o un equivalente entre paréntesis es informativo
+            // — ni compite ni contamina el resultado.
+            val lineStart = text.lastIndexOf('\n', m.range.first - 1) + 1
+            val ctx = text.substring(lineStart, m.range.first)
+            val informational =
+                ctx.lastIndexOf('(') > ctx.lastIndexOf(')') ||
+                    balanceContextRegex.containsMatchIn(ctx)
+            if (informational) continue
             when (val r = MoneyParser.parse(token, style)) {
-                is MoneyParser.Result.Valid -> {
+                is MoneyParser.Result.Valid ->
                     if (r.cents > 0) {
-                        val lineStart = text.lastIndexOf('\n', m.range.first - 1) + 1
-                        val ctx = text.substring(lineStart, m.range.first)
-                        candidates += Candidate(
-                            cents = r.cents,
-                            currency = currency,
-                            start = m.range.first,
-                            inParens = ctx.lastIndexOf('(') > ctx.lastIndexOf(')'),
-                            isBalance = balanceContextRegex.containsMatchIn(ctx)
-                        )
+                        candidates += Candidate(r.cents, currency)
                     }
-                }
                 MoneyParser.Result.Ambiguous -> sawAmbiguous = true
                 else -> sawInvalid = true
             }
         }
 
-        // Solo compite el contexto transaccional: un saldo o un
-        // equivalente en otra moneda entre parentesis es informativo y
-        // NUNCA se promueve aunque no quede ningun candidato primario.
-        val primary = candidates.filter { !it.isBalance && !it.inParens }
-        val distinct = primary.distinctBy { it.cents to it.currency }
+        // Un primario ambiguo o inválido invalida la extracción entera:
+        // un candidato válido secundario NUNCA sustituye al importe que
+        // no se pudo leer con seguridad.
+        val distinct = candidates.distinctBy { it.cents to it.currency }
         return when {
+            sawAmbiguous -> AmountAnalysis(null, Rejection.AMBIGUOUS)
+            sawInvalid -> AmountAnalysis(null, Rejection.INVALID_TOKEN)
             distinct.size == 1 -> AmountAnalysis(
                 ParsedAmount(distinct[0].cents, distinct[0].currency), null
             )
             distinct.isNotEmpty() -> AmountAnalysis(null, Rejection.AMBIGUOUS)
-            sawAmbiguous -> AmountAnalysis(null, Rejection.AMBIGUOUS)
-            sawInvalid -> AmountAnalysis(null, Rejection.INVALID_TOKEN)
             else -> AmountAnalysis(null, Rejection.NONE_FOUND)
         }
     }
