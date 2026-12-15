@@ -166,8 +166,9 @@ class PaymentCaptureTest {
     }
 
     @Test
-    fun `cargo del banco absorbe el provisional de gmail sin duplicar`() = runBlocking {
-        // El correo de PayPal llegó hace 2 días y ya generó el gasto.
+    fun `cargo del banco corroborado absorbe el provisional de gmail`() = runBlocking {
+        // El correo de PayPal llegó hace 2 días y ya generó el gasto;
+        // el cargo evidencia canal PayPal y el mismo comercio.
         db.expenseDao().insert(
             ExpenseEntity(
                 amountCents = 2666,
@@ -175,7 +176,7 @@ class PaymentCaptureTest {
                 merchant = "PayPal",
                 categoryId = null,
                 sourcePackage = gmail,
-                rawText = "Has realizado un pago de 26,66 € EUR",
+                rawText = "Has realizado un pago de 26,66 € EUR a TEMU",
                 timestamp = System.currentTimeMillis() - 2 * 86_400_000L,
                 payMethod = "PayPal"
             )
@@ -184,7 +185,7 @@ class PaymentCaptureTest {
         val result = process(
             openbank,
             text = "Te informamos de que recibirás un cargo por " +
-                "importe de 26,66 EUR de PayPal (Europe) S.a r.l."
+                "importe de 26,66 EUR de TEMU con PayPal"
         )
 
         assertTrue(result is PaymentCapture.CaptureResult.Merged)
@@ -196,7 +197,36 @@ class PaymentCaptureTest {
     }
 
     @Test
-    fun `correo de paypal que llega despues del cargo se descarta`() = runBlocking {
+    fun `correo de paypal corroborado tras el cargo se descarta`() = runBlocking {
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 2666,
+                currency = "EUR",
+                merchant = "PayPal (Europe)",
+                categoryId = null,
+                sourcePackage = openbank,
+                rawText = "cargo por importe de 26,66 EUR de TEMU con PayPal",
+                payMethod = "PayPal"
+            )
+        )
+
+        val result = process(
+            gmail,
+            title = "servicio@paypal.es",
+            text = "Has realizado un pago de 26,66 € EUR a TEMU"
+        )
+
+        assertEquals(
+            "duplicado: el banco ya lo registró",
+            (result as PaymentCapture.CaptureResult.Discarded).reason
+        )
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `correo de paypal sin comercio tras el cargo se conserva`() = runBlocking {
+        // Sin evidencia de comercio el canal no prueba la transacción:
+        // el correo se conserva como provisional independiente.
         db.expenseDao().insert(
             ExpenseEntity(
                 amountCents = 2666,
@@ -215,11 +245,8 @@ class PaymentCaptureTest {
             text = "Has realizado un pago de 26,66 € EUR"
         )
 
-        assertEquals(
-            "duplicado: el banco ya lo registró",
-            (result as PaymentCapture.CaptureResult.Discarded).reason
-        )
-        assertEquals(1, allExpenses().size)
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
     }
 
     @Test

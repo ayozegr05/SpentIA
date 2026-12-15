@@ -63,7 +63,10 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] DEDUP-00 — Installment preservation: startup maintenance no longer deletes pending installments of other plans by merchant/amount/number similarity (cross-plan decisions deferred to DEDUP-01c)
 - [x] DEDUP-01a — Capture integrity: persistent notification-event identity (capture_events), three-level transaction matching with merchant corroboration, atomic dedup, PayPal upcoming/performed/ambiguous classification, safe Gmail provisional reconciliation, notification tag isolation and currency-aware formatting
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
-- [ ] BAK-02 — Automatic backups & recovery (scheduled before Google Play publication): automatic daily backup when financial data changed, retain latest 7 daily + 4 weekly backups, validated recovery snapshot before any destructive restore, clear recovery/undo mechanism, preserve manual JSON export/restore (BAK-01), private local storage with defined retention/privacy/limits, evaluate optional external destination for device-loss protection (no silent cloud upload)
+- [ ] BAK-02 — Automatic backups & recovery (scheduled before Google Play publication; preserve BAK-01 validation/atomicity/legacy compatibility and manual JSON export/restore)
+  - [ ] BAK-02a — Periodic automatic local backups: daily backup when financial data changed, retain latest 7 daily + 4 weekly backups, private local storage with defined retention/privacy/limits
+  - [ ] BAK-02b — Recovery safety: validated recovery snapshot before any destructive restore + clear recovery/undo mechanism
+  - [ ] BAK-02c — Optional Google Drive backup: explicit opt-in Google account connection (no mandatory auth, no custom backend, local-first/offline unchanged), user consent for external backups, evaluate file encryption, no silent uploads, manual recovery on another device — no continuous multi-device sync or conflict resolution
 
 ## Fase 5 — Ideas futuras (backlog)
 

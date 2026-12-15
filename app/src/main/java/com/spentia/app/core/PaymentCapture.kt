@@ -325,12 +325,14 @@ object PaymentCapture {
      * Gmail es provisional: el correo de PayPal llega días antes que el
      * cargo del banco, más allá de la ventana normal de dedup.
      * - Banco tras correo: el cargo sustituye al provisional SOLO si el
-     *   propio cargo evidencia el canal PayPal y hay un único
-     *   provisional compatible — "PayPal" es el canal, no la transacción
-     *   (D10).
+     *   propio cargo evidencia el canal PayPal, hay un único provisional
+     *   compatible Y el provisional aporta un comercio que el cargo
+     *   corrobora — canal + importe + ventana no son identidad (D10).
+     *   Sin corroboración se conservan movimientos separados.
      * - Correo tras banco: descartado solo si hay UN cargo ajeno
-     *   corroborado como PayPal que aún no consumió un correo — un
-     *   segundo correo idéntico es un pago independiente, no un duplicado.
+     *   corroborado (canal PayPal + comercio del correo) que aún no
+     *   consumió un correo — un correo sin evidencia de comercio o con
+     *   otro comercio es un pago independiente, nunca un duplicado.
      */
     private suspend fun absorbProvisional(
         db: SpentIADatabase,
@@ -356,11 +358,11 @@ object PaymentCapture {
                     it.sameCharge() && it.paypalEvidence() &&
                         roleOf(it.sourcePackage) == Role.BANK &&
                         GMAIL_PKG !in seenSourcesOf(it) &&
-                        (mailIds.isEmpty() || mailIds.any { id ->
+                        mailIds.isNotEmpty() && mailIds.any { id ->
                             id in significantTokens(
                                 listOfNotNull(it.merchant, it.rawText).joinToString(" ")
                             )
-                        })
+                        }
                 }
             // Solo un único cargo PayPal corroborado prueba que el banco
             // ya registró ESTE pago; con varios plausibles no se elige.
@@ -383,11 +385,11 @@ object PaymentCapture {
         // Un único provisional plausible o ninguno: con varios candidatos
         // no se absorbe nunca el equivocado (movimiento separado).
         val provisional = provisionals.singleOrNull() ?: return null
-        // Si el provisional evidencia un comercio concreto, el cargo debe
-        // corroborarlo: dos pagos PayPal a comercios distintos con el
-        // mismo importe no son la misma transacción.
+        // El provisional DEBE aportar evidencia de comercio y el cargo
+        // corroborarla: canal + importe + cercanía nunca prueban la
+        // transacción (dos cuotas sin comercio nominal quedan separadas).
         val provIds = identityTokens(provisional.merchant, provisional.rawText)
-        if (provIds.isNotEmpty() &&
+        if (provIds.isEmpty() ||
             provIds.none { it in significantTokens(content) }
         ) return null
         // La app de PayPal tampoco es el banco: el gasto sigue provisional
@@ -449,29 +451,17 @@ object PaymentCapture {
     ): Boolean {
         val oldRole = roleOf(existing.sourcePackage)
         val merchantMatch = merchantCorroborated(content, newMerchant, existing)
-        // Evidencia específica de comercio ausente en AMBAS partes: solo
-        // queda el canal — válido para pagos PayPal sin comercio (planes)
-        // con candidato único, nunca para banco↔banco.
-        val evidenceFree =
-            identityTokens(newMerchant, content).isEmpty() &&
-                identityTokens(existing.merchant, existing.rawText).isEmpty()
         return when (setOf(newRole, oldRole)) {
             // Wallet solo prueba identidad cuando la tarjeta subyacente
             // es identificable y coincide con el banco del cargo
             // ("con Trade Republic Visa Card"); sin emisor no hay fusión.
             setOf(Role.BANK, Role.WALLET) ->
                 merchantMatch && issuerMatch(packageName, content, existing)
-            // Mismo canal PayPal: con evidencia de comercio se exige
-            // coincidencia; sin evidencia en ninguna parte vale canal +
-            // candidato único (pago a plan sin comercio nominal).
-            setOf(Role.PAYPAL, Role.GMAIL) -> merchantMatch || evidenceFree
-            // Banco↔PayPal/Gmail: la evidencia del canal la aporta el
-            // lado bancario; con comercio identificable se exige match.
-            else -> merchantMatch || (
-                evidenceFree && bankSidePaypalEvidence(
-                    newRole, content, oldRole, existing
-                )
-            )
+            // Toda pareja PayPal/Gmail exige corroboración de comercio:
+            // canal compartido + importe + cercanía + candidato único NO
+            // son identidad de transacción. Sin evidencia de comercio
+            // real en alguna parte se conservan movimientos separados.
+            else -> merchantMatch
         }
     }
 
@@ -488,16 +478,6 @@ object PaymentCapture {
         val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
         val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
         return newIssuer != null && newIssuer == oldIssuer
-    }
-
-    /** PayPal evidenciado por el lado bancario de la pareja. */
-    private fun bankSidePaypalEvidence(
-        newRole: Role, content: String, oldRole: Role, existing: ExpenseEntity
-    ): Boolean = when {
-        newRole == Role.BANK ->
-            content.contains("paypal", ignoreCase = true)
-        oldRole == Role.BANK -> existing.paypalEvidence()
-        else -> false
     }
 
     private fun ExpenseEntity.paypalEvidence() = payMethod == "PayPal" ||
@@ -581,12 +561,33 @@ object PaymentCapture {
 
     // ---------- Corroboración de comercio ----------
 
-    /** Tokens genéricos que no aportan identidad (D5). */
+    /**
+     * Tokens que nunca aportan identidad (D5 + auditoría ronda final):
+     * vocabulario genérico de pago Y vocabulario de plantilla de las
+     * notificaciones ("paga", "plazos", "procesando", "completado"...).
+     * Dos correos PayPal de cuotas distintas comparten casi toda su
+     * redacción — esas palabras no son el comercio.
+     */
     private val genericTokens = setOf(
+        // Marcas de tarjeta / canal / intermediario
         "visa", "card", "tarjeta", "mastercard", "paypal", "google",
-        "apple", "bizum", "compra", "pago", "con", "por", "los", "las",
+        "apple", "bizum", "tienda",
+        // Monedas
         "eur", "euro", "euros", "usd", "gbp", "dollar", "dollars",
-        "libra", "libras", "tienda"
+        "libra", "libras",
+        // Verbos y plantilla de transacción (ES)
+        "compra", "pago", "paga", "plazo", "plazos", "plan",
+        "procesando", "procesado", "procesar", "completado",
+        "realizado", "enviado", "enviaste", "recibido", "cargo",
+        "cargos", "cargado", "cargara", "adeudo", "proximo", "proxima",
+        "correspondiente", "siguiente", "camino", "cuenta", "saldo",
+        "vencimiento", "disponible", "comprar", "pagar", "has", "tu",
+        "tus", "con", "por", "para", "los", "las", "del", "una",
+        "total", "descuento", "gratis", "oferta", "movimiento",
+        // Verbos y plantilla de transacción (EN)
+        "payment", "purchase", "completed", "processing", "processed",
+        "pending", "installment", "installments", "sent", "received",
+        "transaction", "you", "your", "the", "and", "for", "with"
     )
 
     private fun normalize(s: String): String =
@@ -617,9 +618,33 @@ object PaymentCapture {
             ?.toSet()
             ?: emptySet()
 
-    /** Identidad comparable de un lado: comercio extraído + tokens en mayúsculas. */
+    /**
+     * Nombre propio tras conector ("a TEMU", "a Temu", "at Temu",
+     * "en Mercadona"): insensible a mayúsculas — "temu", "Temu" y "TEMU"
+     * aportan la misma evidencia. El token debe pasar el filtro de
+     * vocabulario de plantilla, así "a plazos" o "de PayPal" no cuentan.
+     */
+    private val properMerchantRegex = Regex(
+        """(?:a|at|to|en|para|from|de)\s+([\p{L}][\p{L}0-9.&\-']{2,39})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun properMerchantTokens(text: String?): Set<String> =
+        text?.let {
+            properMerchantRegex.findAll(it)
+                .map { m -> m.groupValues[1] }
+                .flatMap { g -> significantTokens(g) }
+                .toSet()
+        } ?: emptySet()
+
+    /**
+     * Identidad comparable de un lado: comercio extraído, tokens en
+     * mayúsculas y nombres propios tras conector — nunca vocabulario
+     * de plantilla de notificación.
+     */
     private fun identityTokens(merchant: String?, text: String?): Set<String> =
-        significantTokens(merchant) + merchantishTokens(text)
+        significantTokens(merchant) + merchantishTokens(text) +
+            properMerchantTokens(text)
 
     /**
      * Corroboración: un identificador de comercio de un lado aparece en
