@@ -179,34 +179,19 @@ object InstallmentPlans {
     }
 
     /**
-     * Limpieza de pendientes duplicados: mismo plan y número repetido,
-     * o el mismo cobro abierto desde planes distintos (mismo comercio,
-     * importe y número a menos de una semana de distancia). En el
-     * segundo caso se conserva la fecha más tardía, la del día ancla.
+     * Limpieza de pendientes duplicados: solo dentro del MISMO plan
+     * (mismo planId y número repetido). Nunca se borran pendientes por
+     * similitud entre planes distintos — dos planes legítimos pueden
+     * compartir comercio, importe, moneda, número y fecha y aun así
+     * ser cargos diferentes; decidir eso es DEDUP-01c.
      */
     suspend fun dedupePending(db: SpentIADatabase) {
         db.installmentDao().deleteOrphanPending()
         db.installmentDao().resyncPendingFromPlans()
         val pending = db.installmentDao().getPending()
-        val dupes = mutableSetOf<Long>()
-        pending.groupBy { it.planId to it.number }.values.forEach { group ->
-            group.sortedBy { it.id }.drop(1).forEach { dupes += it.id }
-        }
-        pending.filter { it.id !in dupes }
-            .groupBy {
-                Triple(it.merchant?.trim()?.lowercase(), it.amountCents, it.number)
-            }
-            .values.forEach { group ->
-                group.sortedBy { it.dueDate }.forEach { item ->
-                    if (item.id in dupes) return@forEach
-                    val sameCharge = group.any {
-                        it.id != item.id && it.id !in dupes &&
-                            abs(it.dueDate - item.dueDate) <= 7 * DAY_MS
-                    }
-                    if (sameCharge) dupes += item.id
-                }
-            }
-        dupes.forEach { db.installmentDao().deleteById(it) }
+        pending.groupBy { it.planId to it.number }.values
+            .flatMap { group -> group.sortedBy { it.id }.drop(1) }
+            .forEach { db.installmentDao().deleteById(it.id) }
     }
 
     /** Enlaza un gasto nuevo (capturado o a mano) con su plazo pendiente. */
