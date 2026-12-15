@@ -162,9 +162,12 @@ object MoneyParser {
 
         val units = intDigits.toLongOrNull() ?: return Result.OutOfRange
         if (units > (Long.MAX_VALUE - 99) / 100) return Result.OutOfRange
-        if (units > maxUnits) return Result.OutOfRange
         val dec = if (decDigits.isEmpty()) 0L else decDigits.padEnd(2, '0').toLong()
-        return Result.Valid(units * 100 + dec)
+        // El límite se aplica al importe completo en céntimos:
+        // 1.000.000,00 válido; 1.000.000,01 -> OutOfRange.
+        val cents = units * 100 + dec
+        if (cents > maxUnits * 100) return Result.OutOfRange
+        return Result.Valid(cents)
     }
 
     /** Every separator in [s] must be [sep] between 3-digit groups. */

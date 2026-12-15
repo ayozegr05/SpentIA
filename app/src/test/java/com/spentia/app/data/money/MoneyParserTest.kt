@@ -157,6 +157,15 @@ class MoneyParserTest {
             MoneyParser.Result.OutOfRange,
             MoneyParser.parse("1.000.001,00", EUROPEAN)
         )
+        // El límite incluye los decimales: 1.000.000,01 ya se pasa
+        assertEquals(
+            MoneyParser.Result.OutOfRange,
+            MoneyParser.parse("1.000.000,01", EUROPEAN)
+        )
+        assertEquals(
+            MoneyParser.Result.OutOfRange,
+            MoneyParser.parse("1,000,000.01", US)
+        )
         assertEquals(
             MoneyParser.Result.OutOfRange,
             MoneyParser.parseTransactionAmount("1000001")
