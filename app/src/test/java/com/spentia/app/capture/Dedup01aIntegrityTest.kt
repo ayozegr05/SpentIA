@@ -624,6 +624,65 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
+    fun `stored unverified merchant cannot establish paypal identity`() = runBlocking {
+        // Escenario exacto de Codex: el cargo real queda con merchant
+        // "PayPal en proceso" por la extracción de conectores; el correo
+        // independiente posterior NO puede apoyarse en ese valor.
+        val b = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal en proceso"
+        )
+        assertTrue(b is PaymentCapture.CaptureResult.Inserted)
+        val m = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Tu pago de 13,69 € está en proceso"
+        )
+        assertTrue(m is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `legacy row with wrongly extracted merchant stays separate`() = runBlocking {
+        // Fila antigua cuyo merchant quedó como "proceso": ese valor
+        // almacenado no es evidencia de transacción.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "proceso",
+                categoryId = null, sourcePackage = openbank,
+                rawText = "Cargo de 13,69 EUR de PayPal en proceso",
+                payMethod = "PayPal", seenSources = openbank
+            )
+        )
+        val r = process(
+            gmail, title = "servicio@paypal.es",
+            text = "Tu pago de 13,69 € está en proceso"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `user edited merchant cannot establish paypal identity`() = runBlocking {
+        // El usuario editó el comercio del provisional a "proceso":
+        // un cargo independiente con la misma palabra no reconcilia.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1369, currency = "EUR", merchant = "proceso",
+                categoryId = null, sourcePackage = gmail,
+                rawText = "Tu pago de 13,69 € EUR está en proceso",
+                timestamp = System.currentTimeMillis() - 5 * 86_400_000L,
+                payMethod = "PayPal", seenSources = gmail
+            )
+        )
+        val r = process(
+            openbank,
+            text = "Cargo de 13,69 EUR de PayPal en proceso"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
     fun `status wording en proceso stays separate reverse order`() = runBlocking {
         // Cargo primero, correo después: el correo no se descarta
         // apoyándose en "en proceso" compartido.

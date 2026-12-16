@@ -357,16 +357,14 @@ object PaymentCapture {
             // Evidencia de comercio: si el correo nombra un comercio,
             // solo un cargo que también lo evidencia cuenta como registro
             // — "PayPal" es el canal, no la transacción.
-            val mailIds = identityTokens(null, content)
+            val mailIds = paypalEvidenceTokens(content)
             val registered = db.expenseDao().findRecentFromOtherSources(since, GMAIL_PKG)
                 .filter {
                     it.sameCharge() && it.paypalEvidence() &&
                         roleOf(it.sourcePackage) == Role.BANK &&
                         GMAIL_PKG !in seenSourcesOf(it) &&
                         mailIds.isNotEmpty() && mailIds.any { id ->
-                            id in significantTokens(
-                                listOfNotNull(it.merchant, it.rawText).joinToString(" ")
-                            )
+                            id in paypalEvidenceTokens(it.rawText)
                         }
                 }
             // Solo un único cargo PayPal corroborado prueba que el banco
@@ -390,12 +388,13 @@ object PaymentCapture {
         // Un único provisional plausible o ninguno: con varios candidatos
         // no se absorbe nunca el equivocado (movimiento separado).
         val provisional = provisionals.singleOrNull() ?: return null
-        // El provisional DEBE aportar evidencia de comercio y el cargo
-        // corroborarla: canal + importe + cercanía nunca prueban la
-        // transacción (dos cuotas sin comercio nominal quedan separadas).
-        val provIds = identityTokens(provisional.merchant, provisional.rawText)
+        // El provisional DEBE aportar evidencia de comercio delimitada
+        // en su propio payload y el cargo corroborarla igual: el merchant
+        // almacenado no cuenta, y canal + importe + cercanía nunca
+        // prueban la transacción.
+        val provIds = paypalEvidenceTokens(provisional.rawText)
         if (provIds.isEmpty() ||
-            provIds.none { it in significantTokens(content) }
+            provIds.none { it in paypalEvidenceTokens(content) }
         ) return null
         // La app de PayPal tampoco es el banco: el gasto sigue provisional
         // hasta que llegue el cargo real.
@@ -455,19 +454,34 @@ object PaymentCapture {
         existing: ExpenseEntity
     ): Boolean {
         val oldRole = roleOf(existing.sourcePackage)
-        val merchantMatch = merchantCorroborated(content, newMerchant, existing)
-        return when (setOf(newRole, oldRole)) {
-            // Wallet solo prueba identidad cuando la tarjeta subyacente
-            // es identificable y coincide con el banco del cargo
-            // ("con Trade Republic Visa Card"); sin emisor no hay fusión.
-            setOf(Role.BANK, Role.WALLET) ->
-                merchantMatch && issuerMatch(packageName, content, existing)
-            // Toda pareja PayPal/Gmail exige corroboración de comercio:
-            // canal compartido + importe + cercanía + candidato único NO
-            // son identidad de transacción. Sin evidencia de comercio
-            // real en alguna parte se conservan movimientos separados.
-            else -> merchantMatch
-        }
+        // Toda ruta que toca PayPal/Gmail exige evidencia de comercio de
+        // campos delimitados del payload original: el merchant guardado
+        // (extraído, editado o legacy), tokens en mayúsculas sueltos y
+        // palabras de plantilla NUNCA son identidad de transacción.
+        if (newRole == Role.PAYPAL || newRole == Role.GMAIL ||
+            oldRole == Role.PAYPAL || oldRole == Role.GMAIL
+        ) return paypalCorroborated(content, existing)
+        // Wallet solo prueba identidad cuando la tarjeta subyacente
+        // es identificable y coincide con el banco del cargo
+        // ("con Trade Republic Visa Card"); sin emisor no hay fusión.
+        return merchantCorroborated(content, newMerchant, existing) &&
+            issuerMatch(packageName, content, existing)
+    }
+
+    /**
+     * Corroboración estricta para rutas PayPal: ambas partes deben
+     * aportar el mismo comercio extraído de un campo delimitado del
+     * payload ("compra en X —", "pago de N a X", "de X con PayPal").
+     * Sin evidencia compatible en los dos lados no hay reconciliación.
+     */
+    private fun paypalCorroborated(
+        content: String,
+        existing: ExpenseEntity
+    ): Boolean {
+        val newIds = paypalEvidenceTokens(content)
+        if (newIds.isEmpty()) return false
+        val oldIds = paypalEvidenceTokens(existing.rawText)
+        return newIds.any { it in oldIds }
     }
 
     /**
@@ -624,13 +638,16 @@ object PaymentCapture {
             ?: emptySet()
 
     /**
-     * Comercio del correo de PayPal: formato reconocido "un pago de
-     * <importe> a <comercio>" — el comercio va delimitado al final tras
-     * "a". Cualquier otra redacción no aporta evidencia de comercio
-     * (formato no soportado -> movimiento separado, nunca se adivina).
+     * Comercio del correo de PayPal: formato reconocido
+     * "un pago de <importe> <moneda> a|en <comercio>" — el comercio va
+     * delimitado por la cláusula de importe al final. "está en proceso"
+     * o "en camino" no encajan: no aportan evidencia (formato no
+     * soportado -> movimiento separado, nunca se adivina).
      */
     private val paypalMailMerchantRegex = Regex(
-        """\ba\s+([\p{L}][\p{L}0-9.&\-' ]{1,40})\.?\s*$""",
+        """(?:pago|compra)\s+de\s+[\d.,]+""" +
+            """(?:\s*(?:€|eur(?:os)?|usd|\$|gbp|£)){0,2}""" +
+            """\s+(?:a|en|at|to)\s+([\p{L}][\p{L}.&\-' ]{1,40})\.?\s*$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -641,11 +658,37 @@ object PaymentCapture {
                 ?.trim()?.take(40)
 
     /**
-     * Evidencia de comercio SOLO de formatos de transacción reconocidos
-     * y campos delimitados: "compra en X —" (app PayPal) y
-     * "pago de <importe> a X" (correo). Palabras tras conectores
-     * genéricos ("en proceso", "en curso", "en camino") no son comercio
-     * — la normalización es insensible a mayúsculas ("temu" = "TEMU").
+     * Comercio delimitado en un cargo PayPal del banco:
+     * "Cargo de N EUR de MERCADONA con PayPal" — el cierre "con PayPal"
+     * hace el campo inequívoco. "de PayPal en proceso" no aporta nada.
+     */
+    private val paypalChargeMerchantRegex = Regex(
+        """\b(?:de|en|in)\s+([\p{L}][\p{L}.&\-' ]{1,40}?)\s+con\s+paypal\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Evidencia de transacción para rutas PayPal: SOLO campos
+     * delimitados reconocidos del payload original —
+     * "compra en X —" (app), "pago de <importe> a X" (correo) y
+     * "de X con PayPal" (cargo). El merchant almacenado, mayúsculas
+     * sueltas y palabras de plantilla/estado no son evidencia.
+     */
+    private fun paypalEvidenceTokens(text: String?): Set<String> =
+        text?.let {
+            listOfNotNull(
+                paypalMerchantRegex.find(it)?.groupValues?.get(1),
+                paypalMailMerchantRegex.find(it)?.groupValues?.get(1),
+                paypalChargeMerchantRegex.find(it)?.groupValues?.get(1)
+            ).flatMap { g -> significantTokens(g) }.toSet()
+        } ?: emptySet()
+
+    /**
+     * Evidencia de comercio de formatos reconocidos para el matcher
+     * general (banco/intermediario): "compra en X —" y
+     * "pago de <importe> a X". Palabras tras conectores genéricos
+     * ("en proceso", "en curso", "en camino") no son comercio — la
+     * normalización es insensible a mayúsculas ("temu" = "TEMU").
      */
     private fun formatMerchantTokens(text: String?): Set<String> =
         text?.let {
@@ -656,9 +699,10 @@ object PaymentCapture {
         } ?: emptySet()
 
     /**
-     * Identidad comparable de un lado: comercio extraído, tokens en
-     * mayúsculas y comercio de formatos reconocidos — nunca vocabulario
-     * de plantilla de notificación ni palabras de estado.
+     * Identidad comparable de un lado (matcher general banco/Wallet):
+     * comercio extraído, tokens en mayúsculas y comercio de formatos
+     * reconocidos — nunca vocabulario de plantilla de notificación ni
+     * palabras de estado. Las rutas PayPal usan [paypalEvidenceTokens].
      */
     private fun identityTokens(merchant: String?, text: String?): Set<String> =
         significantTokens(merchant) + merchantishTokens(text) +
