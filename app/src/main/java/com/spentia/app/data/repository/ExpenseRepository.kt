@@ -50,17 +50,31 @@ class ExpenseRepository @Inject constructor(private val dao: ExpenseDao) {
      */
     suspend fun update(expense: ExpenseEntity) {
         val stored = dao.getById(expense.id)
-        val identityChanged = stored != null && (
-            stored.amountCents != expense.amountCents ||
-                stored.currency != expense.currency ||
+        // Un formulario abierto antes de una liquidación/liberación trae
+        // importe y estado obsoletos: el ciclo de vida ganó — se conserva
+        // importe definitivo, estado y evidencia, y se aplican solo los
+        // campos editables (nota, categoría, viaje...). Una divergencia
+        // de chargeState nunca viene del formulario (no se edita ahí).
+        val lifecycleMoved = stored != null &&
+            stored.chargeState != expense.chargeState
+        val effective = if (lifecycleMoved) expense.copy(
+            amountCents = stored!!.amountCents,
+            currency = stored.currency,
+            rawText = stored.rawText,
+            chargeState = stored.chargeState
+        ) else expense
+        val identityChanged = stored != null && !lifecycleMoved && (
+            stored.amountCents != effective.amountCents ||
+                stored.currency != effective.currency ||
                 stored.merchant?.trim()?.lowercase() !=
-                    expense.merchant?.trim()?.lowercase() ||
-                stored.sourcePackage != expense.sourcePackage
+                    effective.merchant?.trim()?.lowercase() ||
+                stored.sourcePackage != effective.sourcePackage
             )
         dao.update(
-            expense.copy(
-                merchant = expense.merchant?.trim()?.ifBlank { null },
-                userEdited = expense.userEdited || identityChanged
+            effective.copy(
+                merchant = effective.merchant?.trim()?.ifBlank { null },
+                userEdited = effective.userEdited || stored?.userEdited == true ||
+                    identityChanged
             )
         )
     }

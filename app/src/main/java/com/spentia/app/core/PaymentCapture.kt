@@ -294,7 +294,12 @@ object PaymentCapture {
         // PayPal/Gmail NO absorben: su reconciliación automática está
         // desactivada hasta DEDUP-01c — cada notificación genera su
         // propio movimiento (posible duplicado > gasto perdido).
-        if (expense.type != ExpenseType.INCOME && !paypalLike) {
+        // Una notificación que ES una retención probable (patrón
+        // registrado: TR + Plenergy + 150 EUR) nunca entra en las rutas
+        // de cuotas — ni absorbe una cuota confirmada ni se fusiona con
+        // movimientos vinculados a un plan (DEDUP-01b, auditoría §4).
+        val probableHold = HoldPatterns.matchesDeep(expense) != null
+        if (expense.type != ExpenseType.INCOME && !paypalLike && !probableHold) {
             InstallmentPlans.absorbIntoConfirmed(
                 db, packageName, content, parsed.cents, parsed.currency
             )?.let {
@@ -321,7 +326,11 @@ object PaymentCapture {
                 // que ya representa a OTRO banco (los bancos son
                 // instituciones independientes — no solo sourcePackage).
                 !(roleOf(packageName) == Role.BANK && seenSourcesOf(it)
-                    .any { s -> roleOf(s) == Role.BANK && s != packageName })
+                    .any { s -> roleOf(s) == Role.BANK && s != packageName }) &&
+                // La retención probable no se fusiona con movimientos
+                // vinculados a un plan de plazos — el cargo es una
+                // preautorización independiente, no la cuota.
+                !(probableHold && it.installmentPlanId != null)
         }
         val corroborated = plausible.filter {
             corroboratedFor(packageName, content, expense.merchant, it)
@@ -406,8 +415,9 @@ object PaymentCapture {
                 val p = HoldPatterns.matchesDeep(e)
                 e.type != ExpenseType.INCOME && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
+                    e.currency == parsed.currency &&
                     parsed.cents > 0 && parsed.cents < e.amountCents &&
-                    now - e.timestamp <= p.windowMs
+                    now - e.timestamp in 0..p.windowMs
             }
         val hold = candidates.singleOrNull() ?: return null to
             if (candidates.isEmpty()) {
@@ -442,8 +452,9 @@ object PaymentCapture {
                 val p = HoldPatterns.matchesDeep(e)
                 e.type != ExpenseType.INCOME && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
+                    e.currency == parsed.currency &&
                     e.amountCents == parsed.cents &&
-                    now - e.timestamp <= p.windowMs
+                    now - e.timestamp in 0..p.windowMs
             }
         if (candidates.size != 1) {
             return CaptureResult.Discarded(

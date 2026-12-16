@@ -373,6 +373,156 @@ class Dedup01bIntegrityTest {
         assertEquals(1, all.count { it.chargeState == null })
     }
 
+    // ---------- Audit round 2: currency, chronology, installments ----------
+
+    @Test
+    fun `adjustment in a different currency never settles the hold`() = runBlocking {
+        process(bank, text = holdText)
+        val r = process(bank, text = "Tu pago se ha ajustado a 38,03 $.")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        val hold = all.single { it.chargeState == ChargeState.PENDING }
+        assertEquals(15000L, hold.amountCents)
+        assertEquals("EUR", hold.currency)
+    }
+
+    @Test
+    fun `release in a different currency never releases the hold`() = runBlocking {
+        process(bank, text = holdText)
+        val r = process(bank, text = "Se ha cancelado el cargo de 150,00 $")
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        val e = allExpenses().single()
+        assertEquals(ChargeState.PENDING, e.chargeState)
+        assertEquals(15000L, e.amountCents)
+    }
+
+    @Test
+    fun `adjustment predating the hold is never associated`() = runBlocking {
+        process(bank, text = holdText)
+        val hold = allExpenses().single()
+        // Retención con fecha 5 min en el futuro: un ajuste "ahora" es
+        // cronológicamente anterior — fuera de la ventana por abajo.
+        update(hold.copy(
+            timestamp = System.currentTimeMillis() + 5L * 60 * 1000
+        ))
+        val r = process(bank, text = adjustText)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        assertEquals(15000L, all.single { it.chargeState == ChargeState.PENDING }.amountCents)
+    }
+
+    private suspend fun seedConfirmedCuota(amountCents: Long = 15000): Long {
+        val id = db.expenseDao().insert(
+            com.spentia.app.data.local.entity.ExpenseEntity(
+                amountCents = amountCents,
+                currency = "EUR",
+                merchant = "Cuota tarjeta",
+                categoryId = null,
+                sourcePackage = com.spentia.app.core.InstallmentPlans.CONFIRMED_SOURCE,
+                rawText = null,
+                payMethod = "PayPal",
+                installmentPlanId = 777L,
+                installmentNo = 1,
+                installmentTotal = 3
+            )
+        )
+        return id
+    }
+
+    @Test
+    fun `hold notification is never absorbed into a confirmed installment`() = runBlocking {
+        val cuotaId = seedConfirmedCuota()
+        val cuotaBefore = db.expenseDao().getById(cuotaId)!!
+
+        val r = process(bank, text = holdText)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+
+        // El movimiento del plan queda íntegramente intacto.
+        assertEquals(cuotaBefore, db.expenseDao().getById(cuotaId))
+        val hold = allExpenses().single { it.id != cuotaId }
+        assertEquals(ChargeState.PENDING, hold.chargeState)
+    }
+
+    @Test
+    fun `wallet twin merged into cuota does not swallow the tr hold`() = runBlocking {
+        val cuotaId = seedConfirmedCuota()
+        // Wallet llega primero y se absorbe legítimamente en la cuota
+        // confirmada (mismo importe). La retención TR posterior NO debe
+        // fusionarse con el movimiento del plan.
+        process(wallet, text = "CUOTA TARJETA 150,00 € con Trade Republic Visa Card")
+        val cuotaAfterWallet = db.expenseDao().getById(cuotaId)!!
+
+        val r = process(bank, text = holdText)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ChargeState.PENDING, allExpenses().single { it.id != cuotaId }.chargeState)
+        assertEquals(cuotaAfterWallet, db.expenseDao().getById(cuotaId))
+        assertEquals(777L, db.expenseDao().getById(cuotaId)!!.installmentPlanId)
+
+        // La liquidación produce un único gasto de la retención.
+        val a = process(bank, text = adjustText)
+        assertTrue(a is PaymentCapture.CaptureResult.Adjusted)
+        assertEquals(2, allExpenses().size)
+        assertEquals(3803L, allExpenses().single { it.id != cuotaId }.amountCents)
+    }
+
+    // ---------- Audit round 2: stale edits, budgets ----------
+
+    @Test
+    fun `stale form save preserves settled amount and state`() = runBlocking {
+        process(bank, text = holdText)
+        val snapshot = allExpenses().single() // abierto antes del ajuste
+        process(bank, text = adjustText)      // liquidación: 3803, settled
+
+        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao())
+        repo.update(snapshot.copy(note = "nota del usuario"))
+
+        val e = allExpenses().single()
+        assertEquals(3803L, e.amountCents)
+        assertNull(e.chargeState)
+        assertEquals("nota del usuario", e.note)
+    }
+
+    @Test
+    fun `stale form save preserves released state`() = runBlocking {
+        process(bank, text = holdText)
+        val snapshot = allExpenses().single()
+        process(bank, text = releaseText) // RELEASED tras abrir el formulario
+
+        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao())
+        repo.update(snapshot.copy(note = "nota"))
+
+        val e = allExpenses().single()
+        assertEquals(15000L, e.amountCents)
+        assertEquals(ChargeState.RELEASED, e.chargeState)
+    }
+
+    @Test
+    fun `pending hold never counts in budget category totals`() = runBlocking {
+        val catId = db.categoryDao().insert(
+            com.spentia.app.data.local.entity.CategoryEntity(
+                name = "Gasolina", icon = "car", colorHex = "#00FF00",
+                budgetCents = 10000
+            )
+        )
+        process(bank, text = holdText)
+        val hold = allExpenses().single()
+        update(hold.copy(categoryId = catId))
+
+        val now = System.currentTimeMillis()
+        val total = db.expenseDao().sumCategoryBetween(
+            catId, now - 3_600_000, now + 3_600_000
+        )
+        assertEquals(0L, total)
+
+        process(bank, text = adjustText)
+        val settled = db.expenseDao().sumCategoryBetween(
+            catId, now - 3_600_000, now + 3_600_000
+        )
+        assertEquals(3803L, settled)
+    }
+
     @Test
     fun `unknown chargeState in a backup is rejected`() = runBlocking {
         process(bank, text = holdText)

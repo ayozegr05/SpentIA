@@ -84,7 +84,14 @@ class PaymentNotificationListener : NotificationListenerService() {
             when (result) {
                 is PaymentCapture.CaptureResult.Inserted -> {
                     CaptureNotifier.notify(applicationContext, result.expense)
-                    BudgetAlerts.checkAndNotify(applicationContext, db, result.expense)
+                    // Una retención PENDING no es gasto definitivo: la
+                    // alerta de presupuesto se evalúa al liquidar, con
+                    // el importe final (DEDUP-01b, auditoría §6).
+                    if (result.expense.chargeState == null) {
+                        BudgetAlerts.checkAndNotify(
+                            applicationContext, db, result.expense
+                        )
+                    }
                     SpentIAWidget.updateAll(applicationContext)
                     NotificationLogger.setResult(
                         applicationContext, logId,
@@ -96,6 +103,9 @@ class PaymentNotificationListener : NotificationListenerService() {
                 // nueva alerta (DEDUP-01b).
                 is PaymentCapture.CaptureResult.Adjusted -> {
                     CaptureNotifier.updateAdjusted(applicationContext, result.expense)
+                    BudgetAlerts.checkAndNotify(
+                        applicationContext, db, result.expense
+                    )
                     SpentIAWidget.updateAll(applicationContext)
                     NotificationLogger.setResult(applicationContext, logId, summary)
                 }
