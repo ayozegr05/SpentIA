@@ -38,4 +38,6 @@ object CaptureOutcome {
     const val INSERTED = "inserted"
     const val MERGED = "merged"
     const val DISCARDED = "discarded"
+    const val ADJUSTED = "adjusted"
+    const val RELEASED = "released"
 }

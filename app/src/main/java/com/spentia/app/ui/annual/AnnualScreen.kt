@@ -47,6 +47,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.ui.components.CategoryDonut
@@ -110,7 +111,7 @@ class AnnualViewModel @Inject constructor(
         val catMap = cats.associateBy { it.id }
         fun ExpenseEntity.date() = Instant.ofEpochMilli(timestamp).atZone(zone)
         val inYear = all.filter { it.date().year == year }
-        val expenses = inYear.filter { it.type != "INCOME" }
+        val expenses = inYear.filter { it.countsInTotals() }
 
         // Neto por categoría: las devoluciones restan de su gasto; las
         // categorías de ingresos (Nómina) se muestran por lo cobrado.
@@ -118,7 +119,7 @@ class AnnualViewModel @Inject constructor(
             val cat = catMap[id] ?: return@mapNotNull null
             CategoryYear(
                 category = cat,
-                spentCents = list.filter { it.type != "INCOME" }.sumOf { it.amountCents },
+                spentCents = list.filter { it.countsInTotals() }.sumOf { it.amountCents },
                 incomeCents = list.filter { it.type == "INCOME" }.sumOf { it.amountCents }
             )
         }.filter { it.netCents != 0L }
@@ -129,7 +130,10 @@ class AnnualViewModel @Inject constructor(
         if (sel == null) {
             expenses.forEach { months[it.date().monthValue - 1] += it.amountCents }
         } else {
-            inYear.filter { it.categoryId == selId }.forEach {
+            inYear.filter {
+                it.categoryId == selId &&
+                    (it.type == "INCOME" || it.countsInTotals())
+            }.forEach {
                 val income = if (it.type == "INCOME") it.amountCents else -it.amountCents
                 months[it.date().monthValue - 1] += if (sel.isIncome) income else -income
             }

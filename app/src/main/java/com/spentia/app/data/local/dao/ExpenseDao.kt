@@ -51,10 +51,19 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses WHERE timestamp BETWEEN :from AND :to ORDER BY timestamp DESC")
     suspend fun getBetween(from: Long, to: Long): List<ExpenseEntity>
 
-    @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE timestamp BETWEEN :from AND :to")
+    // Los totales solo cuentan movimientos definitivos (chargeState
+    // NULL): las retenciones PENDING y los cargos RELEASED no son
+    // gasto real (DEDUP-01b).
+    @Query(
+        "SELECT COALESCE(SUM(amountCents), 0) FROM expenses " +
+            "WHERE timestamp BETWEEN :from AND :to AND chargeState IS NULL"
+    )
     fun observeTotalCentsBetween(from: Long, to: Long): Flow<Long>
 
-    @Query("SELECT COUNT(*) FROM expenses WHERE timestamp BETWEEN :from AND :to")
+    @Query(
+        "SELECT COUNT(*) FROM expenses WHERE timestamp BETWEEN :from AND :to " +
+            "AND chargeState IS NULL"
+    )
     fun observeCountBetween(from: Long, to: Long): Flow<Int>
 
     @Query("UPDATE expenses SET categoryId = NULL WHERE categoryId = :categoryId")
@@ -69,7 +78,11 @@ interface ExpenseDao {
     )
     suspend fun recategorizeByKeyword(keyword: String, categoryId: Long): Int
 
-    @Query("SELECT COALESCE(SUM(amountCents), 0) FROM expenses WHERE categoryId = :categoryId AND timestamp BETWEEN :from AND :to")
+    @Query(
+        "SELECT COALESCE(SUM(amountCents), 0) FROM expenses " +
+            "WHERE categoryId = :categoryId AND timestamp BETWEEN :from AND :to " +
+            "AND chargeState IS NULL"
+    )
     suspend fun sumCategoryBetween(categoryId: Long, from: Long, to: Long): Long
 
     @Query(
@@ -82,6 +95,20 @@ interface ExpenseDao {
 
     @Query("SELECT * FROM expenses WHERE sourcePackage = :pkg AND timestamp >= :since")
     suspend fun getBySourceSince(pkg: String, since: Long): List<ExpenseEntity>
+
+    /** Retenciones identificadas sin resolver de una fuente (DEDUP-01b). */
+    @Query(
+        "SELECT * FROM expenses WHERE sourcePackage = :pkg " +
+            "AND chargeState = 'PENDING'"
+    )
+    suspend fun findPendingHolds(pkg: String): List<ExpenseEntity>
+
+    /** Promoción de retenciones vencidas a liquidadas (timeout). */
+    @Query(
+        "UPDATE expenses SET chargeState = NULL " +
+            "WHERE chargeState = 'PENDING' AND timestamp < :before"
+    )
+    suspend fun settleStaleHolds(before: Long): Int
 
     @Query("SELECT * FROM expenses WHERE timestamp >= :since AND sourcePackage != :excludePkg")
     suspend fun findRecentFromOtherSources(since: Long, excludePkg: String): List<ExpenseEntity>

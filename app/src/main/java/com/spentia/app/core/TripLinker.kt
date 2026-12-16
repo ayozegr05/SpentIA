@@ -4,6 +4,7 @@ import com.spentia.app.data.analysis.RecurringDetector
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.local.entity.countsInTotals
 
 /**
  * Decide qué gastos cuentan para un viaje: solo el gasto discrecional de
@@ -78,7 +79,7 @@ object TripLinker {
 
     suspend fun recurringMerchants(db: SpentIADatabase): Set<String> =
         RecurringDetector.detect(
-            db.expenseDao().getAll().filter { it.type != "INCOME" }
+            db.expenseDao().getAll().filter { it.countsInTotals() }
         ).mapTo(mutableSetOf()) { it.merchant.trim().lowercase() }
 
     /**
@@ -114,7 +115,7 @@ object TripLinker {
     suspend fun backfill(db: SpentIADatabase, trip: TripEntity) {
         val expenses = db.expenseDao().getAll()
         val recurring = RecurringDetector.detect(
-            expenses.filter { it.type != "INCOME" }
+            expenses.filter { it.countsInTotals() }
         ).mapTo(mutableSetOf()) { it.merchant.trim().lowercase() }
         expenses
             .filter {

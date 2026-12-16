@@ -74,6 +74,10 @@ class PaymentNotificationListener : NotificationListenerService() {
                     "✓ capturado #${result.expense.id}"
                 is PaymentCapture.CaptureResult.Merged ->
                     "⇄ fusionado #${result.expense.id}"
+                is PaymentCapture.CaptureResult.Adjusted ->
+                    "↕ liquidado #${result.expense.id}"
+                is PaymentCapture.CaptureResult.Released ->
+                    "⊘ liberado #${result.expense.id}"
                 is PaymentCapture.CaptureResult.Discarded -> "✗ ${result.reason}"
                 PaymentCapture.CaptureResult.Replayed -> "↻ reenvío (ya procesado)"
             }
@@ -86,6 +90,19 @@ class PaymentNotificationListener : NotificationListenerService() {
                         applicationContext, logId,
                         "$summary · push #${result.expense.id}"
                     )
+                }
+                // Liquidación/liberación tras el commit de Room: la
+                // tarjeta del movimiento se actualiza o se retira, sin
+                // nueva alerta (DEDUP-01b).
+                is PaymentCapture.CaptureResult.Adjusted -> {
+                    CaptureNotifier.updateAdjusted(applicationContext, result.expense)
+                    SpentIAWidget.updateAll(applicationContext)
+                    NotificationLogger.setResult(applicationContext, logId, summary)
+                }
+                is PaymentCapture.CaptureResult.Released -> {
+                    CaptureNotifier.cancel(applicationContext, result.expense.id)
+                    SpentIAWidget.updateAll(applicationContext)
+                    NotificationLogger.setResult(applicationContext, logId, summary)
                 }
                 // Fusionado: el gasto ya existía (p.ej. Wallet + banco) y se
                 // enriqueció con la mejor fuente. Sin notificación duplicada.

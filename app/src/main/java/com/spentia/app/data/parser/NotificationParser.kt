@@ -211,6 +211,37 @@ object NotificationParser {
         classifyPaypalMessage(text) == PaypalClass.PLAN_TOTAL_AMBIGUOUS
 
     /**
+     * Ciclo de vida de un cargo bancario (DEDUP-01b). Solo frases
+     * delimitadas de formatos reconocidos — nunca se infiere por
+     * palabras sueltas:
+     *
+     * - [ADJUSTMENT]: liquidación de una retención previa con importe
+     *   distinto ("Tu pago se ha ajustado a 38,03 €").
+     * - [RELEASE]: liberación de una retención ("Se ha cancelado el
+     *   cargo de 150,00 €") — NUNCA es un ingreso ni un gasto nuevo.
+     * - [PURCHASE]: cualquier otro texto (flujo normal).
+     */
+    enum class BankMessageClass { PURCHASE, ADJUSTMENT, RELEASE }
+
+    private val adjustmentRegex = Regex(
+        """se ha ajustado a|ha sido ajustado a|adjusted to""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val releaseRegex = Regex(
+        """se ha cancelado (?:el|tu) (?:cargo|pago|autorizaci[óo]n)|""" +
+            """cargo cancelado|ha sido cancelad|""" +
+            """(?:was|has been) (?:reversed|released|cancelled)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun classifyBankMessage(text: String): BankMessageClass = when {
+        adjustmentRegex.containsMatchIn(text) -> BankMessageClass.ADJUSTMENT
+        releaseRegex.containsMatchIn(text) -> BankMessageClass.RELEASE
+        else -> BankMessageClass.PURCHASE
+    }
+
+    /**
      * Vocabulario de movimiento de dinero (ES/EN/DE): una notificación
      * con importe pero SIN ninguna de estas palabras casi seguro no es
      * una transacción — es marketing con cifras ("1.200 ETFs... 1€ de

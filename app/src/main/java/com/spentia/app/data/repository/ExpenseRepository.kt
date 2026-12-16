@@ -41,8 +41,29 @@ class ExpenseRepository @Inject constructor(private val dao: ExpenseDao) {
     suspend fun add(expense: ExpenseEntity): Long =
         dao.insert(expense.copy(merchant = expense.merchant?.trim()?.ifBlank { null }))
 
-    suspend fun update(expense: ExpenseEntity) =
-        dao.update(expense.copy(merchant = expense.merchant?.trim()?.ifBlank { null }))
+    /**
+     * Ruta de edición manual. Si cambia un campo que determina la
+     * identidad de una retención (importe, moneda, comercio o fuente)
+     * la fila queda marcada [ExpenseEntity.userEdited] y sale de la
+     * asociación automática de ajustes/liberaciones (DEDUP-01b).
+     * Categoría, nota y viaje no invalidan.
+     */
+    suspend fun update(expense: ExpenseEntity) {
+        val stored = dao.getById(expense.id)
+        val identityChanged = stored != null && (
+            stored.amountCents != expense.amountCents ||
+                stored.currency != expense.currency ||
+                stored.merchant?.trim()?.lowercase() !=
+                    expense.merchant?.trim()?.lowercase() ||
+                stored.sourcePackage != expense.sourcePackage
+            )
+        dao.update(
+            expense.copy(
+                merchant = expense.merchant?.trim()?.ifBlank { null },
+                userEdited = expense.userEdited || identityChanged
+            )
+        )
+    }
 
     suspend fun deleteById(id: Long) = dao.deleteById(id)
 

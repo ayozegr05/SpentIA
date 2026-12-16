@@ -196,7 +196,11 @@ object InstallmentPlans {
 
     /** Enlaza un gasto nuevo (capturado o a mano) con su plazo pendiente. */
     suspend fun linkIfMatches(db: SpentIADatabase, expense: ExpenseEntity): ExpenseEntity {
-        if (expense.installmentPlanId != null || expense.type == ExpenseType.INCOME) return expense
+        // Las retenciones PENDING y los cargos RELEASED no participan
+        // en la asociación de cuotas (DEDUP-01b).
+        if (expense.installmentPlanId != null || expense.chargeState != null ||
+            expense.type == ExpenseType.INCOME
+        ) return expense
         // Guarda DEDUP-01a: solo se enlaza con UN único pendiente
         // plausible. Con varios candidatos (dos planes con mismo importe
         // y fechas cercanas) no se elige el más cercano arbitrariamente
@@ -240,7 +244,8 @@ object InstallmentPlans {
         val confirmed = db.expenseDao()
             .getBySourceSince(CONFIRMED_SOURCE, now - MATCH_AFTER_MS - MATCH_BEFORE_MS)
             .filter {
-                abs(it.amountCents - cents) <= CENTS_TOLERANCE &&
+                it.chargeState == null &&
+                    abs(it.amountCents - cents) <= CENTS_TOLERANCE &&
                     it.currency == currency &&
                     now in (it.timestamp - MATCH_BEFORE_MS)..(it.timestamp + MATCH_AFTER_MS)
             }

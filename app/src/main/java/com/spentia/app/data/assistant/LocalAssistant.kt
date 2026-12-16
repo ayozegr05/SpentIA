@@ -2,6 +2,7 @@ package com.spentia.app.data.assistant
 
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.TripRepository
@@ -134,7 +135,7 @@ class LocalAssistant @Inject constructor(
         // distinguish reimbursements from other income, so it is
         // excluded from the totals entirely.
         val own = expenses.filter {
-            it.tripId == trip.id && it.type != ExpenseType.INCOME
+            it.tripId == trip.id && it.countsInTotals()
         }
         return AssistantAnswer.Trip(
             name = trip.name,
@@ -154,7 +155,7 @@ class LocalAssistant @Inject constructor(
         val rows = expenses
             .filter {
                 it.tripId != null &&
-                    it.type != ExpenseType.INCOME &&
+                    it.countsInTotals() &&
                     it.timestamp in from until to
             }
             .groupBy { it.tripId }
@@ -187,7 +188,10 @@ class LocalAssistant @Inject constructor(
         period: Period?
     ): AssistantAnswer {
         val own = expenses
-            .filter { it.merchant == merchant }
+            .filter {
+                it.merchant == merchant &&
+                    (it.type == ExpenseType.INCOME || it.countsInTotals())
+            }
             .let { list ->
                 if (period == null) list
                 else list.filter { it.timestamp in period.from until period.toExclusive }
@@ -328,7 +332,7 @@ class LocalAssistant @Inject constructor(
         LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
 
     private fun List<ExpenseEntity>.expenseCents(): Long =
-        filter { it.type != ExpenseType.INCOME }.sumOf { it.amountCents }
+        filter { it.countsInTotals() }.sumOf { it.amountCents }
 
     private fun List<ExpenseEntity>.incomeCents(): Long =
         filter { it.type == ExpenseType.INCOME }.sumOf { it.amountCents }

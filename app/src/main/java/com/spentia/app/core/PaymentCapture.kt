@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CaptureOutcome
+import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.parser.NotificationParser
@@ -80,6 +81,12 @@ object PaymentCapture {
         data class Inserted(val expense: ExpenseEntity) : CaptureResult()
         data class Merged(val expense: ExpenseEntity) : CaptureResult()
         data class Discarded(val reason: String) : CaptureResult()
+
+        /** Retención liquidada: el importe definitivo actualizó la fila. */
+        data class Adjusted(val expense: ExpenseEntity) : CaptureResult()
+
+        /** Retención liberada: la fila se conserva excluida de sumas. */
+        data class Released(val expense: ExpenseEntity) : CaptureResult()
 
         /** El evento (paquete + clave + postTime + contenido) ya fue procesado. */
         data object Replayed : CaptureResult()
@@ -203,6 +210,8 @@ object PaymentCapture {
                         outcome = when (result) {
                             is CaptureResult.Inserted -> CaptureOutcome.INSERTED
                             is CaptureResult.Merged -> CaptureOutcome.MERGED
+                            is CaptureResult.Adjusted -> CaptureOutcome.ADJUSTED
+                            is CaptureResult.Released -> CaptureOutcome.RELEASED
                             is CaptureResult.Discarded -> CaptureOutcome.DISCARDED
                             CaptureResult.Replayed -> CaptureOutcome.DISCARDED
                         },
@@ -210,6 +219,8 @@ object PaymentCapture {
                         expenseId = when (result) {
                             is CaptureResult.Inserted -> result.expense.id
                             is CaptureResult.Merged -> result.expense.id
+                            is CaptureResult.Adjusted -> result.expense.id
+                            is CaptureResult.Released -> result.expense.id
                             else -> null
                         }
                     )
@@ -232,6 +243,27 @@ object PaymentCapture {
         parsed: NotificationParser.ParsedAmount,
         paypalLike: Boolean
     ): Pair<CaptureResult, String?> {
+        // Ciclo de vida bancario (DEDUP-01b): solo fuentes bancarias y
+        // formatos reconocidos. RELEASE nunca crea ni muta por si solo;
+        // ADJUSTMENT solo actualiza una retención única compatible.
+        var adjustNote: String? = null
+        if (roleOf(packageName) == Role.BANK) {
+            when (NotificationParser.classifyBankMessage(content)) {
+                NotificationParser.BankMessageClass.RELEASE ->
+                    return applyRelease(db, packageName, parsed)
+                NotificationParser.BankMessageClass.ADJUSTMENT -> {
+                    val (adjusted, reason) = tryApplyAdjustment(
+                        db, packageName, parsed
+                    )
+                    if (adjusted != null) {
+                        return CaptureResult.Adjusted(adjusted) to null
+                    }
+                    adjustNote = reason
+                }
+                NotificationParser.BankMessageClass.PURCHASE -> Unit
+            }
+        }
+
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
 
@@ -249,6 +281,7 @@ object PaymentCapture {
             categoryId = rule?.categoryId,
             sourcePackage = packageName,
             rawText = content,
+            note = adjustNote,
             type = NotificationParser.detectDirection(content).name,
             payMethod = if (paypalLike ||
                 merchant.equals("PayPal", ignoreCase = true)
@@ -303,8 +336,18 @@ object PaymentCapture {
         val dup = corroborated.singleOrNull() ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca
             // descarte silencioso ni elección arbitraria del candidato.
-            val id = db.expenseDao().insert(expense)
-            var linked = InstallmentPlans.linkIfMatches(db, expense.copy(id = id))
+            // Patrón de retención reconocido (p.ej. Plenergy 150 € TR):
+            // probable preautorización — visible pero excluida del
+            // gasto definitivo hasta su liquidación (DEDUP-01b).
+            val marked = expense.copy(
+                chargeState =
+                    if (expense.type != ExpenseType.INCOME &&
+                        expense.installmentPlanId == null &&
+                        HoldPatterns.matchesDeep(expense) != null
+                    ) ChargeState.PENDING else null
+            )
+            val id = db.expenseDao().insert(marked)
+            var linked = InstallmentPlans.linkIfMatches(db, marked.copy(id = id))
             // Viaje activo: entra solo el gasto discrecional (fuera
             // ingresos, plazos, PayPal y recurrentes).
             TripLinker.autoTripId(db, linked)?.let { tripId ->
@@ -329,8 +372,91 @@ object PaymentCapture {
             rawText = if (better) content else dup.rawText,
             seenSources = appendSource(dup, packageName)
         )
-        if (merged != dup) db.expenseDao().update(merged)
-        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged)) to null
+        // La evidencia del banco que llega después (p.ej. el cargo TR de
+        // Plenergy fusionado con la compra de Wallet) puede convertir el
+        // movimiento en retención identificada. Una fila ya liberada o
+        // editada a mano no se remarca.
+        val marked = if (merged.chargeState == null && !merged.userEdited &&
+            merged.installmentPlanId == null &&
+            merged.type != ExpenseType.INCOME &&
+            HoldPatterns.matchesDeep(merged) != null
+        ) merged.copy(chargeState = ChargeState.PENDING) else merged
+        if (marked != dup) db.expenseDao().update(marked)
+        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to null
+    }
+
+    // ---------- Ciclo de vida de retenciones (DEDUP-01b) ----------
+
+    /**
+     * Liquidación de una retención: asocia solo con UNA retención
+     * PENDING compatible del mismo banco (patrón registrado, sin
+     * edición manual, sin vínculo a plazos, en ventana, importe
+     * positivo y decreciente). Sin identidad suficiente devuelve la
+     * razón honesta y el ajuste sigue su camino como movimiento
+     * propio — nunca se adivina ni se descarta un cargo real.
+     */
+    private suspend fun tryApplyAdjustment(
+        db: SpentIADatabase,
+        packageName: String,
+        parsed: NotificationParser.ParsedAmount
+    ): Pair<ExpenseEntity?, String?> {
+        val now = System.currentTimeMillis()
+        val candidates = db.expenseDao().findPendingHolds(packageName)
+            .filter { e ->
+                val p = HoldPatterns.matchesDeep(e)
+                e.type != ExpenseType.INCOME && !e.userEdited &&
+                    e.installmentPlanId == null && p != null &&
+                    parsed.cents > 0 && parsed.cents < e.amountCents &&
+                    now - e.timestamp <= p.windowMs
+            }
+        val hold = candidates.singleOrNull() ?: return null to
+            if (candidates.isEmpty()) {
+                "ajuste sin retención pendiente identificable"
+            } else {
+                "ajuste ambiguo: ${candidates.size} retenciones plausibles"
+            }
+        val settled = hold.copy(
+            amountCents = parsed.cents,
+            chargeState = null,
+            rawText = "${hold.rawText.orEmpty()} | ajustado a ${parsed.cents / 100.0} ${parsed.currency}"
+        )
+        db.expenseDao().update(settled)
+        return settled to null
+    }
+
+    /**
+     * Liberación de una retención: solo neutraliza UNA retención
+     * PENDING compatible del mismo banco (mismo patrón, importe
+     * exacto, en ventana, sin edición ni vínculo a plazos). En
+     * cualquier otro caso el evento queda como diagnóstico — NUNCA
+     * genera ingreso, gasto ni bloquea compras posteriores.
+     */
+    private suspend fun applyRelease(
+        db: SpentIADatabase,
+        packageName: String,
+        parsed: NotificationParser.ParsedAmount
+    ): Pair<CaptureResult, String?> {
+        val now = System.currentTimeMillis()
+        val candidates = db.expenseDao().findPendingHolds(packageName)
+            .filter { e ->
+                val p = HoldPatterns.matchesDeep(e)
+                e.type != ExpenseType.INCOME && !e.userEdited &&
+                    e.installmentPlanId == null && p != null &&
+                    e.amountCents == parsed.cents &&
+                    now - e.timestamp <= p.windowMs
+            }
+        if (candidates.size != 1) {
+            return CaptureResult.Discarded(
+                if (candidates.isEmpty()) {
+                    "cancelación sin retención identificable"
+                } else {
+                    "cancelación ambigua: ${candidates.size} retenciones"
+                }
+            ) to null
+        }
+        val released = candidates.single().copy(chargeState = ChargeState.RELEASED)
+        db.expenseDao().update(released)
+        return CaptureResult.Released(released) to null
     }
 
     // La reconciliación provisional Gmail↔PayPal↔banco está desactivada
@@ -641,6 +767,16 @@ object PaymentCapture {
     )
 
     /**
+     * Trade Republic: "Gastaste 150,00 € en Plenergy." → el comercio
+     * va delimitado entre "en " y el punto final (DEDUP-01b, B3).
+     */
+    private val spendAtMerchantRegex = Regex(
+        """gastaste\s+[\d.,]+\s*(?:€|eur(?:os)?|usd|\$|gbp|£)\s+""" +
+            """en\s+([\p{L}][\p{L}0-9 .,&\-']{0,38}[\p{L}0-9&\-'])\.?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
      * Heurística para sacar el comercio del texto cuando no hay regla:
      * primero el formato propio de PayPal, luego el remitente de una
      * transferencia recibida; si no, "en MERCADONA", "at TESCO",
@@ -649,6 +785,8 @@ object PaymentCapture {
     private fun extractMerchant(content: String): String? =
         paypalMerchantRegex.find(content)
             ?.groupValues?.get(1)?.trim()?.take(40)
+            ?: spendAtMerchantRegex.find(content)
+                ?.groupValues?.get(1)?.trim()?.take(40)
             ?: senderRegex.find(content)
                 ?.groupValues?.get(1)?.trim()?.take(40)
             ?: Regex(
