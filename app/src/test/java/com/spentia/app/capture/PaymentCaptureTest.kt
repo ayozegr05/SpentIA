@@ -166,9 +166,10 @@ class PaymentCaptureTest {
     }
 
     @Test
-    fun `cargo del banco corroborado absorbe el provisional de gmail`() = runBlocking {
-        // El correo de PayPal llegó hace 2 días y ya generó el gasto;
-        // el cargo evidencia canal PayPal y el mismo comercio.
+    fun `cargo del banco tras provisional de gmail se conserva`() = runBlocking {
+        // Reconciliación provisional desactivada hasta DEDUP-01c: el
+        // cargo se conserva como movimiento propio aunque el correo
+        // corrobora el mismo comercio.
         db.expenseDao().insert(
             ExpenseEntity(
                 amountCents = 2666,
@@ -188,16 +189,14 @@ class PaymentCaptureTest {
                 "importe de 26,66 EUR de TEMU con PayPal"
         )
 
-        assertTrue(result is PaymentCapture.CaptureResult.Merged)
-        val all = allExpenses()
-        assertEquals(1, all.size)
-        // Misma fila, ahora con la fuente del banco.
-        assertEquals(openbank, all.single().sourcePackage)
-        assertEquals("PayPal", all.single().payMethod)
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
     }
 
     @Test
-    fun `correo de paypal corroborado tras el cargo se descarta`() = runBlocking {
+    fun `correo de paypal tras el cargo se conserva`() = runBlocking {
+        // Reconciliación desactivada: el correo genera su movimiento
+        // provisional aunque el cargo corrobora el comercio.
         db.expenseDao().insert(
             ExpenseEntity(
                 amountCents = 2666,
@@ -216,11 +215,8 @@ class PaymentCaptureTest {
             text = "Has realizado un pago de 26,66 € EUR a TEMU"
         )
 
-        assertEquals(
-            "duplicado: el banco ya lo registró",
-            (result as PaymentCapture.CaptureResult.Discarded).reason
-        )
-        assertEquals(1, allExpenses().size)
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
     }
 
     @Test

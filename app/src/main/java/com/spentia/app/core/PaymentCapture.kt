@@ -32,12 +32,20 @@ import java.text.Normalizer
  *
  * - Identidad de TRANSACCIÓN (política source-aware): las fuentes
  *   tienen rol — bancos (instituciones financieras independientes),
- *   intermediarios (Wallet, PayPal) y canales (Gmail). Un cargo solo
- *   puede fusionar banco<->intermediario/canal, nunca banco<->banco.
- *   Importe + moneda + dirección + ventana solo generan CANDIDATOS; la
- *   fusión exige corroboración contextual y un único candidato
- *   plausible. Sin identidad suficiente el movimiento se inserta por
- *   separado — nunca se descarta silenciosamente.
+ *   intermediarios (Wallet, PayPal) y canales (Gmail). La única fusión
+ *   automática es banco<->Wallet con emisor de tarjeta corroborado;
+ *   nunca banco<->banco. Importe + moneda + dirección + ventana solo
+ *   generan CANDIDATOS; la fusión exige corroboración contextual y un
+ *   único candidato plausible. Sin identidad suficiente el movimiento
+ *   se inserta por separado — nunca se descarta silenciosamente.
+ *
+ *   LIMITACIÓN INTENCIONADA: la reconciliación cruzada PayPal/Gmail
+ *   (app de PayPal, correo de confirmación, provisional y cargo del
+ *   banco) está desactivada hasta DEDUP-01c — sin evidencia fiable en
+ *   todos los formatos reales, el owner prefiere posibles duplicados
+ *   antes que perder gastos legítimos. La captura, la clasificación
+ *   upcoming/performed/plan-total y la protección de replay siguen
+ *   activas para todas las fuentes.
  *
  * Atomicidad: la decisión de dedup y la mutación financiera ocurren
  * dentro de una transacción Room, serializada por [captureMutex]. No
@@ -248,9 +256,12 @@ object PaymentCapture {
             seenSources = packageName
         )
 
-        // Plazo ya confirmado a mano desde el aviso: el cargo real que
-        // llega después se fusiona con él.
-        if (expense.type != ExpenseType.INCOME) {
+        // Plazo ya confirmado a mano desde el aviso: el cargo real del
+        // banco que llega después se fusiona con él. Las fuentes
+        // PayPal/Gmail NO absorben: su reconciliación automática está
+        // desactivada hasta DEDUP-01c — cada notificación genera su
+        // propio movimiento (posible duplicado > gasto perdido).
+        if (expense.type != ExpenseType.INCOME && !paypalLike) {
             InstallmentPlans.absorbIntoConfirmed(
                 db, packageName, content, parsed.cents, parsed.currency
             )?.let {
@@ -259,8 +270,6 @@ object PaymentCapture {
                         .also { merged -> db.expenseDao().update(merged) }
                 ) to null
             }
-            absorbProvisional(db, packageName, content, expense)
-                ?.let { return it to null }
         }
 
         // Dedup entre fuentes. Candidatos: mismo importe + moneda +
@@ -282,9 +291,7 @@ object PaymentCapture {
                     .any { s -> roleOf(s) == Role.BANK && s != packageName })
         }
         val corroborated = plausible.filter {
-            corroboratedFor(
-                packageName, roleOf(packageName), content, expense.merchant, it
-            )
+            corroboratedFor(packageName, content, expense.merchant, it)
         }
         val note = when {
             corroborated.size > 1 -> "candidatos múltiples: movimiento conservado"
@@ -326,91 +333,9 @@ object PaymentCapture {
         return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged)) to null
     }
 
-    /**
-     * Gmail es provisional: el correo de PayPal llega días antes que el
-     * cargo del banco, más allá de la ventana normal de dedup.
-     * - Banco tras correo: el cargo sustituye al provisional SOLO si el
-     *   propio cargo evidencia el canal PayPal, hay un único provisional
-     *   compatible Y el provisional aporta un comercio que el cargo
-     *   corrobora — canal + importe + ventana no son identidad (D10).
-     *   Sin corroboración se conservan movimientos separados.
-     * - Correo tras banco: descartado solo si hay UN cargo ajeno
-     *   corroborado (canal PayPal + comercio del correo) que aún no
-     *   consumió un correo — un correo sin evidencia de comercio o con
-     *   otro comercio es un pago independiente, nunca un duplicado.
-     */
-    private suspend fun absorbProvisional(
-        db: SpentIADatabase,
-        packageName: String,
-        content: String,
-        expense: ExpenseEntity
-    ): CaptureResult? {
-        val now = System.currentTimeMillis()
-        val since = now - PROVISIONAL_WINDOW_MS
-        fun ExpenseEntity.sameCharge() = type != ExpenseType.INCOME &&
-            kotlin.math.abs(amountCents - expense.amountCents) <= 1 &&
-            currency == expense.currency
-        if (packageName == GMAIL_PKG) {
-            // "El banco ya lo registró" exige una fila BANCARIA real:
-            // la app de PayPal tampoco es el banco — su confirmación
-            // previa no consume el correo de un pago independiente.
-            // Evidencia de comercio: si el correo nombra un comercio,
-            // solo un cargo que también lo evidencia cuenta como registro
-            // — "PayPal" es el canal, no la transacción.
-            val mailIds = paypalEvidenceTokens(content)
-            val registered = db.expenseDao().findRecentFromOtherSources(since, GMAIL_PKG)
-                .filter {
-                    it.sameCharge() && it.paypalEvidence() &&
-                        roleOf(it.sourcePackage) == Role.BANK &&
-                        GMAIL_PKG !in seenSourcesOf(it) &&
-                        mailIds.isNotEmpty() && mailIds.any { id ->
-                            id in paypalEvidenceTokens(it.rawText)
-                        }
-                }
-            // Solo un único cargo PayPal corroborado prueba que el banco
-            // ya registró ESTE pago; con varios plausibles no se elige.
-            val consumed = registered.singleOrNull() ?: return null
-            // El consumo se registra atómicamente en la fila: un segundo
-            // correo independiente del mismo importe no puede volver a
-            // apoyarse en este cargo ya reconciliado.
-            db.expenseDao().update(
-                consumed.copy(seenSources = appendSource(consumed, GMAIL_PKG))
-            )
-            return CaptureResult.Discarded("duplicado: el banco ya lo registró")
-        }
-        // La transacción entrante debe evidenciar el canal PayPal por sí
-        // misma: mismo importe+moneda+fecha a 10 días NO es identidad.
-        val paypalEvidence = packageName == PAYPAL_PKG ||
-            content.contains("paypal", ignoreCase = true)
-        if (!paypalEvidence) return null
-        val provisionals = db.expenseDao().getBySourceSince(GMAIL_PKG, since)
-            .filter { it.sameCharge() && packageName !in seenSourcesOf(it) }
-        // Un único provisional plausible o ninguno: con varios candidatos
-        // no se absorbe nunca el equivocado (movimiento separado).
-        val provisional = provisionals.singleOrNull() ?: return null
-        // El provisional DEBE aportar evidencia de comercio delimitada
-        // en su propio payload y el cargo corroborarla igual: el merchant
-        // almacenado no cuenta, y canal + importe + cercanía nunca
-        // prueban la transacción.
-        val provIds = paypalEvidenceTokens(provisional.rawText)
-        if (provIds.isEmpty() ||
-            provIds.none { it in paypalEvidenceTokens(content) }
-        ) return null
-        // La app de PayPal tampoco es el banco: el gasto sigue provisional
-        // hasta que llegue el cargo real.
-        val merged = provisional.copy(
-            sourcePackage = if (packageName == PAYPAL_PKG) GMAIL_PKG else packageName,
-            rawText = content,
-            amountCents = expense.amountCents,
-            categoryId = provisional.categoryId ?: expense.categoryId,
-            payMethod = "PayPal",
-            seenSources = appendSource(provisional, packageName)
-        )
-        db.expenseDao().update(merged)
-        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, merged))
-    }
-
-    private const val PROVISIONAL_WINDOW_MS = 10 * DAY_MS
+    // La reconciliación provisional Gmail↔PayPal↔banco está desactivada
+    // deliberadamente hasta DEDUP-01c (ver mergeEligible): cada evento
+    // PayPal/Gmail conserva su propio movimiento.
 
     // ---------- Política source-aware ----------
 
@@ -425,20 +350,21 @@ object PaymentCapture {
     }
 
     /**
-     * Parejas que pueden representar UNA transacción: banco<->
-     * intermediario o intermediario<->canal. Dos bancos distintos son
-     * cuentas distintas: TR + Revolut jamás fusionan.
+     * Parejas que pueden representar UNA transacción: solo
+     * banco<->intermediario (banco↔Wallet con emisor corroborado).
+     * Dos bancos distintos son cuentas distintas: TR + Revolut jamás
+     * fusionan.
+     *
+     * La reconciliación cruzada PayPal/Gmail está DESACTIVADA de forma
+     * deliberada hasta DEDUP-01c: sin evidencia fiable en todos los
+     * formatos reales, el owner prefiere posibles duplicados antes que
+     * perder gastos legítimos. La captura de pagos PayPal/Gmail sigue
+     * activa (cada notificación genera su movimiento) y los recordatorios
+     * / totales de plan ambiguos se siguen rechazando.
      */
-    private fun mergeEligible(newRole: Role, oldRole: Role): Boolean = when {
-        newRole == oldRole -> false
-        setOf(newRole, oldRole) in setOf(
-            setOf(Role.BANK, Role.WALLET),
-            setOf(Role.BANK, Role.PAYPAL),
-            setOf(Role.BANK, Role.GMAIL),
-            setOf(Role.PAYPAL, Role.GMAIL)
-        ) -> true
-        else -> false
-    }
+    private fun mergeEligible(newRole: Role, oldRole: Role): Boolean =
+        newRole != oldRole &&
+            setOf(newRole, oldRole) == setOf(Role.BANK, Role.WALLET)
 
     /**
      * Corroboración contextual por pareja: el comercio extraído
@@ -448,40 +374,17 @@ object PaymentCapture {
      */
     private fun corroboratedFor(
         packageName: String,
-        newRole: Role,
         content: String,
         newMerchant: String?,
         existing: ExpenseEntity
     ): Boolean {
-        val oldRole = roleOf(existing.sourcePackage)
-        // Toda ruta que toca PayPal/Gmail exige evidencia de comercio de
-        // campos delimitados del payload original: el merchant guardado
-        // (extraído, editado o legacy), tokens en mayúsculas sueltos y
-        // palabras de plantilla NUNCA son identidad de transacción.
-        if (newRole == Role.PAYPAL || newRole == Role.GMAIL ||
-            oldRole == Role.PAYPAL || oldRole == Role.GMAIL
-        ) return paypalCorroborated(content, existing)
-        // Wallet solo prueba identidad cuando la tarjeta subyacente
-        // es identificable y coincide con el banco del cargo
-        // ("con Trade Republic Visa Card"); sin emisor no hay fusión.
+        // La única pareja elegible es banco↔Wallet: Wallet solo prueba
+        // identidad cuando la tarjeta subyacente es identificable y
+        // coincide con el banco del cargo ("con Trade Republic Visa
+        // Card"); sin emisor no hay fusión. Las parejas PayPal/Gmail no
+        // llegan aquí (mergeEligible las excluye hasta DEDUP-01c).
         return merchantCorroborated(content, newMerchant, existing) &&
             issuerMatch(packageName, content, existing)
-    }
-
-    /**
-     * Corroboración estricta para rutas PayPal: ambas partes deben
-     * aportar el mismo comercio extraído de un campo delimitado del
-     * payload ("compra en X —", "pago de N a X", "de X con PayPal").
-     * Sin evidencia compatible en los dos lados no hay reconciliación.
-     */
-    private fun paypalCorroborated(
-        content: String,
-        existing: ExpenseEntity
-    ): Boolean {
-        val newIds = paypalEvidenceTokens(content)
-        if (newIds.isEmpty()) return false
-        val oldIds = paypalEvidenceTokens(existing.rawText)
-        return newIds.any { it in oldIds }
     }
 
     /**
@@ -498,10 +401,6 @@ object PaymentCapture {
         val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
         return newIssuer != null && newIssuer == oldIssuer
     }
-
-    private fun ExpenseEntity.paypalEvidence() = payMethod == "PayPal" ||
-        installmentPlanId != null ||
-        rawText?.contains("paypal", ignoreCase = true) == true
 
     // ---------- Emisor de tarjeta ----------
 
@@ -656,32 +555,6 @@ object PaymentCapture {
         paypalMerchantRegex.find(content)?.groupValues?.get(1)?.trim()?.take(40)
             ?: paypalMailMerchantRegex.find(content)?.groupValues?.get(1)
                 ?.trim()?.take(40)
-
-    /**
-     * Comercio delimitado en un cargo PayPal del banco:
-     * "Cargo de N EUR de MERCADONA con PayPal" — el cierre "con PayPal"
-     * hace el campo inequívoco. "de PayPal en proceso" no aporta nada.
-     */
-    private val paypalChargeMerchantRegex = Regex(
-        """\b(?:de|en|in)\s+([\p{L}][\p{L}.&\-' ]{1,40}?)\s+con\s+paypal\b""",
-        RegexOption.IGNORE_CASE
-    )
-
-    /**
-     * Evidencia de transacción para rutas PayPal: SOLO campos
-     * delimitados reconocidos del payload original —
-     * "compra en X —" (app), "pago de <importe> a X" (correo) y
-     * "de X con PayPal" (cargo). El merchant almacenado, mayúsculas
-     * sueltas y palabras de plantilla/estado no son evidencia.
-     */
-    private fun paypalEvidenceTokens(text: String?): Set<String> =
-        text?.let {
-            listOfNotNull(
-                paypalMerchantRegex.find(it)?.groupValues?.get(1),
-                paypalMailMerchantRegex.find(it)?.groupValues?.get(1),
-                paypalChargeMerchantRegex.find(it)?.groupValues?.get(1)
-            ).flatMap { g -> significantTokens(g) }.toSet()
-        } ?: emptySet()
 
     /**
      * Evidencia de comercio de formatos reconocidos para el matcher
