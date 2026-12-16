@@ -61,7 +61,26 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] BAK-01 — Backup & restore integrity: v2 format covering all five tables (installments included), strict pre-write validation, atomic restore, structured results with explicit legacy confirmation
 - [x] MON-01 — Monetary integrity: shared exact MoneyParser (integer cents, no Double), full-token validation (no suffix reinterpretation), explicit separator policy EU/US with ambiguity rejection, multi-amount notifications discarded instead of blind selection, unified manual input validation with visible errors, scanner currency requires explicit selection when unknown
 - [x] DEDUP-00 — Installment preservation: startup maintenance no longer deletes pending installments of other plans by merchant/amount/number similarity (cross-plan decisions deferred to DEDUP-01c)
+- [x] DEDUP-01a — Capture integrity: persistent notification-event identity (capture_events), source-aware transaction matching (bank↔Wallet with issuer corroboration; independent banks never merge), atomic dedup, PayPal upcoming/performed/ambiguous classification, notification tag isolation and currency-aware formatting. Automatic PayPal/Gmail cross-source reconciliation intentionally deferred to DEDUP-01c — possible duplicates are preferable to silently losing legitimate expenses
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
+- [ ] BAK-02 — Automatic backups & recovery (scheduled before Google Play publication; preserve BAK-01 validation/atomicity/legacy compatibility and manual JSON export/restore)
+  - [ ] BAK-02a — Periodic automatic local backups: daily backup when financial data changed, retain latest 7 daily + 4 weekly backups, private local storage with defined retention/privacy/limits
+  - [ ] BAK-02b — Recovery safety: validated recovery snapshot before any destructive restore + clear recovery/undo mechanism
+  - [ ] BAK-02c — Optional Google Drive backup: explicit opt-in Google account connection (no mandatory auth, no custom backend, local-first/offline unchanged), user consent for external backups, evaluate file encryption, no silent uploads, manual recovery on another device — no continuous multi-device sync or conflict resolution
+
+## Plan de publicación — orden de implementación acordado
+
+1. **DEDUP-01a** — Capture integrity (PR en curso)
+2. **DEDUP-01b** — Authorization holds, settlements and reversals (incl. Plenergy)
+3. **Multi-currency financial integrity** — revisión completa de integridad financiera multi-divisa
+4. **Production scanner refinement**
+5. **AI assistant refinement**
+6. **BAK-02a** — automatic local backups & retention (ver Fase 4)
+7. **BAK-02b** — pre-restore recovery snapshot & undo (ver Fase 4)
+8. **BAK-02c** — optional Google Drive backups (ver Fase 4)
+9. **DEDUP-01c** — Installment integrity & PayPal reconciliation: reliable PayPal app + Gmail + bank notification reconciliation of the same payment, identification/association of the correct payment plan and installment, prevention of incorrect installment associations, preservation of legitimate independent transactions, validated with genuine anonymized notification samples. PayPal charges arrive via Trade Republic (Openbank removed as PayPal payment method; Openbank stays compatible — missing/unreliable bank notifications are an external limitation, not a SpentIA defect). Monthly installment cadence requires weeks of genuine sample collection before implementation
+10. **Final privacy, security, UX & publication readiness**
+11. **Google Play publication & professional portfolio documentation**
 
 ## Fase 5 — Ideas futuras (backlog)
 

@@ -144,6 +144,11 @@ object BackupManager {
                 // at replaced expenses. No automatic repair is run: the
                 // file passed full referential validation already.
                 db.installmentDao().insertAll(parsed.installments.orEmpty())
+                // Event identity survives the restore so a replayed
+                // notification of an already-captured transaction stays a
+                // replay. Only the expenseId correlation is dropped: ids
+                // may now point to unrelated restored rows.
+                db.captureEventDao().clearExpenseLinks()
                 db.raiseIdFloors(parsed)
             }
             RestoreResult.Success

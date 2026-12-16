@@ -9,7 +9,7 @@ import androidx.core.app.NotificationCompat
 import com.spentia.app.MainActivity
 import com.spentia.app.R
 import com.spentia.app.data.local.entity.ExpenseEntity
-import java.util.Locale
+import com.spentia.app.ui.util.formatCents
 
 /**
  * Notificación local de confirmación cuando se captura un movimiento:
@@ -41,12 +41,10 @@ object CaptureNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val amount = String.format(
-            Locale("es", "ES"),
-            "%s%.2f €",
-            if (isIncome) "+" else "-",
-            expense.amountCents / 100.0
-        )
+        // Formato consciente de la moneda: un gasto en USD no se muestra
+        // con símbolo de euro (D13).
+        val amount = (if (isIncome) "+" else "-") +
+            formatCents(expense.amountCents, expense.currency)
         val merchant = expense.merchant
             ?: com.spentia.app.data.repository.SettingsRepository.KNOWN_PAYMENT_APPS
                 .firstOrNull { it.first == expense.sourcePackage }?.second
@@ -60,6 +58,10 @@ object CaptureNotifier {
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .build()
-        manager.notify(expense.id.toInt(), notification)
+        // El tag "capture" aísla el espacio de ids: un expense.id nunca
+        // pisa una alerta de presupuesto ni un aviso de plazo (D8).
+        manager.notify(TAG, expense.id.toInt(), notification)
     }
+
+    private const val TAG = "capture"
 }

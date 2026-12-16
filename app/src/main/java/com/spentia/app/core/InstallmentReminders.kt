@@ -41,6 +41,7 @@ object InstallmentReminders {
     private const val CHANNEL_ID = "spentia_installments"
     private const val WORK_NAME = "installment-reminders"
     private const val NOTIF_BASE = 50_000
+    private const val NOTIF_TAG = "installment"
     private const val DAY_MS = 86_400_000L
 
     const val ACTION_CONFIRM = "com.spentia.app.installment.CONFIRM"
@@ -112,11 +113,11 @@ object InstallmentReminders {
 
     fun dismiss(context: Context, id: Long) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(NOTIF_BASE + id.toInt())
+        manager.cancel(NOTIF_TAG, NOTIF_BASE + id.toInt())
     }
 
     fun question(item: InstallmentEntity): String {
-        val amount = String.format(Locale("es", "ES"), "%.2f €", item.amountCents / 100.0)
+        val amount = com.spentia.app.ui.util.formatCents(item.amountCents, item.currency)
         val date = Instant.ofEpochMilli(item.dueDate).atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("d MMM", Locale("es", "ES")))
         return "¿Se cobró el plazo ${item.number}/${item.total} de " +
@@ -149,6 +150,7 @@ object InstallmentReminders {
         )
         val text = question(item)
         manager.notify(
+            NOTIF_TAG,
             NOTIF_BASE + item.id.toInt(),
             NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)

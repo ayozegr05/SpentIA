@@ -197,10 +197,19 @@ object InstallmentPlans {
     /** Enlaza un gasto nuevo (capturado o a mano) con su plazo pendiente. */
     suspend fun linkIfMatches(db: SpentIADatabase, expense: ExpenseEntity): ExpenseEntity {
         if (expense.installmentPlanId != null || expense.type == ExpenseType.INCOME) return expense
-        val match = findMatch(
-            db.installmentDao().getPending(),
-            expense.amountCents, expense.currency, expense.timestamp
-        ) ?: return expense
+        // Guarda DEDUP-01a: solo se enlaza con UN único pendiente
+        // plausible. Con varios candidatos (dos planes con mismo importe
+        // y fechas cercanas) no se elige el más cercano arbitrariamente
+        // — la resolución completa es DEDUP-01c; el pendiente queda para
+        // el aviso del día de cobro.
+        val pending = db.installmentDao().getPending().filter {
+            it.status == InstallmentStatus.PENDING &&
+                abs(it.amountCents - expense.amountCents) <= CENTS_TOLERANCE &&
+                it.currency == expense.currency &&
+                expense.timestamp in
+                    (it.dueDate - MATCH_BEFORE_MS)..(it.dueDate + MATCH_AFTER_MS)
+        }
+        val match = pending.singleOrNull() ?: return expense
         val linked = expense.copy(
             merchant = match.merchant ?: expense.merchant,
             categoryId = expense.categoryId ?: match.categoryId,
@@ -230,11 +239,14 @@ object InstallmentPlans {
         val now = System.currentTimeMillis()
         val confirmed = db.expenseDao()
             .getBySourceSince(CONFIRMED_SOURCE, now - MATCH_AFTER_MS - MATCH_BEFORE_MS)
-            .firstOrNull {
+            .filter {
                 abs(it.amountCents - cents) <= CENTS_TOLERANCE &&
                     it.currency == currency &&
                     now in (it.timestamp - MATCH_BEFORE_MS)..(it.timestamp + MATCH_AFTER_MS)
-            } ?: return null
+            }
+            // Solo con un único confirmado plausible: con varios no se
+            // puede saber a cuál corresponde el cargo (guarda DEDUP-01a).
+            .singleOrNull() ?: return null
         val merged = confirmed.copy(
             sourcePackage = packageName,
             rawText = content,

@@ -6,11 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.spentia.app.data.local.dao.CaptureEventDao
 import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.dao.InstallmentDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
 import com.spentia.app.data.local.dao.TripDao
+import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
@@ -25,9 +27,9 @@ import kotlinx.coroutines.launch
 @Database(
     entities = [
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
-        InstallmentEntity::class, TripEntity::class
+        InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class
     ],
-    version = 21,
+    version = 23,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -37,6 +39,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
     abstract fun installmentDao(): InstallmentDao
     abstract fun tripDao(): TripDao
+    abstract fun captureEventDao(): CaptureEventDao
 
     companion object {
         @Volatile
@@ -283,6 +286,39 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Notification-event identity (DEDUP-01a): replay/update
+                // detection across process restarts. Operational metadata
+                // only — not exported, invalidated on restore.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS capture_events (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "sourcePackage TEXT NOT NULL, sbnKey TEXT, " +
+                        "postTime INTEGER NOT NULL, contentHash INTEGER NOT NULL, " +
+                        "outcome TEXT NOT NULL, reason TEXT, " +
+                        "expenseId INTEGER, recordedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_capture_events_sourcePackage_sbnKey " +
+                        "ON capture_events (sourcePackage, sbnKey)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_capture_events_recordedAt " +
+                        "ON capture_events (recordedAt)"
+                )
+            }
+        }
+
+        private val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // seenSources: provenance of the sources already
+                // represented by a movement (DEDUP-01a audit round 2).
+                db.execSQL("ALTER TABLE expenses ADD COLUMN seenSources TEXT")
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -291,7 +327,8 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
             MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
-            MIGRATION_19_20, MIGRATION_20_21
+            MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
+            MIGRATION_22_23
         )
 
         fun get(context: Context): SpentIADatabase =
