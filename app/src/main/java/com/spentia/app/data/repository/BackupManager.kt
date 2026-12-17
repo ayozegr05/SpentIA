@@ -17,6 +17,9 @@ import com.spentia.app.data.local.entity.TripEntity
  *   were never exported. Original entity ids are preserved so soft
  *   references (categoryId, tripId, planId, expenseId) stay valid.
  * - v2: adds the `installments` table and strict validation.
+ * - v3: adds expense `chargeState`/`userEdited` (DEDUP-01b). Older
+ *   builds reject v3 via the version bounds — a pending or released
+     * charge can never be silently read as a settled expense.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
  * any write (BackupValidator), then all five tables are replaced in a
@@ -27,7 +30,7 @@ import com.spentia.app.data.local.entity.TripEntity
  */
 object BackupManager {
 
-    const val VERSION = 2
+    const val VERSION = 3
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1
@@ -121,7 +124,10 @@ object BackupManager {
             is BackupValidator.Result.Unsupported ->
                 return RestoreResult.UnsupportedVersion(r.version ?: 0)
         }
-        if (parsed.version < VERSION && !confirmLegacy) {
+        // Solo v1 exige confirmación: nunca exportó plazos y un archivo
+        // sin "trips" es ambiguo. v2 en adelante son completos y se
+        // restauran directamente.
+        if (parsed.version < 2 && !confirmLegacy) {
             return RestoreResult.LegacyConfirmationRequired
         }
         if (!beforeDestructiveWrite()) return RestoreResult.Failed

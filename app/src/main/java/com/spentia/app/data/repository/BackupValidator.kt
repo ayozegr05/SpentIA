@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.InstallmentEntity
@@ -176,7 +177,8 @@ object BackupValidator {
         o.optStr("type"); o.optStr("payMethod")
         o.optNum("categoryId"); o.optNum("tripId")
         o.optNum("installmentPlanId"); o.optInt("installmentNo"); o.optInt("installmentTotal")
-        o.optBool("tripManual")
+        o.optBool("tripManual"); o.optBool("userEdited")
+        o.optStr("chargeState"); o.optStr("seenSources")
         return gson.fromJson(o, ExpenseEntity::class.java)
     }
 
@@ -216,6 +218,12 @@ object BackupValidator {
             e.tripId?.let { if (it !in tripIds) fail("expense ${e.id} references missing trip $it") }
             if (e.type != null && e.type != ExpenseType.EXPENSE && e.type != ExpenseType.INCOME) {
                 fail("expense ${e.id} has unknown type '${e.type}'")
+            }
+            if (e.chargeState != null &&
+                e.chargeState != ChargeState.PENDING &&
+                e.chargeState != ChargeState.RELEASED
+            ) {
+                fail("expense ${e.id} has unknown chargeState '${e.chargeState}'")
             }
             e.installmentPlanId?.let { pid ->
                 checkRefBound("expense ${e.id} installmentPlanId", pid)

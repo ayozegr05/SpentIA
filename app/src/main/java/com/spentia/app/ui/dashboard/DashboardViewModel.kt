@@ -16,6 +16,7 @@ import com.spentia.app.data.analysis.RecurringDetector
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.CategoryRepository
@@ -161,10 +162,11 @@ class DashboardViewModel @Inject constructor(
                 Instant.ofEpochMilli(it.timestamp).atZone(ZoneId.systemDefault()).year == y
             }
         }
-        // Solo los gastos cuentan para totales, gráficas y categorías;
-        // los ingresos se muestran aparte.
-        val expensesOnly = expenses.filter { it.type != "INCOME" }
-        val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo && it.type != "INCOME" }
+        // Solo los gastos definitivos cuentan para totales, gráficas y
+        // categorías; los ingresos se muestran aparte y las retenciones
+        // pendientes/liberadas no son gasto real (DEDUP-01b).
+        val expensesOnly = expenses.filter { it.countsInTotals() }
+        val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo && it.countsInTotals() }
         val prevTotal = prevExpenses.sumOf { it.amountCents }
         val total = expensesOnly.sumOf { it.amountCents }
         val incomeTotal = expenses.filter { it.type == "INCOME" }.sumOf { it.amountCents }
@@ -218,7 +220,7 @@ class DashboardViewModel @Inject constructor(
                 }
                 .take(12),
             incomeCents = incomeTotal,
-            yearSpentCents = thisYear.filter { it.type != "INCOME" }.sumOf { it.amountCents },
+            yearSpentCents = thisYear.filter { it.countsInTotals() }.sumOf { it.amountCents },
             yearIncomeCents = thisYear.filter { it.type == "INCOME" }.sumOf { it.amountCents },
             categories = catMap,
             categoryList = categories,
@@ -226,7 +228,7 @@ class DashboardViewModel @Inject constructor(
                 .map { (catId, list) ->
                     // Neto: los ingresos de una categoría restan de su
                     // gasto (una devolución de Viajes baja el gasto en Viajes).
-                    val spent = list.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                    val spent = list.filter { it.countsInTotals() }.sumOf { it.amountCents }
                     val refunded = list.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                     val cat = catMap[catId]
                     CategoryTotal(
@@ -235,7 +237,7 @@ class DashboardViewModel @Inject constructor(
                         colorHex = cat?.colorHex ?: "#9E9E9E",
                         icon = cat?.icon ?: "category",
                         totalCents = spent - refunded,
-                        count = list.size,
+                        count = list.count { it.type == "INCOME" || it.countsInTotals() },
                         budgetCents = cat?.budgetCents
                     )
                 }
@@ -257,8 +259,8 @@ class DashboardViewModel @Inject constructor(
                 .sortedByDescending { it.totalCents },
             weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset),
             weeklyLabels = MonthStats.weeklyLabels(offset),
-            recurring = RecurringDetector.detect(allExpenses.filter { it.type != "INCOME" }),
-            monthlyTotals = MonthStats.monthlyTotals(allExpenses.filter { it.type != "INCOME" }, 6),
+            recurring = RecurringDetector.detect(allExpenses.filter { it.countsInTotals() }),
+            monthlyTotals = MonthStats.monthlyTotals(allExpenses.filter { it.countsInTotals() }, 6),
             insights = PatternAnalyzer.analyze(
                 expensesOnly,
                 prevExpenses,
@@ -280,14 +282,14 @@ class DashboardViewModel @Inject constructor(
                     System.currentTimeMillis() in it.startDate..it.endDate
                 }
                 val own = allExpenses.filter { it.tripId == t?.id }
-                own.filter { it.type != "INCOME" }.sumOf { it.amountCents } -
+                own.filter { it.countsInTotals() }.sumOf { it.amountCents } -
                     own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
             },
             activeTripCount = run {
                 val t = trips.firstOrNull {
                     System.currentTimeMillis() in it.startDate..it.endDate
                 }
-                allExpenses.count { it.tripId == t?.id && it.type != "INCOME" }
+                allExpenses.count { it.tripId == t?.id && it.countsInTotals() }
             }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardUiState())

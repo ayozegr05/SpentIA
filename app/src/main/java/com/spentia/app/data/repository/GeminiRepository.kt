@@ -5,6 +5,7 @@ import com.google.gson.JsonSyntaxException
 import com.spentia.app.BuildConfig
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.remote.ChatMessage
 import com.spentia.app.data.remote.ChatRequest
 import com.spentia.app.data.remote.Content
@@ -305,7 +306,7 @@ class GeminiRepository @Inject constructor(
             .toSortedMap(monthOrder)
             .entries
             .joinToString("\n") { (month, list) ->
-                val spent = list.filter { it.type != "INCOME" }.sumOf { it.amountCents } / 100.0
+                val spent = list.filter { it.countsInTotals() }.sumOf { it.amountCents } / 100.0
                 val earned = list.filter { it.type == "INCOME" }.sumOf { it.amountCents } / 100.0
                 "- $month: gastado ${"%.2f".format(spent)} €, ingresado ${"%.2f".format(earned)} € (${list.size} movimientos)"
             }
@@ -319,7 +320,7 @@ class GeminiRepository @Inject constructor(
             .joinToString("\n") { (month, list) ->
                 val cats = list.groupBy { it.categoryId }
                     .map { (cid, l) ->
-                        val spent = l.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                        val spent = l.filter { it.countsInTotals() }.sumOf { it.amountCents }
                         val back = l.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                         Triple(
                             categories[cid]?.name ?: "Sin categoría",
@@ -340,7 +341,7 @@ class GeminiRepository @Inject constructor(
             .sortedByDescending { it.startDate }
             .joinToString("\n") { t ->
                 val own = expenses.filter { it.tripId == t.id }
-                val spent = own.filter { it.type != "INCOME" }.sumOf { it.amountCents }
+                val spent = own.filter { it.countsInTotals() }.sumOf { it.amountCents }
                 val back = own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
                 "- ${t.name} (${dayOf(t.startDate)}–${dayOf(t.endDate)}): " +
                     "neto ${"%.2f".format((spent - back) / 100.0)} € " +

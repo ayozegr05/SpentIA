@@ -28,6 +28,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.spentia.app.MainActivity
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import dagger.hilt.EntryPoint
@@ -52,7 +53,7 @@ class SpentIAWidget : GlanceAppWidget() {
             WidgetDeps::class.java
         )
         val expenses = deps.expenseRepository().getCurrentMonth()
-            .filter { it.type != "INCOME" }
+            .filter { it.countsInTotals() }
         val categories = deps.categoryRepository().getAll().associateBy { it.id }
 
         val total = expenses.sumOf { it.amountCents }

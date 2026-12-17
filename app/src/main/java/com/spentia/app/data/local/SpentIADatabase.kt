@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
         InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -319,6 +319,20 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // chargeState: probable authorization hold lifecycle
+                // (NULL | PENDING | RELEASED — DEDUP-01b).
+                db.execSQL("ALTER TABLE expenses ADD COLUMN chargeState TEXT")
+                // userEdited: a manual edit of hold-identity fields
+                // opts the row out of automatic adjust/release matching.
+                db.execSQL(
+                    "ALTER TABLE expenses ADD COLUMN userEdited " +
+                        "INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -328,7 +342,7 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
-            MIGRATION_22_23
+            MIGRATION_22_23, MIGRATION_23_24
         )
 
         fun get(context: Context): SpentIADatabase =

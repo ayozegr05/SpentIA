@@ -54,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.TripRepository
@@ -101,9 +102,9 @@ class TripsViewModel @Inject constructor(
         TripsUiState(
             trips = trips.map { trip ->
                 val own = expenses.filter { it.tripId == trip.id }
-                val net = own.filter { it.type != "INCOME" }.sumOf { it.amountCents } -
+                val net = own.filter { it.countsInTotals() }.sumOf { it.amountCents } -
                     own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
-                TripUi(trip, net, own.count { it.type != "INCOME" }, own)
+                TripUi(trip, net, own.count { it.countsInTotals() }, own)
             }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TripsUiState())

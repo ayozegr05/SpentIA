@@ -24,6 +24,13 @@ class SpentIAApp : Application() {
         appScope.launch {
             com.spentia.app.core.InstallmentPlans.dedupePending(database)
         }
+        appScope.launch {
+            // Retenciones vencidas (48 h sin ajuste ni liberación) se
+            // promueven a liquidadas — no son confirmación del banco,
+            // es el fallback documentado para no ocultar dinero
+            // reservado de los totales reales (DEDUP-01b).
+            com.spentia.app.core.HoldPatterns.settleStaleHolds(database)
+        }
         InstallmentReminders.schedule(this)
     }
 }

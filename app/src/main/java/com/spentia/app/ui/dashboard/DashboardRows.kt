@@ -205,6 +205,11 @@ internal fun ExpenseRow(
                     sourceLabel(expense),
                     expense.installmentNo?.let { "Plazo $it/${expense.installmentTotal ?: 3}" },
                     tripName?.let { "✈ $it" },
+                    when (expense.chargeState) {
+                        "PENDING" -> "Retención"
+                        "RELEASED" -> "Liberado"
+                        else -> null
+                    },
                     expense.note?.takeIf { it.isNotBlank() }
                 ).joinToString(" · ")
                 if (details.isNotEmpty()) {
@@ -219,7 +224,12 @@ internal fun ExpenseRow(
             Text(
                 (if (isIncome) "+" else "−") + formatCents(expense.amountCents, expense.currency),
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isIncome) IncomeGreen else MaterialTheme.colorScheme.onSurface
+                color = when {
+                    isIncome -> IncomeGreen
+                    expense.chargeState != null ->
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
             )
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Borrar")

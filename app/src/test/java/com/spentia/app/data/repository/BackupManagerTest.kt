@@ -116,10 +116,10 @@ class BackupManagerTest {
     }
 
     @Test
-    fun `export contains all five arrays and format version 2`() = runBlocking {
+    fun `export contains all five arrays and format version 3`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject
-        assertEquals(2, obj.get("version").asInt)
+        assertEquals(3, obj.get("version").asInt)
         listOf("categories", "rules", "expenses", "trips", "installments").forEach {
             assertTrue(obj.get(it).isJsonArray)
         }
@@ -271,7 +271,7 @@ class BackupManagerTest {
         seed()
         val before = snapshot()
         listOf(
-            """{"version":3}""" to 3, """{"version":0}""" to 0, """{"version":99}""" to 99
+            """{"version":4}""" to 4, """{"version":0}""" to 0, """{"version":99}""" to 99
         ).forEach { (json, v) ->
             val r = BackupManager.restore(db, json)
             assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)

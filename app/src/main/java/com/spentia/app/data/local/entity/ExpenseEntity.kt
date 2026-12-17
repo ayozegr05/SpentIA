@@ -32,10 +32,37 @@ data class ExpenseEntity(
      * already-seen source is not absorbed again. NULL on legacy rows
      * means "only sourcePackage".
      */
-    val seenSources: String? = null
+    val seenSources: String? = null,
+    /**
+     * Charge state (DEDUP-01b): NULL = normal/settled movement;
+     * [ChargeState.PENDING] = identified probable authorization hold
+     * (visible, excluded from definitive totals); [ChargeState.RELEASED]
+     * = released/cancelled hold kept in history but excluded everywhere.
+     */
+    val chargeState: String? = null,
+    /**
+     * The user manually edited a hold-identity field (amount, currency,
+     * merchant or source). An edited hold is no longer eligible for
+     * automatic adjustment/release association (DEDUP-01b audit).
+     */
+    val userEdited: Boolean = false
 )
 
 object ExpenseType {
     const val EXPENSE = "EXPENSE"
     const val INCOME = "INCOME"
 }
+
+object ChargeState {
+    const val PENDING = "PENDING"
+    const val RELEASED = "RELEASED"
+}
+
+/**
+ * Counted in definitive expense totals: an ordinary/settled movement
+ * (chargeState NULL) that is not income. Pending holds and released
+ * charges are excluded — pending money is shown separately and a
+ * released hold is history, never spend (DEDUP-01b).
+ */
+fun ExpenseEntity.countsInTotals(): Boolean =
+    type != ExpenseType.INCOME && chargeState == null
