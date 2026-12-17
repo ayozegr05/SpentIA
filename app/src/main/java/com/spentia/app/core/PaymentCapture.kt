@@ -417,11 +417,14 @@ object PaymentCapture {
         val candidates = db.expenseDao().findPendingHolds(packageName)
             .filter { e ->
                 val p = HoldPatterns.matchesDeep(e)
+                val holdPostTime = db.captureEventDao()
+                    .earliestPostTimeForExpense(e.id, packageName)
                 e.type != ExpenseType.INCOME && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     parsed.cents > 0 && parsed.cents < e.amountCents &&
-                    eventTime - e.timestamp in 0..p.windowMs
+                    holdPostTime != null &&
+                    eventTime - holdPostTime in 0..p.windowMs
             }
         val hold = candidates.singleOrNull() ?: return null to
             if (candidates.isEmpty()) {
@@ -454,11 +457,14 @@ object PaymentCapture {
         val candidates = db.expenseDao().findPendingHolds(packageName)
             .filter { e ->
                 val p = HoldPatterns.matchesDeep(e)
+                val holdPostTime = db.captureEventDao()
+                    .earliestPostTimeForExpense(e.id, packageName)
                 e.type != ExpenseType.INCOME && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     e.amountCents == parsed.cents &&
-                    eventTime - e.timestamp in 0..p.windowMs
+                    holdPostTime != null &&
+                    eventTime - holdPostTime in 0..p.windowMs
             }
         if (candidates.size != 1) {
             return CaptureResult.Discarded(

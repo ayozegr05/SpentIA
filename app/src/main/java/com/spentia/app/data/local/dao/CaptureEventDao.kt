@@ -20,6 +20,15 @@ interface CaptureEventDao {
     @Query("DELETE FROM capture_events WHERE recordedAt < :cutoff")
     suspend fun deleteBefore(cutoff: Long): Int
 
+    // Publicación original de la evidencia bancaria de un movimiento:
+    // la ventana retención→ajuste se mide entre postTimes reales, no
+    // entre postTime y hora de procesamiento (DEDUP-01b, auditoría).
+    @Query(
+        "SELECT MIN(postTime) FROM capture_events " +
+            "WHERE expenseId = :expenseId AND sourcePackage = :pkg"
+    )
+    suspend fun earliestPostTimeForExpense(expenseId: Long, pkg: String): Long?
+
     @Query("DELETE FROM capture_events")
     suspend fun deleteAll()
 

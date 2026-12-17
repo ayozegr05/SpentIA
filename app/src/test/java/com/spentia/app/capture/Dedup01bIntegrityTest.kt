@@ -148,13 +148,10 @@ class Dedup01bIntegrityTest {
 
     @Test
     fun `adjustment outside the 15 minute window is not associated`() = runBlocking {
-        process(bank, text = holdText)
-        val hold = allExpenses().single()
-        update(hold.copy(
-            timestamp = System.currentTimeMillis() - 20L * 60 * 1000
-        ))
-
-        val r = process(bank, text = adjustText)
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        // Publicado 20 min tras la retención: fuera de la ventana real.
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 + 20L * 60 * 1000)
         assertTrue(r is PaymentCapture.CaptureResult.Inserted)
         val all = allExpenses().sortedBy { it.id }
         assertEquals(2, all.size)
@@ -404,14 +401,10 @@ class Dedup01bIntegrityTest {
 
     @Test
     fun `adjustment predating the hold is never associated`() = runBlocking {
-        process(bank, text = holdText)
-        val hold = allExpenses().single()
-        // Retención con fecha 5 min en el futuro: un ajuste "ahora" es
-        // cronológicamente anterior — fuera de la ventana por abajo.
-        update(hold.copy(
-            timestamp = System.currentTimeMillis() + 5L * 60 * 1000
-        ))
-        val r = process(bank, text = adjustText)
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        // Publicado ANTES que la retención: fuera de la ventana por abajo.
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 - 5L * 60 * 1000)
         assertTrue(r is PaymentCapture.CaptureResult.Inserted)
         val all = allExpenses()
         assertEquals(2, all.size)
@@ -535,6 +528,70 @@ class Dedup01bIntegrityTest {
             assertNull(e.chargeState)
             assertEquals("nota", e.note)
         }
+    }
+
+    @Test
+    fun `delayed processing does not extend the publication window`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        // Retención publicada hace 20 min, procesada ahora; ajuste
+        // publicado 16 min tras ella: fuera de la ventana entre
+        // publicaciones aunque el procesamiento sea "ahora".
+        process(bank, text = holdText, key = "h", postTime = t0 - 20L * 60_000)
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 - 4L * 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        assertEquals(15000L, all.single { it.chargeState == ChargeState.PENDING }.amountCents)
+    }
+
+    @Test
+    fun `delayed delivery inside the window still settles`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        // Ambas publicaciones atrasadas pero a 10 min entre sí: la
+        // ventana real las cubre, el retraso de procesamiento no importa.
+        process(bank, text = holdText, key = "h", postTime = t0 - 20L * 60_000)
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 - 10L * 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Adjusted)
+        assertEquals(3803L, allExpenses().single().amountCents)
+    }
+
+    @Test
+    fun `delayed release inside the window releases`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0 - 20L * 60_000)
+        val r = process(bank, text = releaseText, key = "r", postTime = t0 - 10L * 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Released)
+        assertEquals(ChargeState.RELEASED, allExpenses().single().chargeState)
+    }
+
+    @Test
+    fun `delayed release outside the window is diagnostic only`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0 - 20L * 60_000)
+        val r = process(bank, text = releaseText, key = "r", postTime = t0 - 4L * 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertEquals(ChargeState.PENDING, allExpenses().single().chargeState)
+    }
+
+    @Test
+    fun `hold without publication evidence is never auto modified`() = runBlocking {
+        // Fila PENDING sin evento de captura (p.ej. histórica o seed):
+        // sin postTime de la retención no se puede medir la ventana —
+        // no se toca automáticamente.
+        db.expenseDao().insert(
+            com.spentia.app.data.local.entity.ExpenseEntity(
+                amountCents = 15000, currency = "EUR",
+                merchant = "Plenergy", categoryId = null,
+                sourcePackage = bank, rawText = holdText,
+                chargeState = ChargeState.PENDING
+            )
+        )
+        val r = process(bank, text = adjustText, key = "a",
+            postTime = System.currentTimeMillis())
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        assertEquals(15000L, all.single { it.chargeState == ChargeState.PENDING }.amountCents)
     }
 
     @Test
