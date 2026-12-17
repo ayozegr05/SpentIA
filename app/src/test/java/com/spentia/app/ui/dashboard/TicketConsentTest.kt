@@ -47,7 +47,7 @@ class TicketConsentTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, SpentIADatabase::class.java)
             .allowMainThreadQueries().build()
-        val expenseRepo = ExpenseRepository(db.expenseDao())
+        val expenseRepo = ExpenseRepository(db.expenseDao(), db)
         val categoryRepo = CategoryRepository(db, db.categoryDao())
         val tripRepo = TripRepository(db, db.tripDao())
         val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo)

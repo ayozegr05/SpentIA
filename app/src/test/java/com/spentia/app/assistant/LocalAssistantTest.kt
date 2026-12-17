@@ -100,7 +100,7 @@ class LocalAssistantTest {
         expenses.forEach { db.expenseDao().insert(it.copy(categoryId = catId)) }
 
         assistant = LocalAssistant(
-            ExpenseRepository(db.expenseDao()),
+            ExpenseRepository(db.expenseDao(), db),
             TripRepository(db, db.tripDao())
         )
     }

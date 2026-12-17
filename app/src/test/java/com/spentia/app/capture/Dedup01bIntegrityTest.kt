@@ -8,6 +8,9 @@ import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.repository.BackupManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -162,12 +165,13 @@ class Dedup01bIntegrityTest {
 
     @Test
     fun `two independent refuels with same final amount settle separately`() = runBlocking {
-        process(bank, text = holdText, key = "h1", postTime = 1)
-        val a1 = process(bank, text = adjustText, key = "a1", postTime = 2)
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h1", postTime = t0)
+        val a1 = process(bank, text = adjustText, key = "a1", postTime = t0 + 60_000)
         assertTrue(a1 is PaymentCapture.CaptureResult.Adjusted)
 
-        process(bank, text = holdText, key = "h2", postTime = 3)
-        val a2 = process(bank, text = adjustText, key = "a2", postTime = 4)
+        process(bank, text = holdText, key = "h2", postTime = t0 + 120_000)
+        val a2 = process(bank, text = adjustText, key = "a2", postTime = t0 + 180_000)
         assertTrue(a2 is PaymentCapture.CaptureResult.Adjusted)
 
         val all = allExpenses()
@@ -177,9 +181,10 @@ class Dedup01bIntegrityTest {
 
     @Test
     fun `exact replay of adjustment delivery is suppressed`() = runBlocking {
-        process(bank, text = holdText, key = "h", postTime = 1)
-        process(bank, text = adjustText, key = "a", postTime = 2)
-        val replay = process(bank, text = adjustText, key = "a", postTime = 2)
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        process(bank, text = adjustText, key = "a", postTime = t0 + 60_000)
+        val replay = process(bank, text = adjustText, key = "a", postTime = t0 + 60_000)
         assertTrue(replay is PaymentCapture.CaptureResult.Replayed)
         assertEquals(1, allExpenses().size)
     }
@@ -469,13 +474,76 @@ class Dedup01bIntegrityTest {
 
     // ---------- Audit round 2: stale edits, budgets ----------
 
+    // ---------- Audit round 3: real chronology, atomic edits ----------
+
+    @Test
+    fun `adjustment posted before the hold never settles it`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        // El ajuste fue PUBLICADO antes de la retención: aunque se
+        // procese después, su postTime lo sitúa fuera de la ventana.
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 - 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        assertEquals(15000L, all.single { it.chargeState == ChargeState.PENDING }.amountCents)
+    }
+
+    @Test
+    fun `release posted before the hold never releases it`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        val r = process(bank, text = releaseText, key = "r", postTime = t0 - 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertEquals(ChargeState.PENDING, allExpenses().single().chargeState)
+    }
+
+    @Test
+    fun `adjustment posted inside the real window settles`() = runBlocking {
+        val t0 = System.currentTimeMillis()
+        process(bank, text = holdText, key = "h", postTime = t0)
+        // postTime 5 minutos tras la retención — dentro de la ventana real.
+        val r = process(bank, text = adjustText, key = "a", postTime = t0 + 5 * 60_000)
+        assertTrue(r is PaymentCapture.CaptureResult.Adjusted)
+        assertEquals(3803L, allExpenses().single().amountCents)
+    }
+
+    @Test
+    fun `concurrent stale save cannot revert a settlement`() = runBlocking {
+        repeat(4) {
+            db.expenseDao().deleteAll()
+            val t0 = System.currentTimeMillis()
+            process(bank, text = holdText, key = "h$it", postTime = t0)
+            val snapshot = allExpenses().single() // formulario abierto antes
+            val repo = com.spentia.app.data.repository.ExpenseRepository(
+                db.expenseDao(), db
+            )
+            coroutineScope {
+                val a = async(Dispatchers.IO) {
+                    process(bank, text = adjustText, key = "a$it",
+                        postTime = t0 + 60_000)
+                }
+                val b = async(Dispatchers.IO) {
+                    repo.update(snapshot.copy(note = "nota"))
+                }
+                a.await(); b.await()
+            }
+            val e = allExpenses().single { it2 -> it2.id == snapshot.id }
+            // Independientemente del entrelazado: importe definitivo y
+            // estado liquidado conservados; la nota aplica.
+            assertEquals(3803L, e.amountCents)
+            assertNull(e.chargeState)
+            assertEquals("nota", e.note)
+        }
+    }
+
     @Test
     fun `stale form save preserves settled amount and state`() = runBlocking {
         process(bank, text = holdText)
         val snapshot = allExpenses().single() // abierto antes del ajuste
         process(bank, text = adjustText)      // liquidación: 3803, settled
 
-        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao())
+        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao(), db)
         repo.update(snapshot.copy(note = "nota del usuario"))
 
         val e = allExpenses().single()
@@ -490,7 +558,7 @@ class Dedup01bIntegrityTest {
         val snapshot = allExpenses().single()
         process(bank, text = releaseText) // RELEASED tras abrir el formulario
 
-        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao())
+        val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao(), db)
         repo.update(snapshot.copy(note = "nota"))
 
         val e = allExpenses().single()

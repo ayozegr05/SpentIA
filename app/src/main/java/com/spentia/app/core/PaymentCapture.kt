@@ -198,7 +198,7 @@ object PaymentCapture {
                 }
 
                 val (result, note) = decideAndRecord(
-                    db, packageName, content, parsed!!, paypalLike
+                    db, packageName, content, parsed!!, paypalLike, eventTime
                 )
 
                 db.captureEventDao().insert(
@@ -241,19 +241,23 @@ object PaymentCapture {
         packageName: String,
         content: String,
         parsed: NotificationParser.ParsedAmount,
-        paypalLike: Boolean
+        paypalLike: Boolean,
+        eventTime: Long
     ): Pair<CaptureResult, String?> {
         // Ciclo de vida bancario (DEDUP-01b): solo fuentes bancarias y
         // formatos reconocidos. RELEASE nunca crea ni muta por si solo;
-        // ADJUSTMENT solo actualiza una retención única compatible.
+        // ADJUSTMENT solo actualiza una retención única compatible. La
+        // cronología es la de publicación real (postTime), no la de
+        // procesamiento: un mensaje publicado ANTES de la retención no
+        // puede asociarse a ella (auditoría ronda 3).
         var adjustNote: String? = null
         if (roleOf(packageName) == Role.BANK) {
             when (NotificationParser.classifyBankMessage(content)) {
                 NotificationParser.BankMessageClass.RELEASE ->
-                    return applyRelease(db, packageName, parsed)
+                    return applyRelease(db, packageName, parsed, eventTime)
                 NotificationParser.BankMessageClass.ADJUSTMENT -> {
                     val (adjusted, reason) = tryApplyAdjustment(
-                        db, packageName, parsed
+                        db, packageName, parsed, eventTime
                     )
                     if (adjusted != null) {
                         return CaptureResult.Adjusted(adjusted) to null
@@ -407,9 +411,9 @@ object PaymentCapture {
     private suspend fun tryApplyAdjustment(
         db: SpentIADatabase,
         packageName: String,
-        parsed: NotificationParser.ParsedAmount
+        parsed: NotificationParser.ParsedAmount,
+        eventTime: Long
     ): Pair<ExpenseEntity?, String?> {
-        val now = System.currentTimeMillis()
         val candidates = db.expenseDao().findPendingHolds(packageName)
             .filter { e ->
                 val p = HoldPatterns.matchesDeep(e)
@@ -417,7 +421,7 @@ object PaymentCapture {
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     parsed.cents > 0 && parsed.cents < e.amountCents &&
-                    now - e.timestamp in 0..p.windowMs
+                    eventTime - e.timestamp in 0..p.windowMs
             }
         val hold = candidates.singleOrNull() ?: return null to
             if (candidates.isEmpty()) {
@@ -444,9 +448,9 @@ object PaymentCapture {
     private suspend fun applyRelease(
         db: SpentIADatabase,
         packageName: String,
-        parsed: NotificationParser.ParsedAmount
+        parsed: NotificationParser.ParsedAmount,
+        eventTime: Long
     ): Pair<CaptureResult, String?> {
-        val now = System.currentTimeMillis()
         val candidates = db.expenseDao().findPendingHolds(packageName)
             .filter { e ->
                 val p = HoldPatterns.matchesDeep(e)
@@ -454,7 +458,7 @@ object PaymentCapture {
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     e.amountCents == parsed.cents &&
-                    now - e.timestamp in 0..p.windowMs
+                    eventTime - e.timestamp in 0..p.windowMs
             }
         if (candidates.size != 1) {
             return CaptureResult.Discarded(

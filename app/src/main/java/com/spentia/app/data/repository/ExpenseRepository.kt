@@ -1,5 +1,7 @@
 package com.spentia.app.data.repository
 
+import androidx.room.withTransaction
+import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.entity.ExpenseEntity
 import kotlinx.coroutines.flow.Flow
@@ -9,7 +11,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class ExpenseRepository @Inject constructor(private val dao: ExpenseDao) {
+class ExpenseRepository @Inject constructor(
+    private val dao: ExpenseDao,
+    private val database: SpentIADatabase
+) {
 
     fun observeAll(): Flow<List<ExpenseEntity>> = dao.observeAll()
 
@@ -49,34 +54,40 @@ class ExpenseRepository @Inject constructor(private val dao: ExpenseDao) {
      * Categoría, nota y viaje no invalidan.
      */
     suspend fun update(expense: ExpenseEntity) {
-        val stored = dao.getById(expense.id)
-        // Un formulario abierto antes de una liquidación/liberación trae
-        // importe y estado obsoletos: el ciclo de vida ganó — se conserva
-        // importe definitivo, estado y evidencia, y se aplican solo los
-        // campos editables (nota, categoría, viaje...). Una divergencia
-        // de chargeState nunca viene del formulario (no se edita ahí).
-        val lifecycleMoved = stored != null &&
-            stored.chargeState != expense.chargeState
-        val effective = if (lifecycleMoved) expense.copy(
-            amountCents = stored!!.amountCents,
-            currency = stored.currency,
-            rawText = stored.rawText,
-            chargeState = stored.chargeState
-        ) else expense
-        val identityChanged = stored != null && !lifecycleMoved && (
-            stored.amountCents != effective.amountCents ||
-                stored.currency != effective.currency ||
-                stored.merchant?.trim()?.lowercase() !=
-                    effective.merchant?.trim()?.lowercase() ||
-                stored.sourcePackage != effective.sourcePackage
+        // Lectura+escritura atómicas: una liquidación/liberación que se
+        // produce entre getById y update no puede ser revertida por el
+        // guardado de un formulario obsoleto (auditoría ronda 3).
+        database.withTransaction {
+            val stored = dao.getById(expense.id)
+            // Un formulario abierto antes de una liquidación/liberación
+            // trae importe y estado obsoletos: el ciclo de vida ganó — se
+            // conserva importe definitivo, estado y evidencia, y se
+            // aplican solo los campos editables (nota, categoría,
+            // viaje...). Una divergencia de chargeState nunca viene del
+            // formulario (no se edita ahí).
+            val lifecycleMoved = stored != null &&
+                stored.chargeState != expense.chargeState
+            val effective = if (lifecycleMoved) expense.copy(
+                amountCents = stored!!.amountCents,
+                currency = stored.currency,
+                rawText = stored.rawText,
+                chargeState = stored.chargeState
+            ) else expense
+            val identityChanged = stored != null && !lifecycleMoved && (
+                stored.amountCents != effective.amountCents ||
+                    stored.currency != effective.currency ||
+                    stored.merchant?.trim()?.lowercase() !=
+                        effective.merchant?.trim()?.lowercase() ||
+                    stored.sourcePackage != effective.sourcePackage
+                )
+            dao.update(
+                effective.copy(
+                    merchant = effective.merchant?.trim()?.ifBlank { null },
+                    userEdited = effective.userEdited ||
+                        stored?.userEdited == true || identityChanged
+                )
             )
-        dao.update(
-            effective.copy(
-                merchant = effective.merchant?.trim()?.ifBlank { null },
-                userEdited = effective.userEdited || stored?.userEdited == true ||
-                    identityChanged
-            )
-        )
+        }
     }
 
     suspend fun deleteById(id: Long) = dao.deleteById(id)
