@@ -7,38 +7,131 @@ import androidx.core.app.NotificationCompat
 import com.spentia.app.R
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
+import com.spentia.app.data.repository.FxRateRepository
+import com.spentia.app.data.repository.SettingsRepository
 import java.util.Calendar
 import java.util.Locale
 
 /**
- * Alertas locales de presupuesto: notifica exactamente una vez cuando el
- * gasto mensual de una categoría cruza el 80% o el 100% de su presupuesto.
+ * Alertas locales de presupuesto: notifica exactamente una vez por
+ * umbral (80% / 100%) cuando el gasto mensual NETO de una categoría —
+ * gasto menos devoluciones y reembolsos convertidos a EUR — lo cruza.
+ *
+ * Integridad con tipos pendientes (FX-01):
+ * - Un movimiento de GASTO sin tipo solo puede profundizar un cruce:
+ *   si el conocido ya cruza el umbral la alerta es cierta y dispara
+ *   con el sufijo "(parcial)"; si no cruza, se difiere.
+ * - Una devolución/reembolso sin tipo PUEDE invalidar el cruce:
+ *   se difiere siempre hasta que su tipo se resuelva.
+ * - Marcadores persistentes (SharedPreferences): ni alertas perdidas
+ *   ni duplicadas tras reinicio de proceso; se limpian en una
+ *   restauración exitosa para que ids reutilizados no silencien
+ *   alertas legítimas.
  */
 object BudgetAlerts {
 
     const val CHANNEL_ID = "spentia_budget_alerts"
+    private const val BIT_80 = 1
+    private const val BIT_100 = 2
 
-    suspend fun checkAndNotify(context: Context, db: SpentIADatabase, expense: ExpenseEntity) {
+    suspend fun checkAndNotify(
+        context: Context,
+        db: SpentIADatabase,
+        settings: SettingsRepository,
+        fxRates: FxRateRepository,
+        expense: ExpenseEntity
+    ) {
         if (expense.type == "INCOME") return
         val categoryId = expense.categoryId ?: return
+        val cal = Calendar.getInstance()
+        evaluate(context, db, settings, fxRates, categoryId, cal)
+    }
+
+    /**
+     * Reevaluación diferida: cuando un lote de tipos se resuelve, cada
+     * categoría pendiente se evalúa UNA vez contra su total completo —
+     * nunca por movimiento resuelto.
+     */
+    suspend fun evaluatePending(
+        context: Context,
+        db: SpentIADatabase,
+        settings: SettingsRepository,
+        fxRates: FxRateRepository
+    ) {
+        for (key in settings.pendingBudgetKeys()) {
+            val parts = key.removePrefix("budget_pending:").split(":")
+            val categoryId = parts.getOrNull(0)?.toLongOrNull() ?: continue
+            val monthKey = parts.getOrNull(1) ?: continue
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.YEAR, monthKey.substringBefore('-').toInt())
+                set(Calendar.MONTH, monthKey.substringAfter('-').toInt() - 1)
+            }
+            evaluate(context, db, settings, fxRates, categoryId, cal)
+        }
+    }
+
+    private suspend fun evaluate(
+        context: Context,
+        db: SpentIADatabase,
+        settings: SettingsRepository,
+        fxRates: FxRateRepository,
+        categoryId: Long,
+        cal: Calendar
+    ) {
         val category = db.categoryDao().getById(categoryId) ?: return
         val budget = category.budgetCents?.takeIf { it > 0 } ?: return
 
-        val (from, to) = currentMonthRange()
-        val total = db.expenseDao().sumCategoryBetween(categoryId, from, to)
-        val previous = total - expense.amountCents
+        val monthKey = "%04d-%02d".format(
+            cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1
+        )
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val from = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val to = cal.timeInMillis - 1
 
-        val alert = when {
-            previous < budget && total >= budget ->
-                "Has superado el presupuesto de ${category.name}: " +
-                    "${euros(total)} de ${euros(budget)} este mes."
-            previous < budget * 4 / 5 && total >= budget * 4 / 5 ->
-                "Llevas el 80% del presupuesto de ${category.name}: " +
-                    "${euros(total)} de ${euros(budget)}."
-            else -> null
-        } ?: return
+        val month = db.expenseDao().getBetween(from, to)
+            .filter { it.categoryId == categoryId }
+        val rates = fxRates.ratesFor(month.fxKeys().map { it.first }.toSet())
+        val totals = month.convertedNet(rates)
+        val net = totals.knownCents
 
-        notify(context, category.name, alert, categoryId.toInt())
+        // Deferral: sin tipo de un OFFSET puede invalidar el cruce —
+        // se difiere. Sin tipo de gasto sin cruce cierto — también.
+        if (totals.missingOffsets > 0 ||
+            (totals.missingCount > 0 && net < budget * 4 / 5)
+        ) {
+            settings.setBudgetPending(categoryId, monthKey, true)
+            return
+        }
+        settings.setBudgetPending(categoryId, monthKey, false)
+
+        val partial = totals.missingCount > 0
+        val suffix = if (partial) " (parcial: ${totals.missingCount} sin tipo)" else ""
+        val mask = settings.budgetAlertMask(categoryId, monthKey)
+
+        val alert: String?
+        val bit: Int
+        when {
+            net >= budget && mask and BIT_100 == 0 -> {
+                alert = "Has superado el presupuesto de ${category.name}: " +
+                    "${euros(net)} de ${euros(budget)} este mes$suffix."
+                bit = BIT_100
+            }
+            net >= budget * 4 / 5 && mask and BIT_80 == 0 -> {
+                alert = "Llevas el 80% del presupuesto de ${category.name}: " +
+                    "${euros(net)} de ${euros(budget)}$suffix."
+                bit = BIT_80
+            }
+            else -> return
+        }
+        settings.setBudgetAlertMask(categoryId, monthKey, mask or bit)
+        notify(context, category.name, alert!!, categoryId.toInt())
     }
 
     private fun notify(context: Context, title: String, text: String, notificationId: Int) {
@@ -62,16 +155,4 @@ object BudgetAlerts {
 
     private fun euros(cents: Long): String =
         String.format(Locale("es", "ES"), "%.2f €", cents / 100.0)
-
-    private fun currentMonthRange(): Pair<Long, Long> {
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.DAY_OF_MONTH, 1)
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        val from = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        return from to cal.timeInMillis - 1
-    }
 }
