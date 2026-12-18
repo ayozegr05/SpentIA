@@ -9,12 +9,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.spentia.app.data.local.dao.CaptureEventDao
 import com.spentia.app.data.local.dao.CategoryDao
 import com.spentia.app.data.local.dao.ExpenseDao
+import com.spentia.app.data.local.dao.FxRateDao
 import com.spentia.app.data.local.dao.InstallmentDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
 import com.spentia.app.data.local.dao.TripDao
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
@@ -27,9 +29,10 @@ import kotlinx.coroutines.launch
 @Database(
     entities = [
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
-        InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class
+        InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class,
+        FxRateEntity::class
     ],
-    version = 24,
+    version = 25,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -40,6 +43,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun installmentDao(): InstallmentDao
     abstract fun tripDao(): TripDao
     abstract fun captureEventDao(): CaptureEventDao
+    abstract fun fxRateDao(): FxRateDao
 
     companion object {
         @Volatile
@@ -333,6 +337,36 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // fx_rates: caché histórico de tipos BCE (FX-01).
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS fx_rates (" +
+                        "requestDate TEXT NOT NULL, effectiveDate TEXT NOT NULL, " +
+                        "base TEXT NOT NULL, quote TEXT NOT NULL, " +
+                        "rateMicros INTEGER NOT NULL, source TEXT NOT NULL, " +
+                        "pinned INTEGER NOT NULL, fetchedAt INTEGER NOT NULL, " +
+                        "PRIMARY KEY(requestDate, base, quote))"
+                )
+                // fxDate: fecha de referencia del tipo de cambio,
+                // congelada una vez en la zona del dispositivo — un
+                // backup restaurado en otra zona jamás re-fecha el
+                // movimiento ni cambia su equivalente histórico.
+                db.execSQL("ALTER TABLE expenses ADD COLUMN fxDate TEXT")
+                db.execSQL(
+                    "UPDATE expenses SET fxDate = " +
+                        "strftime('%Y-%m-%d', timestamp / 1000, " +
+                        "'unixepoch', 'localtime') WHERE fxDate IS NULL"
+                )
+                // type NULL en filas históricas = EXPENSE (decisión
+                // establecida): se normaliza para que el predicado
+                // endurecido (type == EXPENSE) no los excluya.
+                db.execSQL(
+                    "UPDATE expenses SET type = 'EXPENSE' WHERE type IS NULL"
+                )
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -342,7 +376,7 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
-            MIGRATION_22_23, MIGRATION_23_24
+            MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25
         )
 
         fun get(context: Context): SpentIADatabase =
