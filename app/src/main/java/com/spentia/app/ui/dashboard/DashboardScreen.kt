@@ -509,7 +509,13 @@ fun DashboardScreen(
                 )
             }
 
-            item { SummaryCard(state.totalCents, state.count, state.deltaPercent, state.incomeCents) }
+            item {
+                SummaryCard(
+                    state.totalCents, state.count, state.deltaPercent,
+                    state.incomeCents, state.monthTotals, state.incomeTotals,
+                    state.deltaEstimated
+                )
+            }
 
             if (state.monthOffset == 0L) {
                 state.activeTrip?.let { trip ->
@@ -723,6 +729,7 @@ fun DashboardScreen(
                         category = state.categories[expense.categoryId],
                         tripName = state.tripMap[expense.tripId]?.name,
                         highlighted = expense.id == highlightId,
+                        eurEquivalentCents = state.equivalents[expense.id],
                         onClick = { editingExpense = expense },
                         onDelete = { viewModel.deleteExpense(expense.id) }
                     )
@@ -943,7 +950,7 @@ fun DashboardScreen(
                 scannedSourceUri = null
                 scannedAnalysis = null
                 scope.launch {
-                    if (viewModel.isDuplicateExpense(merchant, cents, timestamp)) {
+                    if (viewModel.isDuplicateExpense(merchant, cents, timestamp, currency)) {
                         pendingDupImageUri = imageUri
                         pendingDupSave = {
                             performTicketSave(

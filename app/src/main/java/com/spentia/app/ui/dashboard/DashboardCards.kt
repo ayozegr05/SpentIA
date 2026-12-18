@@ -42,6 +42,7 @@ import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.theme.ExpenseRed
 import com.spentia.app.ui.theme.IncomeGreen
+import com.spentia.app.data.money.ConvertedTotals
 import com.spentia.app.ui.util.formatCents
 import java.time.Instant
 import java.time.LocalDate
@@ -52,7 +53,15 @@ import java.util.Locale
 
 
 @Composable
-internal fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, incomeCents: Long) {
+internal fun SummaryCard(
+    totalCents: Long,
+    count: Int,
+    deltaPercent: Float?,
+    incomeCents: Long,
+    monthTotals: ConvertedTotals = ConvertedTotals.EMPTY,
+    incomeTotals: ConvertedTotals = ConvertedTotals.EMPTY,
+    deltaEstimated: Boolean = false
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -60,9 +69,9 @@ internal fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inc
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Gasto del mes", style = MaterialTheme.typography.titleMedium)
+            Text("Gasto del mes (neto)", style = MaterialTheme.typography.titleMedium)
             Text(
-                formatCents(totalCents),
+                monthTotals.display { formatCents(it) },
                 style = MaterialTheme.typography.displayMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -75,8 +84,14 @@ internal fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inc
                         .padding(top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompareBar("Ingresos", incomeCents, max, IncomeGreen)
-                    CompareBar("Gastos", totalCents, max, ExpenseRed)
+                    CompareBar(
+                        "Ingresos", incomeCents, max, IncomeGreen,
+                        incomeTotals.display { formatCents(it) }
+                    )
+                    CompareBar(
+                        "Gastos", totalCents, max, ExpenseRed,
+                        monthTotals.display { formatCents(it) }
+                    )
                 }
                 val balance = incomeCents - totalCents
                 Text(
@@ -95,7 +110,11 @@ internal fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inc
                 else
                     MaterialTheme.colorScheme.tertiary
                 Text(
-                    String.format(Locale("es", "ES"), "%s%.0f%% vs mes anterior", sign, delta),
+                    String.format(
+                        Locale("es", "ES"),
+                        "%s%s%.0f%% vs mes anterior",
+                        if (deltaEstimated) "≈ " else "", sign, delta
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = color
                 )
@@ -106,7 +125,13 @@ internal fun SummaryCard(totalCents: Long, count: Int, deltaPercent: Float?, inc
 
 
 @Composable
-private fun CompareBar(label: String, cents: Long, max: Float, color: Color) {
+private fun CompareBar(
+    label: String,
+    cents: Long,
+    max: Float,
+    color: Color,
+    amountLabel: String = formatCents(cents)
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
@@ -122,7 +147,7 @@ private fun CompareBar(label: String, cents: Long, max: Float, color: Color) {
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
         Spacer(Modifier.width(8.dp))
-        Text(formatCents(cents), style = MaterialTheme.typography.bodySmall)
+        Text(amountLabel, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -246,7 +271,7 @@ internal fun BudgetRow(cat: CategoryTotal) {
         ) {
             Text(cat.name)
             Text(
-                "${formatCents(cat.totalCents)} / ${formatCents(cat.budgetCents!!)}",
+                "${cat.totals.display { formatCents(it) }} / ${formatCents(cat.budgetCents!!)}",
                 style = MaterialTheme.typography.titleSmall,
                 color = if (overBudget) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurface

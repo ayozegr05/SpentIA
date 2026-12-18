@@ -347,6 +347,20 @@ fun AjustesScreen(
             }
 
             item {
+                Text("Tipos de cambio", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Los importes en USD o GBP se convierten a euros con los " +
+                        "tipos de referencia del Banco Central Europeo, " +
+                        "servidos por Frankfurter (frankfurter.dev). Solo se " +
+                        "envía la fecha del movimiento — nunca importes ni " +
+                        "datos personales. Los equivalentes en € son " +
+                        "estimaciones (≈), no el apunte real de tu banco.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            item {
                 Text(
                     "SpentIA v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.labelSmall,

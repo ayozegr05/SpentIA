@@ -3,8 +3,14 @@ package com.spentia.app.data.assistant
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.AmountConverter
+import com.spentia.app.data.money.FxDates
+import com.spentia.app.data.money.FxRateMap
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.TripRepository
 import com.spentia.app.ui.util.formatCents
 import java.text.Normalizer
@@ -25,7 +31,8 @@ import javax.inject.Singleton
 @Singleton
 class LocalAssistant @Inject constructor(
     private val expenseRepository: ExpenseRepository,
-    private val tripRepository: TripRepository
+    private val tripRepository: TripRepository,
+    private val fxRates: FxRateRepository
 ) {
 
     private val zone: ZoneId = ZoneId.systemDefault()
@@ -45,13 +52,15 @@ class LocalAssistant @Inject constructor(
             val name: String,
             val amounts: Map<String, Money>,
             val count: Int,
-            val periodLabel: String
+            val periodLabel: String,
+            val eurEquivalentCents: Long? = null
         ) : AssistantAnswer
 
         data class Trip(
             val name: String,
             val amounts: Map<String, Money>,
-            val count: Int
+            val count: Int,
+            val eurEquivalentCents: Long? = null
         ) : AssistantAnswer
 
         data class TripYearRow(
@@ -83,6 +92,9 @@ class LocalAssistant @Inject constructor(
     ): AssistantAnswer {
         val expenses = expenseRepository.getAll()
         val trips = tripRepository.getAll()
+        // FX-01: tipos de cambio para el equivalente EUR agregado —
+        // una sola pasada, las líneas por divisa no se tocan.
+        val rates = fxRates.ratesFor(expenses.fxKeys().map { it.first }.toSet())
         val q = normalize(question)
 
         val year = extractYear(q, today)
@@ -99,7 +111,7 @@ class LocalAssistant @Inject constructor(
         // the word "viaje" — trip names are explicit user entities.
         val tripMatches = nameMatches(q, trips.map { it.name }, term)
         when {
-            tripMatches.size == 1 -> return tripTotal(expenses, trips, tripMatches.first())
+            tripMatches.size == 1 -> return tripTotal(expenses, trips, tripMatches.first(), rates)
             tripMatches.size > 1 -> return AssistantAnswer.Ambiguous("viaje", tripMatches)
             TRIP_WORD.containsMatchIn(q) -> return AssistantAnswer.Ambiguous(
                 "viaje",
@@ -111,7 +123,9 @@ class LocalAssistant @Inject constructor(
         val merchantMatches = nameMatches(q, merchantNames, term)
         when {
             merchantMatches.size == 1 ->
-                return merchantTotal(expenses, merchantMatches.first(), extractPeriod(q, today))
+                return merchantTotal(
+                    expenses, merchantMatches.first(), extractPeriod(q, today), rates
+                )
             merchantMatches.size > 1 ->
                 return AssistantAnswer.Ambiguous("comercio", merchantMatches)
         }
@@ -128,19 +142,20 @@ class LocalAssistant @Inject constructor(
     private fun tripTotal(
         expenses: List<ExpenseEntity>,
         trips: List<TripEntity>,
-        tripName: String
+        tripName: String,
+        rates: FxRateMap
     ): AssistantAnswer {
         val trip = trips.first { it.name == tripName }
-        // Income linked to a trip is not a refund: the type cannot
-        // distinguish reimbursements from other income, so it is
-        // excluded from the totals entirely.
+        // FX-01: gasto + reintegros (devolución/reembolso) ligados al
+        // viaje — el ingreso ordinario queda fuera siempre.
         val own = expenses.filter {
-            it.tripId == trip.id && it.countsInTotals()
+            it.tripId == trip.id && (it.countsInTotals() || it.isSpendOffset())
         }
         return AssistantAnswer.Trip(
             name = trip.name,
             amounts = own.splitByCurrency(),
-            count = own.size
+            count = own.size,
+            eurEquivalentCents = own.eurEquivalent(rates)
         )
     }
 
@@ -155,7 +170,7 @@ class LocalAssistant @Inject constructor(
         val rows = expenses
             .filter {
                 it.tripId != null &&
-                    it.countsInTotals() &&
+                    (it.countsInTotals() || it.isSpendOffset()) &&
                     it.timestamp in from until to
             }
             .groupBy { it.tripId }
@@ -185,12 +200,13 @@ class LocalAssistant @Inject constructor(
     private fun merchantTotal(
         expenses: List<ExpenseEntity>,
         merchant: String,
-        period: Period?
+        period: Period?,
+        rates: FxRateMap
     ): AssistantAnswer {
         val own = expenses
             .filter {
                 it.merchant == merchant &&
-                    (it.type == ExpenseType.INCOME || it.countsInTotals())
+                    (it.countsInTotals() || it.isSpendOffset())
             }
             .let { list ->
                 if (period == null) list
@@ -200,7 +216,8 @@ class LocalAssistant @Inject constructor(
             name = merchant,
             amounts = own.splitByCurrency(),
             count = own.size,
-            periodLabel = period?.label ?: "en todo tu historial"
+            periodLabel = period?.label ?: "en todo tu historial",
+            eurEquivalentCents = own.eurEquivalent(rates)
         )
     }
 
@@ -212,6 +229,32 @@ class LocalAssistant @Inject constructor(
                     refundedCents = list.incomeCents()
                 )
             }
+
+    /**
+     * Equivalente EUR del neto (gasto − reintegros); null cuando no hay
+     * ninguna divisa extranjera — entonces la línea no aporta nada.
+     */
+    private fun List<ExpenseEntity>.eurEquivalent(rates: FxRateMap): Long? {
+        if (none { it.currency != "EUR" }) return null
+        var net = 0L
+        for (e in this) {
+            val w = when {
+                e.countsInTotals() -> 1
+                e.isSpendOffset() -> -1
+                else -> 0
+            }
+            if (w == 0) continue
+            when (val c = AmountConverter.convert(
+                e.amountCents, e.currency, FxDates.of(e, zone), rates
+            )) {
+                is AmountConverter.Converted.Same -> net += w * c.eurCents
+                is AmountConverter.Converted.Fixed -> net += w * c.eurCents
+                is AmountConverter.Converted.Estimated -> net += w * c.eurCents
+                AmountConverter.Converted.Missing -> Unit
+            }
+        }
+        return net
+    }
 
     /**
      * Resolves names against the question. A name is "typed" when the
@@ -334,8 +377,9 @@ class LocalAssistant @Inject constructor(
     private fun List<ExpenseEntity>.expenseCents(): Long =
         filter { it.countsInTotals() }.sumOf { it.amountCents }
 
+    /** Reintegros que rebajan el gasto neto — nunca el ingreso ordinario. */
     private fun List<ExpenseEntity>.incomeCents(): Long =
-        filter { it.type == ExpenseType.INCOME }.sumOf { it.amountCents }
+        filter { it.isSpendOffset() }.sumOf { it.amountCents }
 
     internal fun normalize(text: String): String =
         Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
@@ -371,6 +415,8 @@ class LocalAssistant @Inject constructor(
 
     private fun render(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
+            val eurHint = answer.eurEquivalentCents
+                ?.let { "\n≈ **${formatCents(it)}** en total." } ?: ""
             if (answer.amounts.isEmpty()) {
                 "No tienes movimientos en **${answer.name}** ${answer.periodLabel}."
             } else if (answer.amounts.size == 1) {
@@ -383,25 +429,29 @@ class LocalAssistant @Inject constructor(
                         append(" Con ${formatCents(m.refundedCents, cur)} devueltos, ")
                         append("el neto son **${formatCents(m.netCents, cur)}**.")
                     }
+                    append(eurHint)
                 }
             } else {
                 "En **${answer.name}** llevas gastados " +
                     "${answer.periodLabel} (${answer.count} movimientos):\n" +
-                    multiCurrencyLines(answer.amounts)
+                    multiCurrencyLines(answer.amounts) + eurHint
             }
         }
 
-        is AssistantAnswer.Trip ->
+        is AssistantAnswer.Trip -> {
+            val eurHint = answer.eurEquivalentCents
+                ?.let { "\n≈ **${formatCents(it)}** en total." } ?: ""
             if (answer.amounts.isEmpty()) {
                 "El viaje **${answer.name}** no tiene gastos asociados todavía."
             } else if (answer.amounts.size == 1) {
                 val (cur, m) = answer.amounts.entries.first()
                 "**${answer.name}**: gastado **${formatCents(m.spentCents, cur)}** " +
-                    "(${answer.count} movimientos)."
+                    "(${answer.count} movimientos)." + eurHint
             } else {
                 "**${answer.name}** (${answer.count} movimientos):\n" +
-                    multiCurrencyLines(answer.amounts)
+                    multiCurrencyLines(answer.amounts) + eurHint
             }
+        }
 
         is AssistantAnswer.TripYear -> {
             if (answer.rows.isEmpty()) {

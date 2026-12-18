@@ -10,6 +10,7 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.TripRepository
 import com.spentia.app.ui.chat.ChatViewModel
 import kotlinx.coroutines.runBlocking
@@ -101,7 +102,8 @@ class LocalAssistantTest {
 
         assistant = LocalAssistant(
             ExpenseRepository(db.expenseDao(), db),
-            TripRepository(db, db.tripDao())
+            TripRepository(db, db.tripDao()),
+            FxRateRepository(db.fxRateDao())
         )
     }
 

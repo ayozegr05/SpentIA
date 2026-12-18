@@ -53,6 +53,10 @@ class AjustesViewModel @Inject constructor(
             }
             when (result) {
                 is BackupManager.RestoreResult.Success -> {
+                    // FX-01: los marcadores se limpian SOLO en éxito —
+                    // las categorías restauradas pueden reutilizar ids y
+                    // un marcador residual silenciaría una alerta.
+                    settings.clearBudgetAlertMarkers()
                     SpentIAWidget.updateAll(context)
                     // Previously issued notifications reference rows the
                     // restore replaced; drop them and re-issue whatever

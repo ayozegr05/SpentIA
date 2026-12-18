@@ -162,6 +162,7 @@ internal fun ExpenseRow(
     category: CategoryEntity?,
     tripName: String? = null,
     highlighted: Boolean = false,
+    eurEquivalentCents: Long? = null,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -220,17 +221,32 @@ internal fun ExpenseRow(
                     )
                 }
             }
-            val isIncome = expense.type == "INCOME"
-            Text(
-                (if (isIncome) "+" else "−") + formatCents(expense.amountCents, expense.currency),
-                style = MaterialTheme.typography.titleMedium,
-                color = when {
-                    isIncome -> IncomeGreen
-                    expense.chargeState != null ->
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    else -> MaterialTheme.colorScheme.onSurface
+            // FX-01: ingresos y reintegros (devolución/reembolso) suman;
+            // el gasto resta. El equivalente EUR se muestra estimado
+            // junto al importe original, nunca sustituyéndolo.
+            val isOffset = expense.type == "INCOME" ||
+                expense.type == "REFUND" || expense.type == "REIMBURSEMENT"
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    (if (isOffset) "+" else "−") +
+                        formatCents(expense.amountCents, expense.currency),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = when {
+                        isOffset -> IncomeGreen
+                        expense.chargeState != null ->
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                if (expense.currency != "EUR") {
+                    Text(
+                        eurEquivalentCents?.let { "≈ ${formatCents(it)}" }
+                            ?: "sin tipo de cambio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-            )
+            }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Borrar")
             }
