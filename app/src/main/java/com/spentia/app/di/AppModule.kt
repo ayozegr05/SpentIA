@@ -9,6 +9,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.spentia.app.data.remote.toFetchResult
 import dagger.hilt.components.SingletonComponent
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -48,13 +49,7 @@ object AppModule {
         FxRateRepository(
             db.fxRateDao(),
             FxRateRepository.Fetcher { date ->
-                val response =
-                    if (date == null) api.latest() else api.rates(date = date)
-                FxRateRepository.FetchResult(
-                    effectiveDate = response.date
-                        ?: throw IllegalStateException("missing date"),
-                    rates = response.rates.orEmpty()
-                )
+                api.rates(date = date).toFetchResult()
             }
         )
 }

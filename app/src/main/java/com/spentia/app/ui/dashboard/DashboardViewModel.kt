@@ -7,6 +7,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
 import com.spentia.app.core.TripLinker
@@ -388,12 +389,24 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun deleteExpense(id: Long) = viewModelScope.launch {
+        val removed = db.expenseDao().getById(id)
         expenseRepository.deleteById(id)
         // Si ese gasto abrió un plan, sus plazos pendientes se van con él.
         db.installmentDao().deletePendingForPlan(id)
+        // Un borrado también mueve la base neta de su categoría.
+        if (removed != null && removed.countsInTotals()) {
+            BudgetAlerts.checkCategory(
+                context, db, settings, fxRates,
+                removed.categoryId, removed.timestamp
+            )
+        }
     }
 
-    fun updateExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
+    fun updateExpense(
+        original: ExpenseEntity,
+        expense: ExpenseEntity,
+        chargeDay: Int? = null
+    ) = viewModelScope.launch {
         // El diálogo trabaja con una copia que puede no tener aún el plan:
         // se conserva el de la BD para no reabrirlo (duplicaba plazos).
         val current = db.expenseDao().getById(expense.id)
@@ -421,7 +434,28 @@ class DashboardViewModel @Inject constructor(
         } else {
             merged = merged.copy(tripManual = false)
         }
-        expenseRepository.update(merged)
+        // El snapshot de apertura distingue lo que el usuario cambió
+        // de lo que el ciclo de vida movió mientras tanto (FX-01 r1).
+        expenseRepository.update(merged, original = original)
+        val storedAfter = db.expenseDao().getById(merged.id)
+        // Evaluación presupuestaria también para cambios manuales:
+        // categoría nueva y, si cambió o el tipo viejo computaba, la
+        // anterior. INCOME nunca mueve la base neta.
+        if (storedAfter != null && storedAfter.countsInTotals()) {
+            BudgetAlerts.checkCategory(
+                context, db, settings, fxRates,
+                storedAfter.categoryId, storedAfter.timestamp
+            )
+        }
+        if (current != null && current.countsInTotals() &&
+            (current.categoryId != storedAfter?.categoryId ||
+                current.timestamp != storedAfter?.timestamp)
+        ) {
+            BudgetAlerts.checkCategory(
+                context, db, settings, fxRates,
+                current.categoryId, current.timestamp
+            )
+        }
         // Si este gasto es el origen del plan, los plazos pendientes
         // heredan el nombre/importe nuevos (antes quedaban congelados).
         if (merged.installmentPlanId == merged.id) {
@@ -467,6 +501,14 @@ class DashboardViewModel @Inject constructor(
         val saved = clean.copy(id = expenseRepository.add(clean))
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)
+        // Alta manual también dispara la política presupuestaria
+        // (FX-01 audit r1): EXPENSE/REFUND/REIMBURSEMENT mueven el neto.
+        if (saved.countsInTotals()) {
+            BudgetAlerts.checkCategory(
+                context, db, settings, fxRates,
+                saved.categoryId, saved.timestamp
+            )
+        }
         SpentIAWidget.updateAll(context)
     }
 

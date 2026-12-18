@@ -1,6 +1,12 @@
 package com.spentia.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.HiltAndroidApp
@@ -41,13 +47,32 @@ class SpentIAApp : Application() {
             // FX-01: prefetch de las fechas de referencia necesarias y
             // revalidación de tipos provisionales — una pasada por
             // arranque, sin polling.
-            val dates = database.expenseDao().getAll()
-                .filter { it.currency != "EUR" }
-                .mapTo(mutableSetOf()) {
-                    com.spentia.app.data.money.FxDates.of(it)
-                }
-            fxRates.prefetch(dates)
+            fxRates.prefetch(neededFxDates())
         }
+        // FX-01 audit r1 — triggers externos de revalidación, cada uno
+        // acotado a una pasada por evento y coalescido por fecha:
+        // restauración de conectividad y rollover de día.
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        cm.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    appScope.launch {
+                        fxRates.afterExternalEvent(neededFxDates())
+                    }
+                }
+            }
+        )
+        registerReceiver(
+            object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    appScope.launch {
+                        fxRates.afterExternalEvent(neededFxDates())
+                    }
+                }
+            },
+            IntentFilter(Intent.ACTION_DATE_CHANGED)
+        )
         appScope.launch {
             // Cuando un lote de tipos se resuelve, las categorías con
             // evaluación presupuestaria diferida se reevalúan una vez.
@@ -59,4 +84,11 @@ class SpentIAApp : Application() {
         }
         InstallmentReminders.schedule(this)
     }
+
+    private suspend fun neededFxDates(): Set<String> =
+        database.expenseDao().getAll()
+            .filter { it.currency != "EUR" }
+            .mapTo(mutableSetOf()) {
+                com.spentia.app.data.money.FxDates.of(it)
+            }
 }

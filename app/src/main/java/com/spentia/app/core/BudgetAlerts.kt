@@ -44,9 +44,27 @@ object BudgetAlerts {
         expense: ExpenseEntity
     ) {
         if (expense.type == "INCOME") return
-        val categoryId = expense.categoryId ?: return
-        val cal = Calendar.getInstance()
-        evaluate(context, db, settings, fxRates, categoryId, cal)
+        checkCategory(
+            context, db, settings, fxRates,
+            expense.categoryId, expense.timestamp
+        )
+    }
+
+    /**
+     * Evalúa una categoría en el mes de [timestamp] (alta, edición o
+     * borrado manuales también disparan la política — FX-01 audit r1).
+     */
+    suspend fun checkCategory(
+        context: Context,
+        db: SpentIADatabase,
+        settings: SettingsRepository,
+        fxRates: FxRateRepository,
+        categoryId: Long?,
+        timestamp: Long = System.currentTimeMillis()
+    ) {
+        val catId = categoryId ?: return
+        val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
+        evaluate(context, db, settings, fxRates, catId, cal)
     }
 
     /**

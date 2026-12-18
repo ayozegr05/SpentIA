@@ -779,7 +779,7 @@ fun DashboardScreen(
             noteSuggestions = state.noteSuggestions,
             onDismiss = { editingExpense = null },
             onSave = { updated, chargeDay ->
-                viewModel.updateExpense(updated, chargeDay)
+                viewModel.updateExpense(expense, updated, chargeDay)
                 editingExpense = null
             }
         )

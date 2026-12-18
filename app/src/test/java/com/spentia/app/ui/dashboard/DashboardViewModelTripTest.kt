@@ -104,7 +104,7 @@ class DashboardViewModelTripTest {
         // tripB exists and covers the date, regardless of what
         // activeAt() would return.
         val current = runBlocking { db.expenseDao().getById(expenseId)!! }
-        vm.updateExpense(current.copy(note = "n1"))
+        vm.updateExpense(current, current.copy(note = "n1"))
 
         val saved = runBlocking { awaitNote("n1") }
         assertEquals(tripB, saved.tripId)
@@ -115,7 +115,10 @@ class DashboardViewModelTripTest {
         // Same expense, but moved outside tripB's range (Dec 25) while
         // no trip covers it → link removed.
         val current = runBlocking { db.expenseDao().getById(expenseId)!! }
-        vm.updateExpense(current.copy(note = "n2", timestamp = ts(2025, 12, 25)))
+        vm.updateExpense(
+            current,
+            current.copy(note = "n2", timestamp = ts(2025, 12, 25))
+        )
 
         val saved = runBlocking { awaitNote("n2") }
         assertNull(saved.tripId)

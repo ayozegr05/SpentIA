@@ -323,7 +323,8 @@ object NotificationParser {
     private val completedRefundRegex = Regex(
         """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)|""" +
             """(?:reembolso|devoluci[óo]n)\s+(?:de\s+[\d.,]+\s*[€$£]?\s*)?""" +
-            """(?:realizad|completad|procesad|acreditad)|refund(?:ed)?""",
+            """(?:realizad|completad|procesad|acreditad)|""" +
+            """refunded|refund (?:has been |was )?(?:processed|completed|issued|credited|made)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -412,7 +413,12 @@ object NotificationParser {
             return MovementClass.PendingRefund
         }
         val incoming = incomeKeywords.any { lower.contains(it) }
-        if (incoming && reimbursementMarkers.any { lower.contains(it) }) {
+        // FX-01 audit r1: el REIMBURSEMENT automático se limita a un
+        // Bizum ENTRANTE reconocido — una transferencia con "para la
+        // cena" en el concepto sigue siendo INCOME (editable a mano).
+        if (incoming && lower.contains("bizum") &&
+            reimbursementMarkers.any { lower.contains(it) }
+        ) {
             val category = contextAliases.firstOrNull { (aliases, _) ->
                 aliases.any { alias ->
                     Regex("""\b${Regex.escape(alias)}\b""", RegexOption.IGNORE_CASE)

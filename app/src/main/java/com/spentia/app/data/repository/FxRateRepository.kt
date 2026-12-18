@@ -111,6 +111,19 @@ class FxRateRepository @Inject constructor(
     }
 
     /**
+     * External triggers (FX-01 audit r1): connectivity restoration,
+     * day rollover and backup restore reset the session bounds and
+     * resolve every needed date again — one pass per event, never
+     * polled, and still coalesced per key so there are no duplicate
+     * requests.
+     */
+    suspend fun afterExternalEvent(dates: Set<String>) {
+        attemptedThisSession.clear()
+        revalidatedThisSession.clear()
+        prefetch(dates)
+    }
+
+    /**
      * Startup prefetch: resolve every fxDate the stored movements need
      * plus revalidation of provisional rows. Called once per process.
      */

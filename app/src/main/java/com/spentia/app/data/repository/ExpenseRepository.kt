@@ -62,27 +62,50 @@ class ExpenseRepository @Inject constructor(
      * asociación automática de ajustes/liberaciones (DEDUP-01b).
      * Categoría, nota y viaje no invalidan.
      */
-    suspend fun update(expense: ExpenseEntity) {
+    suspend fun update(expense: ExpenseEntity, original: ExpenseEntity? = null) {
         // Lectura+escritura atómicas: una liquidación/liberación que se
         // produce entre getById y update no puede ser revertida por el
         // guardado de un formulario obsoleto (auditoría ronda 3).
         database.withTransaction {
             val stored = dao.getById(expense.id)
-            // Un formulario abierto antes de una liquidación/liberación
-            // trae importe y estado obsoletos: el ciclo de vida ganó — se
-            // conserva importe definitivo, estado y evidencia, y se
-            // aplican solo los campos editables (nota, categoría,
-            // viaje...). Una divergencia de chargeState nunca viene del
-            // formulario (no se edita ahí).
-            val lifecycleMoved = stored != null &&
+            // Formulario obsoleto (FX-01 audit r1): el diálogo abre una
+            // copia; si el ciclo de vida movió la fila mientras tanto
+            // (ajuste 150->38.03, liberación) solo se aplican los campos
+            // que el usuario cambió DE VERDAD respecto a su snapshot.
+            // Un campo igual al snapshot conserva el valor actual de BD
+            // — el formulario obsoleto jamás restaura el importe viejo.
+            var effective = if (original != null && stored != null) {
+                expense.copy(
+                    amountCents = if (expense.amountCents != original.amountCents)
+                        expense.amountCents else stored.amountCents,
+                    currency = if (expense.currency != original.currency)
+                        expense.currency else stored.currency,
+                    merchant = if (expense.merchant != original.merchant)
+                        expense.merchant else stored.merchant,
+                    timestamp = if (expense.timestamp != original.timestamp)
+                        expense.timestamp else stored.timestamp,
+                    type = if (expense.type != original.type)
+                        expense.type else stored.type,
+                    sourcePackage = stored.sourcePackage,
+                    rawText = stored.rawText,
+                    chargeState = stored.chargeState,
+                    seenSources = stored.seenSources,
+                    userEdited = stored.userEdited || expense.userEdited
+                )
+            } else if (stored != null &&
                 stored.chargeState != expense.chargeState &&
                 stored.type == expense.type
-            var effective = if (lifecycleMoved) expense.copy(
-                amountCents = stored!!.amountCents,
-                currency = stored.currency,
-                rawText = stored.rawText,
-                chargeState = stored.chargeState
-            ) else expense
+            ) {
+                // Fallback sin snapshot (rutas programáticas): el ciclo
+                // de vida movió la fila — conserva importe definitivo,
+                // estado y evidencia, aplica solo campos editables.
+                expense.copy(
+                    amountCents = stored.amountCents,
+                    currency = stored.currency,
+                    rawText = stored.rawText,
+                    chargeState = stored.chargeState
+                )
+            } else expense
             // Precedencia manual (FX-01): reclasificar el TYPE de una
             // retención PENDING o liberada la desvincula del ciclo de
             // vida automático en la MISMA escritura — chargeState a NULL
@@ -103,7 +126,7 @@ class ExpenseRepository @Inject constructor(
                     com.spentia.app.data.money.FxDates.fxDateOf(effective.timestamp)
                 else -> effective.fxDate ?: stored.fxDate
             }
-            val identityChanged = stored != null && !lifecycleMoved && (
+            val identityChanged = stored != null && (
                 stored.amountCents != effective.amountCents ||
                     stored.currency != effective.currency ||
                     stored.merchant?.trim()?.lowercase() !=

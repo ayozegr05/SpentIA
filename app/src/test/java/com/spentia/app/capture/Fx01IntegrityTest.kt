@@ -153,6 +153,34 @@ class Fx01IntegrityTest {
         assertEquals(ExpenseType.INCOME, onlyExpense().type)
     }
 
+    // ---------- Audit r1: confirmed classification cases ----------
+
+    @Test
+    fun `English refund request creates no movement`() = runBlocking {
+        // Pending request — never a financial movement.
+        val r = capture("Refund request 30.00 EUR")
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `outgoing refund fee stays EXPENSE`() = runBlocking {
+        val r = capture("You paid 5.00 EUR refund fee")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.EXPENSE, onlyExpense().type)
+    }
+
+    @Test
+    fun `transfer for dinner is INCOME, not auto REIMBURSEMENT`() = runBlocking {
+        // Contextual REIMBURSEMENT is restricted to recognized incoming
+        // Bizum — a transfer with "para la cena" stays INCOME.
+        val r = capture(
+            "Has recibido una transferencia de 1000 EUR para la cena"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.INCOME, onlyExpense().type)
+    }
+
     @Test
     fun `isolated devolucion word does not classify REFUND`() {
         // "devolución" alone = pending-ish vocabulary, not evidence of
@@ -203,7 +231,7 @@ class Fx01IntegrityTest {
     fun `reclassifying a PENDING hold detaches it atomically`() = runBlocking {
         val hold = seedHold()
         val repo = ExpenseRepository(db.expenseDao(), db)
-        repo.update(hold.copy(type = ExpenseType.REFUND, categoryId = 1L))
+        repo.update(hold.copy(type = ExpenseType.REFUND, categoryId = 1L), original = hold)
         val stored = db.expenseDao().getById(hold.id)!!
         assertEquals(ExpenseType.REFUND, stored.type)
         assertNull(stored.chargeState)
@@ -215,7 +243,7 @@ class Fx01IntegrityTest {
     fun `delayed release cannot overwrite a corrected hold`() = runBlocking {
         val hold = seedHold()
         val repo = ExpenseRepository(db.expenseDao(), db)
-        repo.update(hold.copy(type = ExpenseType.INCOME))
+        repo.update(hold.copy(type = ExpenseType.INCOME), original = hold)
         val r = capture(
             "Se ha cancelado el cargo de 150,00 €",
             pkg = "de.traderepublic.app",
@@ -231,7 +259,7 @@ class Fx01IntegrityTest {
     fun `delayed adjustment becomes a separate noted movement`() = runBlocking {
         val hold = seedHold()
         val repo = ExpenseRepository(db.expenseDao(), db)
-        repo.update(hold.copy(type = ExpenseType.REFUND))
+        repo.update(hold.copy(type = ExpenseType.REFUND), original = hold)
         val r = capture(
             "Tu pago se ha ajustado a 38,03 €",
             pkg = "de.traderepublic.app",
@@ -261,12 +289,46 @@ class Fx01IntegrityTest {
         val hold = (r as PaymentCapture.CaptureResult.Inserted).expense
         assertEquals(ChargeState.PENDING, hold.chargeState)
         val repo = ExpenseRepository(db.expenseDao(), db)
-        repo.update(hold.copy(type = ExpenseType.REFUND))
+        repo.update(hold.copy(type = ExpenseType.REFUND), original = hold)
         val changed = com.spentia.app.core.HoldPatterns.settleStaleHolds(db)
         assertEquals(0, changed)
         val stored = db.expenseDao().getById(hold.id)!!
         assertEquals(ExpenseType.REFUND, stored.type)
         assertNull(stored.chargeState)
+    }
+
+    @Test
+    fun `stale editor never restores the pre-settlement amount`() = runBlocking {
+        // Audit r1: editor opened on the 150 hold; the bank settles it
+        // to 38.03 while open; the user changes only the TYPE and saves.
+        // The settled amount must survive — the form never restores 150.
+        val snapshot = seedHold()
+        val settle = capture(
+            "Tu pago se ha ajustado a 38,03 €",
+            pkg = "de.traderepublic.app",
+            postTime = System.currentTimeMillis(), sbnKey = "adjStale"
+        )
+        assertTrue(settle is PaymentCapture.CaptureResult.Adjusted)
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(snapshot.copy(type = ExpenseType.REFUND), original = snapshot)
+        val stored = db.expenseDao().getById(snapshot.id)!!
+        assertEquals(3_803L, stored.amountCents)
+        assertEquals(ExpenseType.REFUND, stored.type)
+        assertNull(stored.chargeState)
+    }
+
+    @Test
+    fun `explicit amount edit still wins over the stored value`() = runBlocking {
+        // Intentional corrections remain supported: typing a new amount
+        // is a real edit, not a stale field.
+        val snapshot = seedHold()
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(
+            snapshot.copy(amountCents = 9_999, type = ExpenseType.EXPENSE),
+            original = snapshot
+        )
+        val stored = db.expenseDao().getById(snapshot.id)!!
+        assertEquals(9_999L, stored.amountCents)
     }
 
     @Test
@@ -351,5 +413,35 @@ class Fx01IntegrityTest {
             FxRateRepository.FetchResult("2026-01-10", mapOf("USD" to 1.08))
         }
         assertEquals(1, repo2.ratesFor(setOf("2026-01-10")).size)
+    }
+
+    @Test
+    fun `external event resets session bounds and revalidates once`() = runBlocking {
+        // Audit r4: connectivity restore / day rollover / restore each
+        // trigger one fresh resolution pass — bounded per event, still
+        // coalesced, never polled.
+        var calls = 0
+        var latest = "2026-01-09"
+        val repo = FxRateRepository(db.fxRateDao()) { date ->
+            calls++
+            FxRateRepository.FetchResult(
+                if (date == null) latest else "2026-01-09",
+                mapOf("USD" to 1.08)
+            )
+        }
+        repo.ratesFor(setOf("2026-01-11")) // provisional (Sunday)
+        // First revalidation pass fetches once; a second one in the
+        // same session is bounded — no polling loop.
+        repo.revalidateProvisional()
+        val afterReval = calls
+        repo.revalidateProvisional()
+        assertEquals(afterReval, calls)
+        // External event (e.g. connectivity back): bounds reset, one
+        // fresh pass promotes the provisional row.
+        latest = "2026-01-12"
+        repo.afterExternalEvent(setOf("2026-01-11"))
+        val row = repo.ratesFor(setOf("2026-01-11"))["2026-01-11" to "USD"]!!
+        assertTrue(row.pinned)
+        assertTrue(calls > afterReval)
     }
 }
