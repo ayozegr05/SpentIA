@@ -126,8 +126,12 @@ object PaymentCapture {
             // casi seguro marketing ("1.200 ETFs... 1€ de comisión"). Se
             // exime Wallet, que legitima manda texto pelado
             // ("LIMA&LIMON 2,40€ con Visa Card") sin verbo.
+            // Una forma de devolución COMPLETADA también es evidencia
+            // transaccional y supera la puerta (FX-01): "Te hemos
+            // devuelto 30,00 €" no lleva vocabulario genérico.
             if (packageName != WALLET_PKG &&
-                !NotificationParser.hasTransactionHint(content)
+                !NotificationParser.hasTransactionHint(content) &&
+                !NotificationParser.hasCompletedRefundEvidence(content)
             ) {
                 return@run CaptureResult.Discarded("sin vocabulario de transacción")
             }
@@ -268,8 +272,26 @@ object PaymentCapture {
             }
         }
 
+        // Clasificación del movimiento (FX-01): una solicitud o anuncio
+        // futuro de devolución jamás crea movimiento.
+        val movement = when (val mc = NotificationParser.detectMovementClass(content)) {
+            NotificationParser.MovementClass.PendingRefund ->
+                return CaptureResult.Discarded(
+                    "devolución solicitada o anunciada, aún no acreditada"
+                ) to null
+            is NotificationParser.MovementClass.Classified -> mc
+        }
+
         val rule = db.merchantRuleDao().getEnabled()
             .firstOrNull { content.contains(it.keyword, ignoreCase = true) }
+        // Bizum contextual: la categoría sugerida se resuelve por nombre
+        // contra las categorías reales del usuario (una renombrada o
+        // borrada simplemente no sugiere).
+        val suggestedCategoryId = movement.suggestedCategory?.let { name ->
+            db.categoryDao().getAll().firstOrNull {
+                it.name.equals(name, ignoreCase = true)
+            }?.id
+        }
 
         // PayPal: solo formatos reconocidos aportan comercio — el
         // fallback de conectores genéricos ("en proceso" -> "proceso")
@@ -282,15 +304,19 @@ object PaymentCapture {
             amountCents = parsed.cents,
             currency = parsed.currency,
             merchant = merchant,
-            categoryId = rule?.categoryId,
+            categoryId = rule?.categoryId ?: suggestedCategoryId,
             sourcePackage = packageName,
             rawText = content,
+            timestamp = eventTime,
             note = adjustNote,
-            type = NotificationParser.detectDirection(content).name,
+            type = movement.type,
             payMethod = if (paypalLike ||
                 merchant.equals("PayPal", ignoreCase = true)
             ) "PayPal" else null,
-            seenSources = packageName
+            seenSources = packageName,
+            // FX-01: fecha de referencia congelada una vez, de la zona
+            // del dispositivo en el momento de la captura.
+            fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime)
         )
 
         // Plazo ya confirmado a mano desde el aviso: el cargo real del
@@ -303,7 +329,7 @@ object PaymentCapture {
         // de cuotas — ni absorbe una cuota confirmada ni se fusiona con
         // movimientos vinculados a un plan (DEDUP-01b, auditoría §4).
         val probableHold = HoldPatterns.matchesDeep(expense) != null
-        if (expense.type != ExpenseType.INCOME && !paypalLike && !probableHold) {
+        if (expense.type == ExpenseType.EXPENSE && !paypalLike && !probableHold) {
             InstallmentPlans.absorbIntoConfirmed(
                 db, packageName, content, parsed.cents, parsed.currency
             )?.let {
@@ -354,7 +380,7 @@ object PaymentCapture {
             // gasto definitivo hasta su liquidación (DEDUP-01b).
             val marked = expense.copy(
                 chargeState =
-                    if (expense.type != ExpenseType.INCOME &&
+                    if (expense.type == ExpenseType.EXPENSE &&
                         expense.installmentPlanId == null &&
                         HoldPatterns.matchesDeep(expense) != null
                     ) ChargeState.PENDING else null
@@ -391,7 +417,7 @@ object PaymentCapture {
         // editada a mano no se remarca.
         val marked = if (merged.chargeState == null && !merged.userEdited &&
             merged.installmentPlanId == null &&
-            merged.type != ExpenseType.INCOME &&
+            merged.type == ExpenseType.EXPENSE &&
             HoldPatterns.matchesDeep(merged) != null
         ) merged.copy(chargeState = ChargeState.PENDING) else merged
         if (marked != dup) db.expenseDao().update(marked)
@@ -419,7 +445,7 @@ object PaymentCapture {
                 val p = HoldPatterns.matchesDeep(e)
                 val holdPostTime = db.captureEventDao()
                     .earliestPostTimeForExpense(e.id, packageName)
-                e.type != ExpenseType.INCOME && !e.userEdited &&
+                e.type == ExpenseType.EXPENSE && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     parsed.cents > 0 && parsed.cents < e.amountCents &&
@@ -459,7 +485,7 @@ object PaymentCapture {
                 val p = HoldPatterns.matchesDeep(e)
                 val holdPostTime = db.captureEventDao()
                     .earliestPostTimeForExpense(e.id, packageName)
-                e.type != ExpenseType.INCOME && !e.userEdited &&
+                e.type == ExpenseType.EXPENSE && !e.userEdited &&
                     e.installmentPlanId == null && p != null &&
                     e.currency == parsed.currency &&
                     e.amountCents == parsed.cents &&

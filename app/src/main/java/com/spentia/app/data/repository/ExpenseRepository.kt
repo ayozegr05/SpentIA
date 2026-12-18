@@ -44,7 +44,16 @@ class ExpenseRepository @Inject constructor(
     suspend fun getAll(): List<ExpenseEntity> = dao.getAll()
 
     suspend fun add(expense: ExpenseEntity): Long =
-        dao.insert(expense.copy(merchant = expense.merchant?.trim()?.ifBlank { null }))
+        dao.insert(
+            expense.copy(
+                merchant = expense.merchant?.trim()?.ifBlank { null },
+                // FX-01: la fecha de referencia se congela una vez al
+                // escribir — una restauración en otra zona jamás la
+                // recalcula (ya viene persistida).
+                fxDate = expense.fxDate
+                    ?: com.spentia.app.data.money.FxDates.fxDateOf(expense.timestamp)
+            )
+        )
 
     /**
      * Ruta de edición manual. Si cambia un campo que determina la
@@ -66,23 +75,46 @@ class ExpenseRepository @Inject constructor(
             // viaje...). Una divergencia de chargeState nunca viene del
             // formulario (no se edita ahí).
             val lifecycleMoved = stored != null &&
-                stored.chargeState != expense.chargeState
-            val effective = if (lifecycleMoved) expense.copy(
+                stored.chargeState != expense.chargeState &&
+                stored.type == expense.type
+            var effective = if (lifecycleMoved) expense.copy(
                 amountCents = stored!!.amountCents,
                 currency = stored.currency,
                 rawText = stored.rawText,
                 chargeState = stored.chargeState
             ) else expense
+            // Precedencia manual (FX-01): reclasificar el TYPE de una
+            // retención PENDING o liberada la desvincula del ciclo de
+            // vida automático en la MISMA escritura — chargeState a NULL
+            // + userEdited, de forma que un timeout, un ajuste tardío o
+            // una liberación jamás la sobrescriben. La evidencia
+            // (rawText, seenSources) se conserva intacta.
+            if (stored != null && stored.chargeState != null &&
+                effective.type != stored.type
+            ) {
+                effective = effective.copy(chargeState = null)
+            }
+            // fxDate (FX-01): se conserva; solo se recalcula si el
+            // usuario edita la FECHA del movimiento.
+            val fxDate = when {
+                stored == null -> effective.fxDate
+                    ?: com.spentia.app.data.money.FxDates.fxDateOf(effective.timestamp)
+                stored.timestamp != effective.timestamp ->
+                    com.spentia.app.data.money.FxDates.fxDateOf(effective.timestamp)
+                else -> effective.fxDate ?: stored.fxDate
+            }
             val identityChanged = stored != null && !lifecycleMoved && (
                 stored.amountCents != effective.amountCents ||
                     stored.currency != effective.currency ||
                     stored.merchant?.trim()?.lowercase() !=
                         effective.merchant?.trim()?.lowercase() ||
-                    stored.sourcePackage != effective.sourcePackage
+                    stored.sourcePackage != effective.sourcePackage ||
+                    stored.type != effective.type
                 )
             dao.update(
                 effective.copy(
                     merchant = effective.merchant?.trim()?.ifBlank { null },
+                    fxDate = fxDate,
                     userEdited = effective.userEdited ||
                         stored?.userEdited == true || identityChanged
                 )

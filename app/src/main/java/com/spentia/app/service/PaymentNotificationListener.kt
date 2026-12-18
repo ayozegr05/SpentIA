@@ -29,6 +29,9 @@ class PaymentNotificationListener : NotificationListenerService() {
     @Inject
     lateinit var db: SpentIADatabase
 
+    @Inject
+    lateinit var fxRates: com.spentia.app.data.repository.FxRateRepository
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (!settings.isPackageEnabled(sbn.packageName)) return
 
@@ -89,7 +92,8 @@ class PaymentNotificationListener : NotificationListenerService() {
                     // el importe final (DEDUP-01b, auditoría §6).
                     if (result.expense.chargeState == null) {
                         BudgetAlerts.checkAndNotify(
-                            applicationContext, db, result.expense
+                            applicationContext, db, settings, fxRates,
+                            result.expense
                         )
                     }
                     SpentIAWidget.updateAll(applicationContext)
@@ -104,7 +108,8 @@ class PaymentNotificationListener : NotificationListenerService() {
                 is PaymentCapture.CaptureResult.Adjusted -> {
                     CaptureNotifier.updateAdjusted(applicationContext, result.expense)
                     BudgetAlerts.checkAndNotify(
-                        applicationContext, db, result.expense
+                        applicationContext, db, settings, fxRates,
+                        result.expense
                     )
                     SpentIAWidget.updateAll(applicationContext)
                     NotificationLogger.setResult(applicationContext, logId, summary)

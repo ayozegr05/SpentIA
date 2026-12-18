@@ -298,4 +298,133 @@ object NotificationParser {
         return if (incomeKeywords.any { lower.contains(it) }) Direction.INCOME
         else Direction.EXPENSE
     }
+
+    // ---------- Clasificación de movimientos (FX-01) ----------
+
+    /**
+     * Result of movement classification. [PendingRefund] is a VETO:
+     * a pending request or future announcement creates no movement at
+     * all — money that has not been credited is never recorded.
+     */
+    sealed interface MovementClass {
+        data object PendingRefund : MovementClass
+        data class Classified(
+            val type: String,
+            val suggestedCategory: String? = null
+        ) : MovementClass
+    }
+
+    /**
+     * Devolución COMPLETADA: evidencia perfectiva de dinero ya
+     * devuelto/acreditado ("te hemos devuelto", "reembolso realizado",
+     * "refunded"). Es por sí misma evidencia transaccional — también
+     * sirve como puerta de admisión en PaymentCapture.
+     */
+    private val completedRefundRegex = Regex(
+        """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)|""" +
+            """(?:reembolso|devoluci[óo]n)\s+(?:de\s+[\d.,]+\s*[€$£]?\s*)?""" +
+            """(?:realizad|completad|procesad|acreditad)|refund(?:ed)?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasCompletedRefundEvidence(text: String): Boolean =
+        completedRefundRegex.containsMatchIn(text)
+
+    /**
+     * Solicitud pendiente o anuncio futuro de devolución: vocabulario
+     * de devolución SIN dinero acreditado. Con evidencia entrante
+     * veta la clasificación — jamás crea movimiento.
+     */
+    private val pendingRefundRegex = Regex(
+        """solicitud de (?:la )?devoluci[óo]n|tramitando (?:tu |la )?(?:devoluci[óo]n|reembolso)|""" +
+            """te devolveremos|te reembolsaremos|se procesar[aá] (?:la|tu|el) (?:devoluci[óo]n|reembolso)|""" +
+            """recibir[aá]s (?:un |la |el )?(?:reembolso|devoluci[óo]n)|""" +
+            """devoluci[óo]n (?:solicitada|en tr[áa]mite|pendiente)|""" +
+            """refund (?:request|pending|will be)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasPendingRefundEvidence(text: String): Boolean =
+        pendingRefundRegex.containsMatchIn(text)
+
+    /**
+     * Evidencia de dinero SALIENTE: si el texto dice que el usuario
+     * pagó/gastó, es EXPENSE aunque mencione "devolución" (un cargo por
+     * gastos de devolución NO es un reembolso).
+     */
+    // Límites de palabra: "la compra del supermercado" en un Bizum
+    // recibido NO es un cargo saliente aunque contenga "compra de".
+    private val outgoingRegex = Regex(
+        """\b(?:has pagado|pagaste|has gastado|gastaste|compra en|""" +
+            """pago de|compra de|cargo de|te han cobrado|cargo en|""" +
+            """adeudo|you paid|you spent|charged)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isOutgoing(text: String): Boolean =
+        outgoingRegex.containsMatchIn(text)
+
+    /**
+     * Marcadores acotados de reembolso compartido en el concepto de un
+     * Bizum recibido — exact-phrase, owner-approved list.
+     */
+    private val reimbursementMarkers = listOf(
+        "mi parte", "para la", "para el", "lo de", "tu parte", "mitad de"
+    )
+
+    /**
+     * Alias de contexto de gasto -> nombre de categoría por defecto.
+     * El contexto debe co-ocurrir con un marcador: "mi parte del hotel"
+     * sí, "gracias por el hotel" no.
+     */
+    private val contextAliases: List<Pair<List<String>, String>> = listOf(
+        listOf("cena", "comida", "restaurante", "tapeo", "pizza", "kebab", "cafe", "café", "bar", "desayuno", "menu", "menú") to "Restaurantes",
+        listOf("gasolina", "gasoil", "gasóleo", "parking", "aparcamiento", "peaje", "taxi", "metro", "bus", "billete", "tren", "cabify", "uber") to "Transporte",
+        listOf("hotel", "vuelo", "vuelos", "airbnb", "alojamiento", "viaje", "ferry", "hostal", "apartamento") to "Viajes",
+        listOf("supermercado", "compra", "mercadona", "lidl", "carrefour", "aldi", "hipercor", "eroski") to "Compra",
+        listOf("cine", "concierto", "entradas", "fiesta", "copas", "teatro", "museo") to "Ocio",
+        listOf("farmacia", "médico", "medico", "dentista", "óptica", "optica") to "Salud",
+        listOf("ropa", "zapatillas", "zapatos") to "Ropa",
+        listOf("alquiler", "piso", "luz", "agua", "internet", "comunidad") to "Hogar"
+    )
+
+    /**
+     * Clasifica el movimiento con evidencia contextual (FX-01).
+     * Orden de decisión:
+     *  1. Devolución completada → REFUND.
+     *  2. Evidencia saliente → EXPENSE (un cargo "por devolución" no es
+     *     devolución).
+     *  3. Devolución pendiente/anunciada entrante → PendingRefund
+     *     (veto: no crea movimiento).
+     *  4. Bizum entrante con marcador + contexto → REIMBURSEMENT +
+     *     categoría sugerida.
+     *  5. Evidencia entrante → INCOME (sesgo conservador: regalos,
+     *     trabajo, conceptos ambiguos).
+     *  6. Resto → EXPENSE.
+     */
+    fun detectMovementClass(text: String): MovementClass {
+        val lower = text.lowercase()
+        if (completedRefundRegex.containsMatchIn(text)) {
+            return MovementClass.Classified("REFUND")
+        }
+        if (isOutgoing(text)) return MovementClass.Classified("EXPENSE")
+        if (pendingRefundRegex.containsMatchIn(text)) {
+            return MovementClass.PendingRefund
+        }
+        val incoming = incomeKeywords.any { lower.contains(it) }
+        if (incoming && reimbursementMarkers.any { lower.contains(it) }) {
+            val category = contextAliases.firstOrNull { (aliases, _) ->
+                aliases.any { alias ->
+                    Regex("""\b${Regex.escape(alias)}\b""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(text)
+                }
+            }?.second
+            if (category != null) {
+                return MovementClass.Classified("REIMBURSEMENT", category)
+            }
+        }
+        return MovementClass.Classified(
+            if (incoming) "INCOME" else "EXPENSE"
+        )
+    }
 }

@@ -1,0 +1,355 @@
+package com.spentia.app.capture
+
+import androidx.room.Room
+import com.spentia.app.core.PaymentCapture
+import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ChargeState
+import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.money.FxDates
+import com.spentia.app.data.parser.NotificationParser
+import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+/**
+ * FX-01 integrity suite — the acceptance-matrix scenarios that need
+ * the real capture path: admission → classification → persistence on
+ * an in-memory Room database with fully synthetic notification texts.
+ * Covers the FX-69e..j end-to-end flows, contextual Bizum rules,
+ * replay protection, the hold-detach lifecycle (FX-79..84) and the
+ * FX pinning lifecycle of FxRateRepository.
+ */
+@RunWith(RobolectricTestRunner::class)
+class Fx01IntegrityTest {
+
+    private lateinit var db: SpentIADatabase
+    private val bank = "es.banco.test"
+
+    @Before
+    fun setUp() = runBlocking {
+        db = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(), SpentIADatabase::class.java
+        ).allowMainThreadQueries().build()
+        db.categoryDao().insertAll(
+            listOf(
+                CategoryEntity(1, "Restaurantes", "restaurant", "#FF0000"),
+                CategoryEntity(2, "Transporte", "car", "#00FF00"),
+                CategoryEntity(3, "Viajes", "flight", "#0000FF"),
+                CategoryEntity(4, "Compra", "cart", "#FF00FF")
+            )
+        )
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private suspend fun capture(text: String, pkg: String = bank,
+                                postTime: Long? = null, sbnKey: String? = null) =
+        PaymentCapture.process(
+            db, pkg, null, text, sbnKey = sbnKey, postTime = postTime
+        )
+
+    private suspend fun onlyExpense(): ExpenseEntity =
+        db.expenseDao().getAll().single()
+
+    // ---------- FX-69e..j: refund flows end-to-end ----------
+
+    @Test
+    fun `completed refund admitted and stored as REFUND`() = runBlocking {
+        val r = capture("Te hemos devuelto 30,00 €")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.REFUND, onlyExpense().type)
+        assertEquals(3_000L, onlyExpense().amountCents)
+    }
+
+    @Test
+    fun `completed reimbursement form stored as REFUND`() = runBlocking {
+        capture("Te hemos reembolsado 30,00 €")
+        assertEquals(ExpenseType.REFUND, onlyExpense().type)
+        capture("Reembolso de 10,00 € realizado", postTime = 1_000L)
+        val all = db.expenseDao().getAll()
+        assertEquals(2, all.size)
+        assertTrue(all.all { it.type == ExpenseType.REFUND })
+    }
+
+    @Test
+    fun `pending refund request creates no movement`() = runBlocking {
+        val r = capture("Solicitud de devolución: 30,00 €")
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `future refund announcement creates no movement`() = runBlocking {
+        val r = capture("Te devolveremos 30,00 €")
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `outgoing return-related charge stays EXPENSE`() = runBlocking {
+        val r = capture("Has pagado 5,00 € por gastos de devolución")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.EXPENSE, onlyExpense().type)
+    }
+
+    @Test
+    fun `te devolvemos alone never establishes a refund`() = runBlocking {
+        // Future/unbounded promise: no movement at all.
+        val r = capture("Te devolvemos el importe de tu pedido, 30,00 €")
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    // ---------- Contextual Bizum reimbursements ----------
+
+    @Test
+    fun `bizum mi parte de la cena becomes REIMBURSEMENT with category`() = runBlocking {
+        capture("Has recibido un Bizum de Ana: mi parte de la cena 30,00 €")
+        val e = onlyExpense()
+        assertEquals(ExpenseType.REIMBURSEMENT, e.type)
+        assertEquals(1L, e.categoryId) // Restaurantes
+    }
+
+    @Test
+    fun `bizum contextual variants resolve their categories`() = runBlocking {
+        capture("Bizum recibido de Luis: para la cena 30,00 €", postTime = 1L)
+        capture("Bizum recibido de Luis: lo de la gasolina 30,00 €", postTime = 2L)
+        capture("Bizum recibido de Luis: mi parte del hotel 60,00 €", postTime = 3L)
+        capture("Bizum recibido de Luis: para la compra del supermercado 40,00 €", postTime = 4L)
+        val all = db.expenseDao().getAll()
+        assertEquals(4, all.size)
+        assertTrue(all.all { it.type == ExpenseType.REIMBURSEMENT })
+        assertEquals(setOf(1L, 2L, 3L, 4L), all.map { it.categoryId }.toSet())
+    }
+
+    @Test
+    fun `gift work and ambiguous bizum stay INCOME`() = runBlocking {
+        capture("Has recibido un Bizum de Ana: feliz cumpleaños 30,00 €", postTime = 1L)
+        capture("Bizum recibido de Cliente: trabajo freelance 300,00 €", postTime = 2L)
+        capture("Has recibido un Bizum de 30,00 €", postTime = 3L)
+        // Marker without spending context → conservative INCOME.
+        capture("Bizum recibido de Ana: mi parte 30,00 €", postTime = 4L)
+        val all = db.expenseDao().getAll()
+        assertEquals(4, all.size)
+        assertTrue(all.all { it.type == ExpenseType.INCOME })
+    }
+
+    @Test
+    fun `generic abono is income, not a commercial refund`() = runBlocking {
+        capture("Abono de 30,00 € en tu cuenta")
+        assertEquals(ExpenseType.INCOME, onlyExpense().type)
+    }
+
+    @Test
+    fun `isolated devolucion word does not classify REFUND`() {
+        // "devolución" alone = pending-ish vocabulary, not evidence of
+        // credited money — classification must not produce REFUND.
+        assertTrue(
+            NotificationParser.detectMovementClass("Devolución 30,00 €")
+                is NotificationParser.MovementClass.Classified
+        )
+        val c = NotificationParser.detectMovementClass("Devolución 30,00 €")
+                as NotificationParser.MovementClass.Classified
+        assertTrue(c.type == ExpenseType.INCOME || c.type == ExpenseType.EXPENSE)
+    }
+
+    // ---------- fxDate stamping & replay ----------
+
+    @Test
+    fun `capture stamps fxDate once from postTime`() = runBlocking {
+        val t = 1_700_000_000_000L
+        capture("Has pagado 12,00 € en Tienda", postTime = t)
+        val e = onlyExpense()
+        assertEquals(FxDates.fxDateOf(t), e.fxDate)
+        assertEquals(t, e.timestamp)
+    }
+
+    @Test
+    fun `refund replay is Replayed, not duplicated`() = runBlocking {
+        val t = 1_700_000_000_000L
+        capture("Te hemos devuelto 30,00 €", postTime = t, sbnKey = "k1")
+        val r2 = capture("Te hemos devuelto 30,00 €", postTime = t, sbnKey = "k1")
+        assertEquals(PaymentCapture.CaptureResult.Replayed, r2)
+        assertEquals(1, db.expenseDao().getAll().size)
+    }
+
+    // ---------- FX-79..84: manual correction beats the hold lifecycle ----------
+
+    private suspend fun seedHold(): ExpenseEntity {
+        val t = System.currentTimeMillis() - 60_000
+        val r = capture(
+            "Gastaste 150,00 € en Plenergy.",
+            pkg = "de.traderepublic.app", postTime = t, sbnKey = "hold1"
+        )
+        val e = (r as PaymentCapture.CaptureResult.Inserted).expense
+        assertEquals(ChargeState.PENDING, e.chargeState)
+        return e
+    }
+
+    @Test
+    fun `reclassifying a PENDING hold detaches it atomically`() = runBlocking {
+        val hold = seedHold()
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(hold.copy(type = ExpenseType.REFUND, categoryId = 1L))
+        val stored = db.expenseDao().getById(hold.id)!!
+        assertEquals(ExpenseType.REFUND, stored.type)
+        assertNull(stored.chargeState)
+        assertTrue(stored.userEdited)
+        assertNotNull(stored.rawText) // evidence preserved
+    }
+
+    @Test
+    fun `delayed release cannot overwrite a corrected hold`() = runBlocking {
+        val hold = seedHold()
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(hold.copy(type = ExpenseType.INCOME))
+        val r = capture(
+            "Se ha cancelado el cargo de 150,00 €",
+            pkg = "de.traderepublic.app",
+            postTime = System.currentTimeMillis(), sbnKey = "rel1"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Discarded)
+        val stored = db.expenseDao().getById(hold.id)!!
+        assertEquals(ExpenseType.INCOME, stored.type)
+        assertNull(stored.chargeState)
+    }
+
+    @Test
+    fun `delayed adjustment becomes a separate noted movement`() = runBlocking {
+        val hold = seedHold()
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(hold.copy(type = ExpenseType.REFUND))
+        val r = capture(
+            "Tu pago se ha ajustado a 38,03 €",
+            pkg = "de.traderepublic.app",
+            postTime = System.currentTimeMillis(), sbnKey = "adj1"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val inserted = (r as PaymentCapture.CaptureResult.Inserted).expense
+        assertTrue(inserted.id != hold.id)
+        assertNotNull(inserted.note) // diagnostic note attached
+        // The corrected row is untouched.
+        assertEquals(
+            ExpenseType.REFUND, db.expenseDao().getById(hold.id)!!.type
+        )
+    }
+
+    @Test
+    fun `timeout maintenance never touches a corrected hold`() = runBlocking {
+        // Seed a STALE hold (> HOLD_TIMEOUT_MS) so maintenance would
+        // promote it if the detach had not removed it from the
+        // PENDING lifecycle.
+        val stale = System.currentTimeMillis() -
+            com.spentia.app.core.HoldPatterns.HOLD_TIMEOUT_MS - 60_000
+        val r = capture(
+            "Gastaste 150,00 € en Plenergy.",
+            pkg = "de.traderepublic.app", postTime = stale, sbnKey = "holdStale"
+        )
+        val hold = (r as PaymentCapture.CaptureResult.Inserted).expense
+        assertEquals(ChargeState.PENDING, hold.chargeState)
+        val repo = ExpenseRepository(db.expenseDao(), db)
+        repo.update(hold.copy(type = ExpenseType.REFUND))
+        val changed = com.spentia.app.core.HoldPatterns.settleStaleHolds(db)
+        assertEquals(0, changed)
+        val stored = db.expenseDao().getById(hold.id)!!
+        assertEquals(ExpenseType.REFUND, stored.type)
+        assertNull(stored.chargeState)
+    }
+
+    @Test
+    fun `release never becomes a refund`() = runBlocking {
+        // A bank release on a live PENDING hold marks RELEASED — the row
+        // stays EXPENSE, excluded from totals, never REFUND.
+        val hold = seedHold()
+        val r = capture(
+            "Se ha cancelado el cargo de 150,00 €",
+            pkg = "de.traderepublic.app",
+            postTime = System.currentTimeMillis(), sbnKey = "rel2"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Released)
+        val stored = db.expenseDao().getById(hold.id)!!
+        assertEquals(ChargeState.RELEASED, stored.chargeState)
+        assertEquals(ExpenseType.EXPENSE, stored.type)
+    }
+
+    // ---------- Pinning lifecycle (fake Fetcher) ----------
+
+    @Test
+    fun `effectiveDate equal to requestDate pins the rate`() = runBlocking {
+        val repo = FxRateRepository(db.fxRateDao()) { date ->
+            if (date == null) FxRateRepository.FetchResult(
+                "2026-01-10", mapOf("USD" to 1.08, "GBP" to 0.85)
+            ) else FxRateRepository.FetchResult(
+                "2026-01-10", mapOf("USD" to 1.08, "GBP" to 0.85)
+            )
+        }
+        val rates = repo.ratesFor(setOf("2026-01-10"))
+        assertEquals(2, rates.size)
+        assertTrue(rates.values.all { it.pinned })
+        assertEquals(1_080_000L, rates["2026-01-10" to "USD"]!!.rateMicros)
+    }
+
+    @Test
+    fun `weekend request stays provisional until publication passes`() = runBlocking {
+        // Sunday request → provider serves Friday's rate; latest is
+        // still Friday → provisional. Next session's latest=Monday
+        // → promoted to pinned with the same effective date.
+        var latest = "2026-01-09"
+        val repo = FxRateRepository(db.fxRateDao()) { date ->
+            if (date == null) FxRateRepository.FetchResult(
+                latest, mapOf("USD" to 1.08)
+            ) else FxRateRepository.FetchResult(
+                "2026-01-09", mapOf("USD" to 1.08)
+            )
+        }
+        var rates = repo.ratesFor(setOf("2026-01-11"))
+        val row = rates["2026-01-11" to "USD"]!!
+        assertEquals("2026-01-09", row.effectiveDate)
+        assertEquals(false, row.pinned)
+
+        latest = "2026-01-12"
+        val repo2 = FxRateRepository(db.fxRateDao()) { date ->
+            if (date == null) FxRateRepository.FetchResult(
+                latest, mapOf("USD" to 1.08)
+            ) else FxRateRepository.FetchResult(
+                "2026-01-09", mapOf("USD" to 1.08)
+            )
+        }
+        repo2.revalidateProvisional()
+        rates = repo2.ratesFor(setOf("2026-01-11"))
+        val promoted = rates["2026-01-11" to "USD"]!!
+        assertEquals(true, promoted.pinned)
+        assertEquals("2026-01-09", promoted.effectiveDate)
+        assertEquals(row.rateMicros, promoted.rateMicros)
+    }
+
+    @Test
+    fun `provider failure keeps the date Missing, retried next session`() = runBlocking {
+        var fail = true
+        val repo = FxRateRepository(db.fxRateDao()) { _ ->
+            if (fail) error("offline")
+            FxRateRepository.FetchResult("2026-01-10", mapOf("USD" to 1.08))
+        }
+        assertTrue(repo.ratesFor(setOf("2026-01-10")).isEmpty())
+        // Same session: no retry loop.
+        assertTrue(repo.ratesFor(setOf("2026-01-10")).isEmpty())
+        fail = false
+        val repo2 = FxRateRepository(db.fxRateDao()) { _ ->
+            FxRateRepository.FetchResult("2026-01-10", mapOf("USD" to 1.08))
+        }
+        assertEquals(1, repo2.ratesFor(setOf("2026-01-10")).size)
+    }
+}
