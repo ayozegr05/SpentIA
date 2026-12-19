@@ -103,30 +103,54 @@ object TicketParser {
      * text — before it ("USD 39,49") or right after it ("39,49 €"),
      * bounded by the neighbouring amounts. A token in the gap between
      * two amounts binds to both.
+     *
+     * [beforeFloor] is the earliest position the "before" region may
+     * start: for a labeled amount it is the end of ITS label, so a
+     * currency from an earlier figure ("1500,00 € SALDO TOTAL 39,49
+     * USD") can never leak across the label onto the total. Bounds
+     * are clamped — valid OCR text can never produce an invalid
+     * substring range.
      */
     private fun currenciesAroundAmount(
         line: String,
         matches: List<MatchResult>,
         index: Int,
-        labelIdx: Int
+        beforeFloor: Int
     ): Set<String> {
         val m = matches[index]
-        val before = line.substring(
-            matches.getOrNull(index - 1)?.range?.last?.plus(1) ?: labelIdx,
-            m.range.first
-        )
-        val after = line.substring(
-            m.range.last + 1,
-            matches.getOrNull(index + 1)?.range?.first ?: line.length
-        )
+        val prevEnd = matches.getOrNull(index - 1)?.range?.last?.plus(1) ?: 0
+        val start = maxOf(prevEnd, beforeFloor.coerceIn(0, line.length))
+        val before =
+            if (start >= m.range.first) "" else line.substring(start, m.range.first)
+        val nextStart = matches.getOrNull(index + 1)?.range?.first ?: line.length
+        val after =
+            if (m.range.last + 1 >= nextStart) ""
+            else line.substring(m.range.last + 1, nextStart)
         return currenciesIn("$before $after")
     }
 
-    /** Index of the earliest total/verb label in the line, or -1. */
-    private fun labelIndex(u: String): Int =
-        (TOTAL_LINES + AMOUNT_CONTEXT)
-            .mapNotNull { u.indexOf(it).takeIf { idx -> idx >= 0 } }
-            .minOrNull() ?: -1
+    /**
+     * Ranges of every amount label in the line, overlapping matches
+     * merged ("TOTAL" inside "TOTAL A PAGAR" is one label). A line may
+     * carry several labels — each names its own following amount.
+     */
+    private fun labelRanges(u: String): List<IntRange> {
+        val raw = mutableListOf<IntRange>()
+        for (label in TOTAL_LINES + AMOUNT_CONTEXT) {
+            var idx = u.indexOf(label)
+            while (idx >= 0) {
+                raw += idx until idx + label.length
+                idx = u.indexOf(label, idx + 1)
+            }
+        }
+        return raw.sortedBy { it.first }.fold(mutableListOf()) { acc, r ->
+            val last = acc.lastOrNull()
+            if (last != null && r.first <= last.last + 1) {
+                acc[acc.lastIndex] = last.first..maxOf(last.last, r.last)
+            } else acc += r
+            acc
+        }
+    }
 
     private fun parseInternal(
         raw: String,
@@ -163,29 +187,36 @@ object TicketParser {
             if (amounts.isEmpty()) continue
             amountLineCurrencies += currenciesIn(line)
             if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
-            val labelIdx = labelIndex(u)
-            if (labelIdx >= 0) {
-                // The label names the amount that follows it ("PAGASTE
-                // 15,00", "TOTAL 43,20"): take the first amount after the
-                // label, never the last on the line — a later amount is a
-                // different figure (e.g. an installment part).
+            val labels = labelRanges(u)
+            if (labels.isNotEmpty()) {
+                // Every label names the amount that follows it ("PAGASTE
+                // 15,00", "TOTAL 43,20") — a line may carry several
+                // labeled totals ("TOTAL 39,49 USD TOTAL 42,00 EUR") and
+                // ALL are collected; conflicting ones resolve to UNKNOWN.
                 val matches = AMOUNT.findAll(line).toList()
-                val labeled = matches.firstOrNull { it.range.first >= labelIdx }
-                if (labeled != null) {
-                    toCents(labeled.groupValues[1], labeled.groupValues[2])
-                        ?.let { cents ->
-                            labeledAmounts += cents to currenciesAroundAmount(
-                                line, matches, matches.indexOf(labeled), labelIdx
-                            )
-                        }
-                    // A currency attached to a DIFFERENT amount on the
-                    // labeled line belongs to that other figure
-                    // ("TOTAL 39,49 SALDO 1500,00 €" → the € is the
-                    // balance's): it is conflicting context, not
-                    // inferable evidence for the total.
-                    matches.filter { it != labeled }.forEach { other ->
+                val labeledIdxs = mutableSetOf<Int>()
+                for (labelRange in labels) {
+                    val labeled = matches.withIndex().firstOrNull {
+                        it.value.range.first >= labelRange.last + 1
+                    } ?: continue
+                    labeledIdxs += labeled.index
+                    toCents(
+                        labeled.value.groupValues[1],
+                        labeled.value.groupValues[2]
+                    )?.let { cents ->
+                        labeledAmounts += cents to currenciesAroundAmount(
+                            line, matches, labeled.index, labelRange.last + 1
+                        )
+                    }
+                }
+                // A currency attached to a NON-labeled amount belongs to
+                // that other figure ("TOTAL 39,49 SALDO 1500,00 €" → the
+                // € is the balance's): it is conflicting context, not
+                // inferable evidence for the total.
+                matches.forEachIndexed { i, _ ->
+                    if (i !in labeledIdxs) {
                         boundElsewhereCurrencies += currenciesAroundAmount(
-                            line, matches, matches.indexOf(other), labelIdx
+                            line, matches, i, 0
                         )
                     }
                 }

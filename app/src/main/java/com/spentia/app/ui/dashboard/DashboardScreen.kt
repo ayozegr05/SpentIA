@@ -982,7 +982,7 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { scanSession.onDismissSuggestion() },
             title = { Text("Gemini sugiere") },
-            text = { Text(cloudSuggestionSummary(sug)) },
+            text = { Text(cloudSuggestionSummary(sug, scanSession.draft)) },
             confirmButton = {
                 TextButton(onClick = { scanSession.onApplySuggestion() }) {
                     Text("Aplicar")
@@ -1093,19 +1093,35 @@ private fun MonthNavigator(
  * solo los valores que el modelo devolvió, tal cual — el usuario decide
  * si los aplica sobre su borrador.
  */
-private fun cloudSuggestionSummary(e: TicketExtraction): String {
+private fun cloudSuggestionSummary(
+    e: TicketExtraction,
+    draft: TicketDraft?
+): String {
     val t = e.ticket
     val parts = mutableListOf<String>()
-    t.merchant.value?.let { parts += "Comercio: $it" }
+    // Every suggested field states what it replaces — the user knows
+    // exactly which edits apply before accepting.
+    fun line(label: String, value: String, current: String?) {
+        parts += if (current.isNullOrBlank()) {
+            "$label: $value"
+        } else {
+            "$label: $value  (reemplaza \"$current\")"
+        }
+    }
+    t.merchant.value?.let { line("Comercio", it, draft?.merchant) }
     t.totalCents.value?.let { cents ->
         val amount = String.format(java.util.Locale("es", "ES"), "%.2f", cents / 100.0)
-        parts += "Importe: $amount ${t.currency.value ?: ""}".trim()
+        val cur = t.currency.value?.let { " $it" } ?: ""
+        val current = draft?.amountText?.takeIf { it.isNotBlank() }
+            ?.let { it + (draft.currency?.let { c -> " $c" } ?: "") }
+        line("Importe", "$amount$cur", current)
     }
     t.date.value?.let { parts += "Fecha: $it" }
     t.payMethod.value?.let { parts += "Pago: $it" }
     return if (parts.isEmpty()) {
-        "Gemini no extrajo campos."
+        "Gemini no extrajo campos. Tu borrador no cambiará."
     } else {
-        parts.joinToString("\n") + "\n\nSustituirá los campos de tu borrador."
+        parts.joinToString("\n") +
+            "\n\nSustituirá solo los campos listados; tu nota, viaje y demás ediciones se conservan."
     }
 }

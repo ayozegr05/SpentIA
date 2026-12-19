@@ -73,19 +73,52 @@ class TicketScanSessionTest {
     }
 
     @Test
-    fun `applying the suggestion replaces the draft by explicit choice`() {
+    fun `applying the suggestion replaces only the suggested fields`() {
         val s = session()
         s.onLocalResult(local())
         s.draft?.merchant = "MANUAL EDIT"
+        // Manual fields the cloud suggestion cannot know.
+        s.draft?.noteText = "mi nota"
+        s.draft?.tripPickedId = 7L
+        s.draft?.tripForced = true
+        s.draft?.installmentNo = 3
+        s.draft?.chargeDayText = "15"
         s.onCloudResult(cloud())
 
         s.onApplySuggestion()
         assertNull(s.suggestion)
         assertEquals(TicketRoute.CLOUD_GEMINI, s.displayed?.route)
-        // New draft built from the cloud fields — the user accepted.
+        // Suggested fields replace their draft counterparts.
         assertEquals("Cloud Merchant", s.draft?.merchant)
         assertEquals("12,34", s.draft?.amountText)
         assertEquals("USD", s.draft?.currency)
+        // Manual fields the suggestion does not provide survive.
+        assertEquals("mi nota", s.draft?.noteText)
+        assertEquals(7L, s.draft?.tripPickedId)
+        assertEquals(true, s.draft?.tripForced)
+        assertEquals(3, s.draft?.installmentNo)
+        assertEquals("15", s.draft?.chargeDayText)
+    }
+
+    @Test
+    fun `fields the suggestion leaves unknown keep the draft value`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "9,99"
+        s.draft?.currency = "GBP"
+        // Sparse cloud result: only a merchant — no amount, no currency.
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(
+                    totalCents = TicketField.unknown(),
+                    currency = TicketField.unknown()
+                )
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("Cloud Merchant", s.draft?.merchant)
+        assertEquals("9,99", s.draft?.amountText)
+        assertEquals("GBP", s.draft?.currency)
     }
 
     @Test

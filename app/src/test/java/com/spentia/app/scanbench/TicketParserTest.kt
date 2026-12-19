@@ -399,4 +399,47 @@ class TicketParserTest {
         assertEquals(false, p.installment.value)
         assertTrue(p.installment.inferred)
     }
+
+    private val NL = "\n"
+
+    @Test
+    fun `two labeled totals on the same line conflict`() {
+        // "TOTAL 39,49 USD TOTAL 42,00 EUR": each TOTAL labels its own
+        // amount — contradictory evidence, both fields UNKNOWN.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "TOTAL 39,49 USD TOTAL 42,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `amount before the label cannot leak its currency onto the total`() {
+        // "1500,00 € SALDO TOTAL 39,49 USD": the € binds to the balance
+        // figure BEFORE the label — the labeled total keeps its own USD.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "1500,00 € SALDO TOTAL 39,49 USD",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `amount before the label without labeled currency stays unknown`() {
+        // Same shape but the labeled total names no currency — the
+        // balance's € is bound to another figure: UNKNOWN, not inferred.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "1500,00 € SALDO TOTAL 39,49",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
 }

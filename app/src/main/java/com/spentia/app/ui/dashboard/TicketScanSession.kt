@@ -20,62 +20,87 @@ import java.util.Locale
  * — manual edits are never silently discarded.
  *
  * A fresh draft is created for every NEW local extraction; a cloud
- * result never touches it until the user explicitly accepts the
- * suggestion.
+ * result only modifies it through [applySuggestion] — an explicit
+ * user choice that replaces fields the suggestion actually provides
+ * and preserves everything else (note, trip, installment details,
+ * and any field the suggestion leaves unknown).
  */
-class TicketDraft(e: TicketExtraction, categories: List<CategoryEntity>) {
-    private val t = e.ticket
-
-    var merchant by mutableStateOf(t.merchant.value ?: "")
+class TicketDraft(
+    e: TicketExtraction,
+    private val categories: List<CategoryEntity>
+) {
+    var merchant by mutableStateOf("")
     var noteText by mutableStateOf("")
-    var type by mutableStateOf(
-        if (t.direction.value.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
-        else ExpenseType.EXPENSE
-    )
-    var amountText by mutableStateOf(
-        t.totalCents.value?.let {
-            String.format(Locale("es", "ES"), "%.2f", it / 100.0)
-        } ?: ""
-    )
-    var currency by mutableStateOf(
-        when (t.currency.value?.uppercase()?.trim()) {
-            "EUR", "€", "EURO", "EUROS" -> "EUR"
-            "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
-            "GBP", "£", "LIBRAS" -> "GBP"
-            else -> null
-        }
-    )
-    var selectedCategory by mutableStateOf(
-        categories.firstOrNull { it.name.equals(t.category.value, true) }
-    )
-    var selectedDateMillis by mutableStateOf(
-        (runCatching {
-            val date = t.date.value?.let {
-                runCatching { LocalDate.parse(it) }.getOrNull()
-                    ?: runCatching {
-                        LocalDate.parse(
-                            it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
-                        )
-                    }.getOrNull()
-            }
-            val time = t.time.value?.let { LocalTime.parse(it) }
-            date?.atTime(time ?: LocalTime.now())
-                ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
-        }.getOrNull() ?: System.currentTimeMillis())
-            .coerceAtMost(System.currentTimeMillis())
-    )
-    var source by mutableStateOf(
-        if (t.installment.value == true) "paypal"
-        else t.payMethod.value?.takeIf { pm ->
-            TICKET_SOURCE_OPTIONS.any { it.value == pm }
-        } ?: "ticket-scan"
-    )
-    var installmentOn by mutableStateOf(t.installment.value == true)
+    var type by mutableStateOf(ExpenseType.EXPENSE)
+    var amountText by mutableStateOf("")
+    var currency by mutableStateOf<String?>(null)
+    var selectedCategory by mutableStateOf<CategoryEntity?>(null)
+    var selectedDateMillis by mutableStateOf(System.currentTimeMillis())
+    var source by mutableStateOf("ticket-scan")
+    var installmentOn by mutableStateOf(false)
     var installmentNo by mutableStateOf(1)
     var chargeDayText by mutableStateOf("")
     var tripOff by mutableStateOf(false)
     var tripForced by mutableStateOf(false)
     var tripPickedId by mutableStateOf<Long?>(null)
+
+    init {
+        applySuggestion(e)
+    }
+
+    /**
+     * Merge an extraction into the draft. Only fields the extraction
+     * actually provides (non-UNKNOWN) replace draft values — anything
+     * the route cannot know is preserved verbatim:
+     * [noteText], [tripOff]/[tripForced]/[tripPickedId],
+     * [installmentNo]/[chargeDayText], and every field left unknown.
+     */
+    fun applySuggestion(e: TicketExtraction) {
+        val t = e.ticket
+        t.merchant.value?.let { merchant = it }
+        t.direction.value?.let { dir ->
+            type = if (dir.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
+            else ExpenseType.EXPENSE
+        }
+        t.totalCents.value?.let {
+            amountText = String.format(Locale("es", "ES"), "%.2f", it / 100.0)
+        }
+        t.currency.value?.let {
+            currency = when (it.uppercase().trim()) {
+                "EUR", "€", "EURO", "EUROS" -> "EUR"
+                "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
+                "GBP", "£", "LIBRAS" -> "GBP"
+                else -> null
+            }
+        }
+        t.category.value?.let { cat ->
+            categories.firstOrNull { it.name.equals(cat, true) }
+                ?.let { selectedCategory = it }
+        }
+        if (t.date.value != null || t.time.value != null) {
+            selectedDateMillis = (runCatching {
+                val date = t.date.value?.let {
+                    runCatching { LocalDate.parse(it) }.getOrNull()
+                        ?: runCatching {
+                            LocalDate.parse(
+                                it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
+                            )
+                        }.getOrNull()
+                }
+                val time = t.time.value?.let { LocalTime.parse(it) }
+                date?.atTime(time ?: LocalTime.now())
+                    ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+            }.getOrNull() ?: System.currentTimeMillis())
+                .coerceAtMost(System.currentTimeMillis())
+        }
+        t.payMethod.value?.takeIf { pm ->
+            TICKET_SOURCE_OPTIONS.any { it.value == pm }
+        }?.let { source = it }
+        t.installment.value?.let {
+            installmentOn = it
+            if (it) source = "paypal"
+        }
+    }
 }
 
 /**
@@ -89,7 +114,7 @@ class TicketDraft(e: TicketExtraction, categories: List<CategoryEntity>) {
  * - [suggestion] is a cloud result awaiting the user's explicit
  *   apply/discard — it NEVER modifies [draft] on its own.
  * - [draft] survives cloud round-trips; only `onLocalResult` (a new
- *   scanned item) or `onApplySuggestion` (explicit choice) replaces it.
+ *   scanned item) or `onApplySuggestion` (explicit choice) modifies it.
  */
 class TicketScanSession(
     private val newDraft: (TicketExtraction) -> TicketDraft
@@ -140,11 +165,15 @@ class TicketScanSession(
         displayed = local
     }
 
-    /** Explicit user acceptance: replace the draft with cloud values. */
+    /**
+     * Explicit user acceptance: the suggestion's fields replace their
+     * draft counterparts; manual fields the suggestion cannot know
+     * (note, trip, installment details, untouched unknowns) survive.
+     */
     fun onApplySuggestion() {
         suggestion?.let {
             displayed = it
-            draft = newDraft(it)
+            draft?.applySuggestion(it) ?: run { draft = newDraft(it) }
         }
         suggestion = null
     }
