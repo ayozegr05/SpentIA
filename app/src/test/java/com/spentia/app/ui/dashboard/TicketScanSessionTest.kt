@@ -222,6 +222,58 @@ class TicketScanSessionTest {
     }
 
     @Test
+    fun `installment forces paypal even without payMethod`() {
+        // Existing card source + installment suggestion with NO
+        // payMethod: the effective source is PayPal — preview and
+        // apply compute it through the same helper.
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.source = "tarjeta"
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(installment = TicketField.of(true))
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("paypal", s.draft?.source)
+        assertEquals(true, s.draft?.installmentOn)
+    }
+
+    @Test
+    fun `installment wins over a suggested non-paypal method`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.source = "ticket-scan"
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(
+                    installment = TicketField.of(true),
+                    payMethod = TicketField.of("tarjeta")
+                )
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("paypal", s.draft?.source)
+        assertEquals(true, s.draft?.installmentOn)
+    }
+
+    @Test
+    fun `suggested payMethod applies when no installment`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(payMethod = TicketField.of("bizum"))
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("bizum", s.draft?.source)
+        // effectiveSuggestedSource returns the same value the summary shows
+        val t = cloud().ticket.copy(payMethod = TicketField.of("bizum"))
+        assertEquals("bizum", effectiveSuggestedSource(t))
+    }
+
+    @Test
     fun `time-only suggestion cannot reset the date`() {
         val s = session()
         s.onLocalResult(local())

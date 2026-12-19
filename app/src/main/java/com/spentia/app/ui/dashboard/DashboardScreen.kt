@@ -1128,7 +1128,11 @@ private fun cloudSuggestionSummary(
     t.date.value?.let { parts += "Fecha: $it" }
     t.time.value?.let { parts += "Hora: $it" }
     t.category.value?.let { line("Categoría", it, draft?.selectedCategory?.name) }
-    t.payMethod.value?.let { parts += "Pago: $it" }
+    // Método EFECTIVO tras aplicar: un pago a plazos fuerza PayPal
+    // aunque payMethod sugiera otra cosa — mismo cálculo que el apply.
+    effectiveSuggestedSource(t)?.let { src ->
+        line("Pago", sourceLabel(src), draft?.source?.let { sourceLabel(it) })
+    }
     t.installment.value?.let { parts += if (it) "Pago a plazos" else "Sin plazos" }
     return if (parts.isEmpty()) {
         "Gemini no extrajo campos. Tu borrador no cambiará."

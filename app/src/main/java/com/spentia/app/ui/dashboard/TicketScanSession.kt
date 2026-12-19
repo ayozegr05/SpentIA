@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.tickets.ParsedTicket
 import com.spentia.app.tickets.TicketExtraction
 import java.time.LocalDate
 import java.time.LocalTime
@@ -35,6 +36,24 @@ internal fun normalizeTicketCurrency(c: String): String? =
         "GBP", "£", "LIBRAS" -> "GBP"
         else -> null
     }
+
+/**
+ * The payment source a suggestion would actually produce after
+ * [TicketDraft.applySuggestion]: an installment always forces
+ * PayPal — it wins over payMethod even when payMethod is absent or
+ * suggests another method. A payMethod that isn't a selectable
+ * source changes nothing. Shared by preview and application so the
+ * two can never diverge.
+ */
+internal fun effectiveSuggestedSource(t: ParsedTicket): String? =
+    if (t.installment.value == true) "paypal"
+    else t.payMethod.value?.takeIf { pm ->
+        TICKET_SOURCE_OPTIONS.any { it.value == pm }
+    }
+
+/** Display label for a source value in the suggestion preview. */
+internal fun sourceLabel(value: String): String =
+    TICKET_SOURCE_OPTIONS.firstOrNull { it.value == value }?.label ?: value
 
 class TicketDraft(
     e: TicketExtraction,
@@ -133,13 +152,8 @@ class TicketDraft(
             selectedDateMillis = day.atTime(sugTime).atZone(zone)
                 .toInstant().toEpochMilli().coerceAtMost(System.currentTimeMillis())
         }
-        t.payMethod.value?.takeIf { pm ->
-            TICKET_SOURCE_OPTIONS.any { it.value == pm }
-        }?.let { source = it }
-        t.installment.value?.let {
-            installmentOn = it
-            if (it) source = "paypal"
-        }
+        effectiveSuggestedSource(t)?.let { source = it }
+        t.installment.value?.let { installmentOn = it }
     }
 }
 
