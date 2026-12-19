@@ -32,8 +32,10 @@ import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository
-import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
+import com.spentia.app.tickets.CloudTicketExtractor
+import com.spentia.app.tickets.LocalTicketExtractor
+import com.spentia.app.tickets.TicketExtraction
 import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,15 +48,6 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Calendar
-
-/**
- * Se intentó analizar un ticket sin consentimiento del usuario.
- * La UI filtra la entrada antes, así que llegar aquí es defensivo;
- * no debe mostrarse como un error de análisis.
- */
-class TicketScanNotConsented : IllegalStateException(
-    "Ticket scan attempted without user consent"
-)
 
 data class CategoryTotal(
     val categoryId: Long?,
@@ -149,14 +142,22 @@ class DashboardViewModel @Inject constructor(
         settings.setTicketScanConsent(granted)
 
     /**
-     * Costura de test: el analizador real llama a Gemini; los tests
-     * sustituyen esta función por un fake para contar llamadas sin
-     * red ni credenciales.
+     * Costuras de test: la ruta local lee con ML Kit + parser
+     * determinista en el dispositivo; la nube llama a Gemini. Los
+     * tests sustituyen cada función por un fake para contar llamadas
+     * sin OCR, red ni credenciales.
      */
-    var ticketAnalyzer: suspend (
+    private val localExtraction by lazy { LocalTicketExtractor.mlKit() }
+
+    var localTicketExtractor: suspend (
         base64: String, mimeType: String, categories: List<CategoryEntity>
-    ) -> Result<TicketAnalysis> =
-        { b, m, c -> geminiRepository.analyzeTicket(b, m, c) }
+    ) -> Result<TicketExtraction> =
+        { b, m, c -> localExtraction.extract(b, m, c.map { it.name }) }
+
+    var cloudTicketExtractor: suspend (
+        base64: String, mimeType: String, categories: List<CategoryEntity>
+    ) -> Result<TicketExtraction> =
+        { b, m, c -> CloudTicketExtractor(geminiRepository).extract(b, m, c) }
 
     private val monthOffset = MutableStateFlow(0L)
     private val filters = MutableStateFlow(ExpenseFilters())
@@ -522,16 +523,21 @@ class DashboardViewModel @Inject constructor(
     }
 
     /**
-     * Analiza un ticket escaneado. PUERTA DE CONSENTIMIENTO: sin la
-     * aceptación expresa del usuario la llamada al analizador nunca se
-     * realiza — ninguna ruta (cámara, galería, compartir) pasa de aquí
-     * sin consentimiento.
+     * Analiza un ticket escaneado. SELECCIÓN DE RUTA: con
+     * consentimiento de nube la imagen va a Gemini; sin él se lee en
+     * el dispositivo (ML Kit + parser determinista) — nada sale del
+     * teléfono y no hace falta clave ni conexión. La ruta nunca cae a
+     * la nube por defecto: el consentimiento es la única puerta y se
+     * evalúa en cada llamada, así que revocarlo a mitad de cola manda
+     * los elementos restantes por la ruta local.
      */
-    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketAnalysis> {
-        if (!settings.ticketScanConsent.value) {
-            return Result.failure(TicketScanNotConsented())
+    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketExtraction> {
+        val categories = categoryRepository.getAll()
+        return if (settings.ticketScanConsent.value) {
+            cloudTicketExtractor(imageBase64, mimeType, categories)
+        } else {
+            localTicketExtractor(imageBase64, mimeType, categories)
         }
-        return ticketAnalyzer(imageBase64, mimeType, categoryRepository.getAll())
     }
 
     /**

@@ -1,4 +1,4 @@
-package com.spentia.app.scanbench
+package com.spentia.app.tickets
 
 import java.time.LocalDate
 
@@ -106,7 +106,7 @@ object TicketParser {
                 !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
                 !TOTAL_LINES.any { stripAccents(l.uppercase()).contains(it) }
         }
-        val merchantField = merchant?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val merchantField = merchant?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         // Total: only a line explicitly labeled as the amount due counts as
         // confirmed evidence. SUBTOTAL / cash tendered / change lines are
@@ -138,8 +138,8 @@ object TicketParser {
         // No labeled evidence -> UNKNOWN primary result. The largest
         // unlabeled amount is kept as a heuristic candidate, reported
         // separately and never scored as an extraction.
-        val totalField = totalLabeled?.let { BenchField.of(it) }
-            ?: BenchField.unknown()
+        val totalField = totalLabeled?.let { TicketField.of(it) }
+            ?: TicketField.unknown()
         val total = totalField.value
         val totalCandidate = if (totalLabeled == null) {
             unlabeledAmounts.maxOrNull()
@@ -151,7 +151,7 @@ object TicketParser {
             upper.contains("£") || upper.contains("GBP") -> "GBP"
             else -> null
         }
-        val currencyField = currency?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val currencyField = currency?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         var date: String? = null
         var dateInferred = false
@@ -219,9 +219,9 @@ object TicketParser {
             }
         }
         val dateField = when {
-            date == null -> BenchField.unknown()
-            dateInferred -> BenchField.inferred(date!!)
-            else -> BenchField.of(date!!)
+            date == null -> TicketField.unknown()
+            dateInferred -> TicketField.inferred(date!!)
+            else -> TicketField.of(date!!)
         }
 
         // Time is only accepted on the date line or an adjacent line —
@@ -237,14 +237,14 @@ object TicketParser {
                         )
                     }
                 }
-        val timeField = time?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val timeField = time?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         val payMethod = when {
             upper.contains("PAYPAL") -> "paypal"
             upper.contains("BIZUM") -> "bizum"
             else -> null
         }
-        val payField = payMethod?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val payField = payMethod?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         // Weak evidence (bare amounts, no label/hint) still suggests a
         // receipt — EXPENSE is offered but marked inferred.
@@ -256,8 +256,8 @@ object TicketParser {
             else -> null
         }
         val dirField = direction?.let { (v, inf) ->
-            if (inf) BenchField.inferred(v) else BenchField.of(v)
-        } ?: BenchField.unknown()
+            if (inf) TicketField.inferred(v) else TicketField.of(v)
+        } ?: TicketField.unknown()
 
         val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
 
@@ -265,7 +265,7 @@ object TicketParser {
         val category = categories.firstOrNull { c ->
             c.isNotBlank() && normText.contains(stripAccents(c.lowercase()))
         }
-        val catField = category?.let { BenchField.of(it) } ?: BenchField.unknown()
+        val catField = category?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         return ParsedTicket(
             merchant = merchantField,
@@ -276,7 +276,7 @@ object TicketParser {
             category = catField,
             payMethod = payField,
             direction = dirField,
-            installment = BenchField.of(installment),
+            installment = TicketField.of(installment),
             totalCandidateCents = totalCandidate
         )
     }

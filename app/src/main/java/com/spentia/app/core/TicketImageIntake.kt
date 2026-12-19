@@ -34,7 +34,8 @@ fun sharedImageUris(intent: Intent): List<Uri> {
 /**
  * Puerta de consentimiento para imágenes compartidas. Sin consentimiento
  * retiene únicamente las referencias en memoria — [import] (que es donde
- * se lee/copia el contenido) no se invoca jamás.
+ * se lee/copia el contenido) no se invoca hasta que el usuario responde
+ * el aviso de nube.
  */
 class SharedImageGate(
     private val consent: () -> Boolean,
@@ -56,31 +57,30 @@ class SharedImageGate(
 
     /**
      * Respuesta del aviso: aceptar PERSISTE el consentimiento antes de
-     * importar (la cola de escaneo lo lee después; si quedara apagado
-     * descartaría las imágenes importadas). Rechazar solo suelta las
-     * referencias retenidas.
+     * importar (las imágenes irán a la nube). Rechazar importa igualmente
+     * — el consentimiento solo decide la ruta: sin él las imágenes se
+     * leen en el dispositivo, nada sale del teléfono.
      */
     fun onConsentAnswer(accepted: Boolean) {
         val held = pendingConsent
         pendingConsent = null
-        if (!accepted) return
-        grantConsent()
+        if (accepted) grantConsent()
         if (held != null) import(held)
     }
 }
 
 /**
  * Cola de imágenes pendientes de análisis (multi-galería / multi-share).
- * Sin consentimiento no encola ni devuelve elementos a procesar — la
- * revocación en mitad de la cola la vacía.
+ * Siempre procesa — la ruta (local/nube) se decide por elemento según
+ * el consentimiento vigente; revocarlo la vacía desde el caller.
  */
-class ScanQueue(private val consent: () -> Boolean) {
+class ScanQueue {
     var remaining = emptyList<Pair<Uri, Uri>>()
         private set
 
     /** Devuelve el primer elemento a procesar y deja el resto encolado. */
     fun enqueue(items: List<Pair<Uri, Uri>>): Pair<Uri, Uri>? {
-        if (items.isEmpty() || !consent()) {
+        if (items.isEmpty()) {
             remaining = emptyList()
             return null
         }
@@ -88,12 +88,8 @@ class ScanQueue(private val consent: () -> Boolean) {
         return items.first()
     }
 
-    /** Siguiente elemento a procesar; null si la cola acabó o se revocó. */
+    /** Siguiente elemento a procesar; null si la cola acabó. */
     fun advance(): Pair<Uri, Uri>? {
-        if (!consent()) {
-            remaining = emptyList()
-            return null
-        }
         val next = remaining.firstOrNull()
         remaining = remaining.drop(1)
         return next

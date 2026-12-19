@@ -1,5 +1,6 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.TicketParser
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

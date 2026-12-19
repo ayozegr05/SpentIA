@@ -43,7 +43,8 @@ import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
-import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import com.spentia.app.tickets.TicketExtraction
+import com.spentia.app.tickets.TicketRoute
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -52,10 +53,35 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 
+/**
+ * Provenance line shown under the dialog title: which route produced
+ * the extraction (and model, for cloud) plus the fields that were
+ * INFERRED rather than directly read — so the user knows what needs
+ * a second look. UNKNOWN fields surface as empty inputs.
+ */
+private fun extractionProvenanceLabel(extraction: TicketExtraction): String {
+    val route = when (extraction.route) {
+        TicketRoute.LOCAL_OCR -> "Leído en el dispositivo"
+        TicketRoute.CLOUD_GEMINI -> "Leído con Gemini" +
+            (extraction.modelUsed?.let { " ($it)" } ?: "")
+    }
+    val ticket = extraction.ticket
+    val inferred = listOfNotNull(
+        if (ticket.merchant.inferred) "comercio" else null,
+        if (ticket.totalCents.inferred) "importe" else null,
+        if (ticket.currency.inferred) "moneda" else null,
+        if (ticket.date.inferred) "fecha" else null,
+        if (ticket.time.inferred) "hora" else null,
+        if (ticket.direction.inferred) "tipo" else null
+    )
+    return route +
+        if (inferred.isEmpty()) "" else " · inferido: " + inferred.joinToString(", ")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TicketConfirmDialog(
-    analysis: TicketAnalysis,
+    extraction: TicketExtraction,
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
     recurringMerchants: Set<String> = emptySet(),
@@ -65,27 +91,33 @@ internal fun TicketConfirmDialog(
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?, tripManual: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
+    val ticket = extraction.ticket
+    // Provenance: every field may be extracted (VALUE), filled by a
+    // documented inference rule (INFERRED) or honestly UNKNOWN — an
+    // unknown field starts empty and is never silently invented.
+    var merchant by remember { mutableStateOf(ticket.merchant.value ?: "") }
     var noteText by remember { mutableStateOf("") }
     var type by remember {
         mutableStateOf(
-            if (analysis.direction.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
+            if (ticket.direction.value.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
             else ExpenseType.EXPENSE
         )
     }
     var amountText by remember {
         mutableStateOf(
-            analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
+            ticket.totalCents.value?.let {
+                String.format(Locale("es", "ES"), "%.2f", it / 100.0)
+            } ?: ""
         )
     }
     var amountError by remember { mutableStateOf<String?>(null) }
-    // Moneda del ticket: solo se preselecciona si el análisis la
+    // Moneda del ticket: solo se preselecciona si la extracción la
     // reconoció. Desconocida o ausente -> el usuario la elige antes
     // de guardar (nunca se guarda EUR en silencio por un código
     // extraño como CHF).
     var currency by remember {
         mutableStateOf(
-            when (analysis.currency?.uppercase()?.trim()) {
+            when (ticket.currency.value?.uppercase()?.trim()) {
                 "EUR", "€", "EURO", "EUROS" -> "EUR"
                 "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
                 "GBP", "£", "LIBRAS" -> "GBP"
@@ -96,13 +128,13 @@ internal fun TicketConfirmDialog(
     var currencyMenuOpen by remember { mutableStateOf(false) }
     var currencyError by remember { mutableStateOf<String?>(null) }
     var selectedCategory by remember {
-        mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
+        mutableStateOf(categories.firstOrNull { it.name.equals(ticket.category.value, true) })
     }
     var expanded by remember { mutableStateOf(false) }
     var selectedDateMillis by remember {
         mutableStateOf(
             (runCatching {
-                val date = analysis.date?.let {
+                val date = ticket.date.value?.let {
                     runCatching { LocalDate.parse(it) }.getOrNull()
                         ?: runCatching {
                             LocalDate.parse(
@@ -110,7 +142,7 @@ internal fun TicketConfirmDialog(
                             )
                         }.getOrNull()
                 }
-                val time = analysis.time?.let { LocalTime.parse(it) }
+                val time = ticket.time.value?.let { LocalTime.parse(it) }
                 date?.atTime(time ?: LocalTime.now())
                     ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
             }.getOrNull() ?: System.currentTimeMillis())
@@ -119,13 +151,13 @@ internal fun TicketConfirmDialog(
     }
     var source by remember {
         mutableStateOf(
-            if (analysis.installment == true) "paypal"
-            else analysis.payMethod?.takeIf { pm ->
+            if (ticket.installment.value == true) "paypal"
+            else ticket.payMethod.value?.takeIf { pm ->
                 TICKET_SOURCE_OPTIONS.any { it.value == pm }
             } ?: "ticket-scan"
         )
     }
-    var installmentOn by remember { mutableStateOf(analysis.installment == true) }
+    var installmentOn by remember { mutableStateOf(ticket.installment.value == true) }
     var installmentNo by remember { mutableStateOf(1) }
     var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
@@ -163,12 +195,24 @@ internal fun TicketConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                "Ticket escaneado" +
-                    if (remainingCount > 0) " (+$remainingCount)" else "",
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Ticket escaneado" +
+                        if (remainingCount > 0) " (+$remainingCount)" else "",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+                // Provenance: the route that produced this extraction
+                // plus the fields filled by inference rules, so the
+                // user knows what to double-check before saving.
+                Text(
+                    extractionProvenanceLabel(extraction),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
         },
         text = {
             Column(

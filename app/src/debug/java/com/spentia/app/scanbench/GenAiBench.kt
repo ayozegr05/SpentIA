@@ -1,5 +1,7 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.ParsedTicket
+
 import android.graphics.Bitmap
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus

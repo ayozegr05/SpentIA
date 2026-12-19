@@ -1,38 +1,6 @@
 package com.spentia.app.scanbench
 
-enum class FieldStatus { VALUE, UNKNOWN, INFERRED }
-
-data class BenchField<T>(
-    val status: FieldStatus,
-    val value: T? = null
-) {
-    val isUnknown: Boolean get() = status == FieldStatus.UNKNOWN
-    val inferred: Boolean get() = status == FieldStatus.INFERRED
-
-    companion object {
-        fun <T> unknown() = BenchField<T>(FieldStatus.UNKNOWN)
-        fun <T> of(value: T) = BenchField(FieldStatus.VALUE, value)
-        fun <T> inferred(value: T) = BenchField(FieldStatus.INFERRED, value)
-    }
-}
-
-data class ParsedTicket(
-    val merchant: BenchField<String> = BenchField.unknown(),
-    val totalCents: BenchField<Long> = BenchField.unknown(),
-    val currency: BenchField<String> = BenchField.unknown(),
-    val date: BenchField<String> = BenchField.unknown(),
-    val time: BenchField<String> = BenchField.unknown(),
-    val category: BenchField<String> = BenchField.unknown(),
-    val payMethod: BenchField<String> = BenchField.unknown(),
-    val direction: BenchField<String> = BenchField.unknown(),
-    val installment: BenchField<Boolean> = BenchField.unknown(),
-    /**
-     * Heuristic candidate (largest unlabeled amount) kept for display
-     * only — NOT scored. totalCents stays UNKNOWN without labeled
-     * evidence.
-     */
-    val totalCandidateCents: Long? = null
-)
+import com.spentia.app.tickets.ParsedTicket
 
 data class ExpectedFields(
     val merchant: String? = null,

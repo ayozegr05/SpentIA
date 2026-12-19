@@ -1,5 +1,8 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketField
+
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
@@ -140,22 +143,22 @@ object NanoTicketMapper {
         val total = o.get("total")?.takeIf { !it.isJsonNull }
             ?.let { Math.round(it.asDouble * 100) }
         return ParsedTicket(
-            merchant = o.str("merchant")?.let { BenchField.of(it) }
-                ?: BenchField.unknown(),
-            totalCents = total?.let { BenchField.of(it) } ?: BenchField.unknown(),
-            currency = o.str("currency")?.let { BenchField.of(it.uppercase()) }
-                ?: BenchField.unknown(),
-            date = o.str("date")?.let { BenchField.of(it) } ?: BenchField.unknown(),
-            time = o.str("time")?.let { BenchField.of(it) } ?: BenchField.unknown(),
-            category = o.str("category")?.let { BenchField.of(it) }
-                ?: BenchField.unknown(),
-            payMethod = o.str("payMethod")?.let { BenchField.of(it.lowercase()) }
-                ?: BenchField.unknown(),
-            direction = o.str("direction")?.let { BenchField.of(it.uppercase()) }
-                ?: BenchField.unknown(),
+            merchant = o.str("merchant")?.let { TicketField.of(it) }
+                ?: TicketField.unknown(),
+            totalCents = total?.let { TicketField.of(it) } ?: TicketField.unknown(),
+            currency = o.str("currency")?.let { TicketField.of(it.uppercase()) }
+                ?: TicketField.unknown(),
+            date = o.str("date")?.let { TicketField.of(it) } ?: TicketField.unknown(),
+            time = o.str("time")?.let { TicketField.of(it) } ?: TicketField.unknown(),
+            category = o.str("category")?.let { TicketField.of(it) }
+                ?: TicketField.unknown(),
+            payMethod = o.str("payMethod")?.let { TicketField.of(it.lowercase()) }
+                ?: TicketField.unknown(),
+            direction = o.str("direction")?.let { TicketField.of(it.uppercase()) }
+                ?: TicketField.unknown(),
             installment = o.get("installment")?.takeIf { !it.isJsonNull }
                 ?.asBoolean
-                ?.let { BenchField.of(it) } ?: BenchField.unknown()
+                ?.let { TicketField.of(it) } ?: TicketField.unknown()
         )
     }
 }

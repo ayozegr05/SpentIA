@@ -1,0 +1,82 @@
+package com.spentia.app.tickets
+
+import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Cloud result → shared model mapping (S2). Non-null fields are
+ * directly extracted (VALUE); absent fields are UNKNOWN — nothing is
+ * invented. The Double total becomes cents for DISPLAY only: the
+ * confirm dialog re-parses the user-edited text through MoneyParser
+ * before anything is persisted (MON-01).
+ */
+class TicketExtractionMappingTest {
+
+    @Test
+    fun `present fields are marked VALUE`() {
+        val t = TicketAnalysis(
+            merchant = "Mercadona",
+            total = 12.34,
+            currency = "EUR",
+            date = "2026-12-05",
+            time = "18:30",
+            category = "Comida",
+            payMethod = "paypal",
+            direction = "EXPENSE",
+            installment = true,
+            modelUsed = "gemini-x"
+        ).toParsedTicket()
+        assertEquals(FieldStatus.VALUE, t.merchant.status)
+        assertEquals("Mercadona", t.merchant.value)
+        assertEquals(1234L, t.totalCents.value)
+        assertEquals(FieldStatus.VALUE, t.totalCents.status)
+        assertEquals("EUR", t.currency.value)
+        assertEquals("2026-12-05", t.date.value)
+        assertEquals("18:30", t.time.value)
+        assertEquals("Comida", t.category.value)
+        assertEquals("paypal", t.payMethod.value)
+        assertEquals("EXPENSE", t.direction.value)
+        assertEquals(true, t.installment.value)
+    }
+
+    @Test
+    fun `absent fields are UNKNOWN`() {
+        // currency = null explícito: el default "EUR" del data class
+        // solo aplica en construcción programática — Gson (respuesta
+        // real del modelo) deja null el campo ausente.
+        val t = TicketAnalysis(merchant = "Solo comercio", currency = null)
+            .toParsedTicket()
+        assertTrue(t.totalCents.isUnknown)
+        assertTrue(t.currency.isUnknown)
+        assertTrue(t.date.isUnknown)
+        assertTrue(t.time.isUnknown)
+        assertTrue(t.category.isUnknown)
+        assertTrue(t.payMethod.isUnknown)
+        assertTrue(t.direction.isUnknown)
+        assertTrue(t.installment.isUnknown)
+        assertNull(t.totalCandidateCents)
+    }
+
+    @Test
+    fun `unusual currency codes pass through untouched`() {
+        // CHF etc. stay as the raw code — the dialog refuses to
+        // preselect anything outside EUR/USD/GBP (FX-01 gate), so an
+        // unrecognized code lands on the "choose currency" prompt.
+        val t = TicketAnalysis(currency = "CHF", total = 5.0).toParsedTicket()
+        assertEquals("CHF", t.currency.value)
+        assertEquals(FieldStatus.VALUE, t.currency.status)
+    }
+
+    @Test
+    fun `decimal total converts to cents for display`() {
+        // 0.1+0.2 style floats: the cents value is only a prefill for
+        // the editable amount field — MoneyParser re-parses user text
+        // on save, so exactness at persistence is unchanged (MON-01).
+        assertEquals(999L, TicketAnalysis(total = 9.99).toParsedTicket().totalCents.value)
+        assertEquals(123456L, TicketAnalysis(total = 1234.56).toParsedTicket().totalCents.value)
+        assertEquals(50L, TicketAnalysis(total = 0.50).toParsedTicket().totalCents.value)
+    }
+}
