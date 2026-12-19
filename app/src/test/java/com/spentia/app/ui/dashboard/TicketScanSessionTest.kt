@@ -122,6 +122,48 @@ class TicketScanSessionTest {
     }
 
     @Test
+    fun `currency-only suggestion does not relabel the manual amount`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "9,99"
+        s.draft?.currency = "GBP"
+        // Cloud supplies USD but no amount — linked pair: the lone
+        // currency must not reinterpret the existing amount.
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(totalCents = TicketField.unknown())
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("9,99", s.draft?.amountText)
+        assertEquals("GBP", s.draft?.currency)
+    }
+
+    @Test
+    fun `time-only suggestion cannot reset the date`() {
+        val s = session()
+        s.onLocalResult(local())
+        val zone = java.time.ZoneId.systemDefault()
+        // user picked a specific day in the review
+        val picked = java.time.LocalDate.of(2026, 11, 20)
+            .atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+        s.draft?.selectedDateMillis = picked
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(
+                    date = TicketField.unknown(),
+                    time = TicketField.of("15:30")
+                )
+            )
+        )
+        s.onApplySuggestion()
+        val dt = java.time.Instant.ofEpochMilli(s.draft!!.selectedDateMillis)
+            .atZone(zone)
+        assertEquals(java.time.LocalDate.of(2026, 11, 20), dt.toLocalDate())
+        assertEquals(java.time.LocalTime.of(15, 30), dt.toLocalTime())
+    }
+
+    @Test
     fun `dismissing the suggestion keeps the edited draft`() {
         val s = session()
         s.onLocalResult(local())

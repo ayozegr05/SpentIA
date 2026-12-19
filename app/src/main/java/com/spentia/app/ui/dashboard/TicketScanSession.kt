@@ -54,6 +54,12 @@ class TicketDraft(
      * the route cannot know is preserved verbatim:
      * [noteText], [tripOff]/[tripForced]/[tripPickedId],
      * [installmentNo]/[chargeDayText], and every field left unknown.
+     *
+     * Amount and currency are a linked financial pair: a suggestion
+     * with only a currency must NOT relabel the existing amount —
+     * currency applies only together with a suggested amount.
+     * A time-only suggestion shifts the time-of-day on the existing
+     * draft date, it cannot reset the date itself.
      */
     fun applySuggestion(e: TicketExtraction) {
         val t = e.ticket
@@ -62,36 +68,44 @@ class TicketDraft(
             type = if (dir.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
             else ExpenseType.EXPENSE
         }
-        t.totalCents.value?.let {
-            amountText = String.format(Locale("es", "ES"), "%.2f", it / 100.0)
-        }
-        t.currency.value?.let {
-            currency = when (it.uppercase().trim()) {
-                "EUR", "€", "EURO", "EUROS" -> "EUR"
-                "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
-                "GBP", "£", "LIBRAS" -> "GBP"
-                else -> null
+        t.totalCents.value?.let { cents ->
+            amountText = String.format(Locale("es", "ES"), "%.2f", cents / 100.0)
+            t.currency.value?.let {
+                currency = when (it.uppercase().trim()) {
+                    "EUR", "€", "EURO", "EUROS" -> "EUR"
+                    "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
+                    "GBP", "£", "LIBRAS" -> "GBP"
+                    else -> null
+                }
             }
         }
         t.category.value?.let { cat ->
             categories.firstOrNull { it.name.equals(cat, true) }
                 ?.let { selectedCategory = it }
         }
-        if (t.date.value != null || t.time.value != null) {
-            selectedDateMillis = (runCatching {
-                val date = t.date.value?.let {
-                    runCatching { LocalDate.parse(it) }.getOrNull()
-                        ?: runCatching {
-                            LocalDate.parse(
-                                it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
-                            )
-                        }.getOrNull()
-                }
-                val time = t.time.value?.let { LocalTime.parse(it) }
-                date?.atTime(time ?: LocalTime.now())
-                    ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
-            }.getOrNull() ?: System.currentTimeMillis())
-                .coerceAtMost(System.currentTimeMillis())
+        val zone = ZoneId.systemDefault()
+        val sugDate = t.date.value?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+                ?: runCatching {
+                    LocalDate.parse(it, DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                }.getOrNull()
+        }
+        val sugTime = t.time.value?.let {
+            runCatching { LocalTime.parse(it) }.getOrNull()
+        }
+        if (sugDate != null) {
+            val time = sugTime
+                ?: java.time.Instant.ofEpochMilli(selectedDateMillis)
+                    .atZone(zone).toLocalTime()
+            selectedDateMillis = sugDate.atTime(time).atZone(zone)
+                .toInstant().toEpochMilli().coerceAtMost(System.currentTimeMillis())
+        } else if (sugTime != null) {
+            // Time-only suggestion: shift time-of-day on the existing
+            // draft date — it cannot reset the date itself.
+            val day = java.time.Instant.ofEpochMilli(selectedDateMillis)
+                .atZone(zone).toLocalDate()
+            selectedDateMillis = day.atTime(sugTime).atZone(zone)
+                .toInstant().toEpochMilli().coerceAtMost(System.currentTimeMillis())
         }
         t.payMethod.value?.takeIf { pm ->
             TICKET_SOURCE_OPTIONS.any { it.value == pm }

@@ -1109,6 +1109,8 @@ private fun cloudSuggestionSummary(
         }
     }
     t.merchant.value?.let { line("Comercio", it, draft?.merchant) }
+    // Amount+currency is a linked pair: a lone currency suggestion is
+    // never applied — it must not relabel the existing amount.
     t.totalCents.value?.let { cents ->
         val amount = String.format(java.util.Locale("es", "ES"), "%.2f", cents / 100.0)
         val cur = t.currency.value?.let { " $it" } ?: ""
@@ -1116,8 +1118,15 @@ private fun cloudSuggestionSummary(
             ?.let { it + (draft.currency?.let { c -> " $c" } ?: "") }
         line("Importe", "$amount$cur", current)
     }
+    t.direction.value?.let { dir ->
+        line("Tipo", if (dir.equals("INCOME", true)) "Ingreso" else "Gasto",
+            draft?.type?.let { if (it == ExpenseType.INCOME) "Ingreso" else "Gasto" })
+    }
     t.date.value?.let { parts += "Fecha: $it" }
+    t.time.value?.let { parts += "Hora: $it" }
+    t.category.value?.let { line("Categoría", it, draft?.selectedCategory?.name) }
     t.payMethod.value?.let { parts += "Pago: $it" }
+    t.installment.value?.let { parts += if (it) "Pago a plazos" else "Sin plazos" }
     return if (parts.isEmpty()) {
         "Gemini no extrajo campos. Tu borrador no cambiará."
     } else {
