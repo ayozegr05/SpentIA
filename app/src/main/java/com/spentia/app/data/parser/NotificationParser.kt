@@ -324,11 +324,13 @@ object NotificationParser {
     // dinero ya fue devuelto. Nunca se veta por contexto de solicitud:
     // "solicitud registrada, te hemos devuelto 30 €" sigue siendo una
     // devolución real (no hay veto global sobre "solicitud").
-    // La NEGACIÓN sólo veta su propia cláusula — "(?<!no )te hemos":
+    // La NEGACIÓN sólo veta su propia cláusula — "(?<!\bno\s+)te hemos":
     // "aún no te hemos devuelto" no prueba dinero acreditado, pero
-    // "...pero te hemos devuelto" en otra cláusula sí (FX-01 audit r4).
+    // "...pero te hemos devuelto" en otra cláusula sí. \s+ tolera
+    // espacios variables ("No  te hemos") sin debilitar la forma
+    // afirmativa (FX-01 audit r4b).
     private val strongRefundRegex = Regex(
-        """(?<!no )te hemos (?:reembolsado|devuelto)|(?<!no )te han (?:reembolsado|devuelto)""",
+        """(?<!\bno\s+)te hemos (?:reembolsado|devuelto)|(?<!\bno\s+)te han (?:reembolsado|devuelto)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -401,7 +403,7 @@ object NotificationParser {
             // Negación de la devolución completada — el dinero sigue
             // sin llegar: "aún/todavía no te hemos devuelto",
             // "hasn't been refunded" (FX-01 audit r4).
-            """no te (?:hemos|han) (?:devuelto|reembolsad|abonad)|""" +
+            """no\s+te\s+(?:hemos|han)\s+(?:devuelto|reembolsad|abonad)|""" +
             """(?:hasn't|haven't|has not|have not|won't|will not|never|""" +
             """not yet|isn't|wasn't)\b[^.\n!?;:]{0,25}\b(?:refund|return)|""" +
             """refund (?:hasn't|has not|wasn't|was not|won't|will not|isn't|is not)""",

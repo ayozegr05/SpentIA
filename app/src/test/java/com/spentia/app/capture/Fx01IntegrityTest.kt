@@ -174,6 +174,7 @@ class Fx01IntegrityTest {
             "Aún no te hemos devuelto 30,00 €",
             "Todavía no te hemos reembolsado 30,00 €",
             "No te hemos devuelto 30,00 €",
+            "No  te hemos devuelto 30,00 €", // dos espacios (audit r4b)
             "We haven't refunded you 30.00 EUR"
         ).forEachIndexed { i, text ->
             val r = capture(text, postTime = i.toLong())
