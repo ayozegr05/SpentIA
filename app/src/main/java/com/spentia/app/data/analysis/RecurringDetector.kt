@@ -26,9 +26,11 @@ object RecurringDetector {
         expenses: List<ExpenseEntity>,
         zone: ZoneId = ZoneId.systemDefault()
     ): List<RecurringCandidate> =
+        // FX-01: mismo comercio EN LA MISMA MONEDA — una suscripción
+        // USD y un cargo EUR suelto nunca forman serie.
         expenses
-            .groupBy { it.merchant }
-            .mapNotNull { (merchant, list) -> analyzeMerchant(merchant, list, zone) }
+            .groupBy { it.merchant to it.currency }
+            .mapNotNull { (key, list) -> analyzeMerchant(key.first, list, zone) }
             .sortedByDescending { it.avgAmountCents }
 
     private fun analyzeMerchant(

@@ -517,7 +517,7 @@ class Dedup01bIntegrityTest {
                         postTime = t0 + 60_000)
                 }
                 val b = async(Dispatchers.IO) {
-                    repo.update(snapshot.copy(note = "nota"))
+                    repo.update(snapshot.copy(note = "nota"), original = snapshot)
                 }
                 a.await(); b.await()
             }
@@ -601,7 +601,7 @@ class Dedup01bIntegrityTest {
         process(bank, text = adjustText)      // liquidación: 3803, settled
 
         val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao(), db)
-        repo.update(snapshot.copy(note = "nota del usuario"))
+        repo.update(snapshot.copy(note = "nota del usuario"), original = snapshot)
 
         val e = allExpenses().single()
         assertEquals(3803L, e.amountCents)
@@ -616,7 +616,7 @@ class Dedup01bIntegrityTest {
         process(bank, text = releaseText) // RELEASED tras abrir el formulario
 
         val repo = com.spentia.app.data.repository.ExpenseRepository(db.expenseDao(), db)
-        repo.update(snapshot.copy(note = "nota"))
+        repo.update(snapshot.copy(note = "nota"), original = snapshot)
 
         val e = allExpenses().single()
         assertEquals(15000L, e.amountCents)

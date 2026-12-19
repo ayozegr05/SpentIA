@@ -102,25 +102,35 @@ class BackupManagerTest {
 
     // ---------- round-trip ----------
 
+    /** Fixtures sin fxDate: al restaurar se congela la fecha FX derivada
+     *  del timestamp en la zona del dispositivo (v4). */
+    private fun ExpenseEntity.withFrozenFx() =
+        copy(fxDate = com.spentia.app.data.money.FxDates.fxDateOf(timestamp))
+
+    private fun seededExpenses() =
+        listOf(expPlan, expPaid, expFree).map { it.withFrozenFx() }
+
     @Test
-    fun `v2 round-trip preserves all five tables byte-for-byte`() = runBlocking {
+    fun `v4 round-trip preserves all six tables byte-for-byte`() = runBlocking {
         seed()
         val json = exportJson()
         val result = BackupManager.restore(db, json)
         assertEquals(RestoreResult.Success, result)
         assertEquals(
-            listOf(listOf(cat1, cat2), listOf(rule1), listOf(expPlan, expPaid, expFree),
+            listOf(listOf(cat1, cat2), listOf(rule1), seededExpenses(),
                 listOf(trip1), listOf(instPaid, instPending)),
             snapshot()
         )
     }
 
     @Test
-    fun `export contains all five arrays and format version 3`() = runBlocking {
+    fun `export contains all six arrays and format version 4`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject
-        assertEquals(3, obj.get("version").asInt)
-        listOf("categories", "rules", "expenses", "trips", "installments").forEach {
+        assertEquals(4, obj.get("version").asInt)
+        listOf(
+            "categories", "rules", "expenses", "trips", "installments", "fxRates"
+        ).forEach {
             assertTrue(obj.get(it).isJsonArray)
         }
     }
@@ -132,7 +142,7 @@ class BackupManagerTest {
         BackupManager.restore(db, json)
         BackupManager.restore(db, json)
         assertEquals(
-            listOf(listOf(cat1, cat2), listOf(rule1), listOf(expPlan, expPaid, expFree),
+            listOf(listOf(cat1, cat2), listOf(rule1), seededExpenses(),
                 listOf(trip1), listOf(instPaid, instPending)),
             snapshot()
         )
@@ -271,7 +281,7 @@ class BackupManagerTest {
         seed()
         val before = snapshot()
         listOf(
-            """{"version":4}""" to 4, """{"version":0}""" to 0, """{"version":99}""" to 99
+            """{"version":5}""" to 5, """{"version":0}""" to 0, """{"version":99}""" to 99
         ).forEach { (json, v) ->
             val r = BackupManager.restore(db, json)
             assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)
@@ -375,8 +385,10 @@ class BackupManagerTest {
         // expense claims a plan but misses its own metadata
         assertRejectedUnchanged(v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10}"""))
         assertRejectedUnchanged(v2With("""{"id":10,"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1,"installmentPlanId":10,"installmentNo":9,"installmentTotal":3}"""))
-        // unknown expense type
-        assertRejectedUnchanged(v2With(baseExpense(1, ""","type":"REFUND""")))
+        // unknown expense type (REFUND/REIMBURSEMENT exist only since v4)
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","type":"REFUND"""")))
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","type":"REIMBURSEMENT"""")))
+        assertRejectedUnchanged(v2With(baseExpense(1, ""","type":"FOO"""")))
     }
 
     // ---------- atomicity / rollback ----------
@@ -428,7 +440,7 @@ class BackupManagerTest {
                 reopened.installmentDao().getAll().sortedBy { it.id }
             )
             assertEquals(
-                listOf(expPlan, expPaid, expFree),
+                seededExpenses(),
                 reopened.expenseDao().getAll().sortedBy { it.id }
             )
         } finally {

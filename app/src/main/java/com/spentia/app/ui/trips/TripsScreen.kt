@@ -56,7 +56,10 @@ import javax.inject.Inject
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.TripRepository
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.util.formatCents
@@ -92,18 +95,22 @@ data class TripsUiState(
 @HiltViewModel
 class TripsViewModel @Inject constructor(
     private val tripRepository: TripRepository,
-    expenseRepository: ExpenseRepository
+    expenseRepository: ExpenseRepository,
+    private val fxRates: FxRateRepository
 ) : ViewModel() {
 
     val uiState: StateFlow<TripsUiState> = combine(
         tripRepository.observeAll(),
-        expenseRepository.observeAll()
-    ) { trips, expenses ->
+        expenseRepository.observeAll(),
+        fxRates.changes
+    ) { trips, expenses, _ ->
+        // FX-01: neto por viaje en EUR = gasto − reintegros asignados;
+        // el ingreso ordinario del viaje no rebaja el total.
+        val rates = fxRates.ratesFor(expenses.fxKeys().map { it.first }.toSet())
         TripsUiState(
             trips = trips.map { trip ->
                 val own = expenses.filter { it.tripId == trip.id }
-                val net = own.filter { it.countsInTotals() }.sumOf { it.amountCents } -
-                    own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                val net = own.convertedNet(rates).knownCents
                 TripUi(trip, net, own.count { it.countsInTotals() }, own)
             }
         )
@@ -315,7 +322,8 @@ private fun TripCard(
                     )
                 } else {
                     item.expenses.forEach { e ->
-                        val isIncome = e.type == "INCOME"
+                        val isIncome = e.type == "INCOME" ||
+                            e.type == "REFUND" || e.type == "REIMBURSEMENT"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

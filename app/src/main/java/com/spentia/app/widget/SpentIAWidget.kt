@@ -29,8 +29,12 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.spentia.app.MainActivity
 import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -43,6 +47,7 @@ import com.spentia.app.ui.util.formatCents
 interface WidgetDeps {
     fun expenseRepository(): ExpenseRepository
     fun categoryRepository(): CategoryRepository
+    fun fxRateRepository(): FxRateRepository
 }
 
 class SpentIAWidget : GlanceAppWidget() {
@@ -52,13 +57,26 @@ class SpentIAWidget : GlanceAppWidget() {
             context,
             WidgetDeps::class.java
         )
-        val expenses = deps.expenseRepository().getCurrentMonth()
-            .filter { it.countsInTotals() }
+        val month = deps.expenseRepository().getCurrentMonth()
         val categories = deps.categoryRepository().getAll().associateBy { it.id }
 
-        val total = expenses.sumOf { it.amountCents }
-        val topCategories = expenses.groupBy { it.categoryId }
-            .map { (catId, list) -> Triple(catId, list.sumOf { it.amountCents }, list.size) }
+        // FX-01: el widget muestra el neto EUR convertido (≈ cuando
+        // lleva equivalente BCE); los movimientos sin tipo no se
+        // inventan — quedan fuera del total.
+        val rates = deps.fxRateRepository()
+            .ratesFor(month.fxKeys().map { it.first }.toSet())
+        val totals = month.convertedNet(rates)
+        val total = totals.knownCents
+        val estimated = totals.hasConverted || !totals.complete
+        val count = month.count {
+            it.countsInTotals() || it.type == "REFUND" || it.type == "REIMBURSEMENT"
+        }
+        val topCategories = month
+            .filter { it.countsInTotals() || it.isSpendOffset() }
+            .groupBy { it.categoryId }
+            .map { (catId, list) ->
+                Triple(catId, list.convertedNet(rates).knownCents, list.size)
+            }
             .sortedByDescending { it.second }
             .take(3)
 
@@ -67,7 +85,8 @@ class SpentIAWidget : GlanceAppWidget() {
                 WidgetContent(
                     monthLabel = MonthStats.label(0),
                     totalCents = total,
-                    count = expenses.size,
+                    estimated = estimated,
+                    count = count,
                     topCategories = topCategories.map { (catId, cents, _) ->
                         (categories[catId]?.name ?: "Sin categoría") to cents
                     }
@@ -92,6 +111,7 @@ private fun WidgetContent(
     monthLabel: String,
     totalCents: Long,
     count: Int,
+    estimated: Boolean = false,
     topCategories: List<Pair<String, Long>>
 ) {
     val context = LocalContext.current
@@ -113,7 +133,7 @@ private fun WidgetContent(
         )
         Spacer(GlanceModifier.height(4.dp))
         Text(
-            formatCents(totalCents),
+            (if (estimated) "≈ " else "") + formatCents(totalCents),
             style = TextStyle(
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,

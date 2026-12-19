@@ -48,8 +48,16 @@ import javax.inject.Inject
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
+import com.spentia.app.data.money.AmountConverter
+import com.spentia.app.data.money.ConvertedTotals
+import com.spentia.app.data.money.FxDates
+import com.spentia.app.data.money.convertedIncome
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.util.CategoryColors
@@ -70,7 +78,8 @@ import kotlin.math.abs
 data class CategoryYear(
     val category: CategoryEntity,
     val spentCents: Long,
-    val incomeCents: Long
+    val incomeCents: Long,
+    val spentTotals: ConvertedTotals = ConvertedTotals.EMPTY
 ) {
     /** Categoría de ingresos (Nómina...): cobra más de lo que gasta. */
     val isIncome: Boolean get() = incomeCents > spentCents
@@ -82,6 +91,7 @@ data class AnnualUiState(
     val canGoForward: Boolean = false,
     val spentCents: Long = 0,
     val incomeCents: Long = 0,
+    val spentTotals: ConvertedTotals = ConvertedTotals.EMPTY,
     val categories: List<CategoryYear> = emptyList(),
     val selectedCategoryId: Long? = null,
     /** 12 importes (ene-dic) de la selección actual. */
@@ -93,7 +103,8 @@ data class AnnualUiState(
 @HiltViewModel
 class AnnualViewModel @Inject constructor(
     expenseRepository: ExpenseRepository,
-    categoryRepository: CategoryRepository
+    categoryRepository: CategoryRepository,
+    private val fxRates: FxRateRepository
 ) : ViewModel() {
 
     private val yearOffset = MutableStateFlow(0)
@@ -104,8 +115,9 @@ class AnnualViewModel @Inject constructor(
         expenseRepository.observeAll(),
         categoryRepository.observeAll(),
         yearOffset,
-        selected
-    ) { all, cats, offset, selId ->
+        selected,
+        fxRates.changes
+    ) { all, cats, offset, selId, _ ->
         val now = Instant.now().atZone(zone)
         val year = now.year + offset
         val catMap = cats.associateBy { it.id }
@@ -113,14 +125,29 @@ class AnnualViewModel @Inject constructor(
         val inYear = all.filter { it.date().year == year }
         val expenses = inYear.filter { it.countsInTotals() }
 
-        // Neto por categoría: las devoluciones restan de su gasto; las
+        val rates = fxRates.ratesFor(all.fxKeys().map { it.first }.toSet())
+        fun eur(e: ExpenseEntity): Long? = when (
+            val c = AmountConverter.convert(
+                e.amountCents, e.currency, FxDates.of(e, zone), rates
+            )
+        ) {
+            is AmountConverter.Converted.Same -> c.eurCents
+            is AmountConverter.Converted.Fixed -> c.eurCents
+            is AmountConverter.Converted.Estimated -> c.eurCents
+            AmountConverter.Converted.Missing -> null
+        }
+
+        // FX-01: neto por categoría en EUR = gasto − reintegros; las
         // categorías de ingresos (Nómina) se muestran por lo cobrado.
         val byCat = inYear.groupBy { it.categoryId }.mapNotNull { (id, list) ->
             val cat = catMap[id] ?: return@mapNotNull null
+            val t = list.filter { it.countsInTotals() || it.isSpendOffset() }
+                .convertedNet(rates)
             CategoryYear(
                 category = cat,
-                spentCents = list.filter { it.countsInTotals() }.sumOf { it.amountCents },
-                incomeCents = list.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                spentCents = t.knownCents,
+                incomeCents = list.convertedIncome(rates).knownCents,
+                spentTotals = t
             )
         }.filter { it.netCents != 0L }
             .sortedByDescending { abs(it.netCents) }
@@ -128,22 +155,37 @@ class AnnualViewModel @Inject constructor(
         val sel = byCat.firstOrNull { it.category.id == selId }
         val months = LongArray(12)
         if (sel == null) {
-            expenses.forEach { months[it.date().monthValue - 1] += it.amountCents }
+            // Sin selección: neto del año = gasto − reintegros.
+            inYear.forEach {
+                val w = if (it.isSpendOffset()) -1L else 1L
+                if (it.countsInTotals() || it.isSpendOffset()) {
+                    eur(it)?.let { v ->
+                        months[it.date().monthValue - 1] += w * v
+                    }
+                }
+            }
         } else {
             inYear.filter {
                 it.categoryId == selId &&
-                    (it.type == "INCOME" || it.countsInTotals())
+                    (it.type == "INCOME" || it.countsInTotals() || it.isSpendOffset())
             }.forEach {
-                val income = if (it.type == "INCOME") it.amountCents else -it.amountCents
+                val v = eur(it) ?: return@forEach
+                val income = when {
+                    it.isSpendOffset() -> v
+                    it.type == "INCOME" -> v
+                    else -> -v
+                }
                 months[it.date().monthValue - 1] += if (sel.isIncome) income else -income
             }
         }
         val maxYear = all.maxOfOrNull { it.date().year } ?: year
+        val yearNet = inYear.convertedNet(rates)
         AnnualUiState(
             year = year,
             canGoForward = year < maxOf(now.year, maxYear),
-            spentCents = expenses.sumOf { it.amountCents },
-            incomeCents = inYear.filter { it.type == "INCOME" }.sumOf { it.amountCents },
+            spentCents = yearNet.knownCents,
+            spentTotals = yearNet,
+            incomeCents = inYear.convertedIncome(rates).knownCents,
             categories = byCat,
             selectedCategoryId = sel?.category?.id,
             months = months.map { it.coerceAtLeast(0) },
@@ -219,7 +261,7 @@ fun AnnualScreen(
                 }
             }
 
-            item { YearSummary(state.spentCents, state.incomeCents) }
+            item { YearSummary(state.spentCents, state.incomeCents, state.spentTotals) }
 
             item {
                 Row(
@@ -283,7 +325,11 @@ fun AnnualScreen(
 }
 
 @Composable
-private fun YearSummary(spentCents: Long, incomeCents: Long) {
+private fun YearSummary(
+    spentCents: Long,
+    incomeCents: Long,
+    spentTotals: ConvertedTotals = ConvertedTotals.EMPTY
+) {
     val saved = incomeCents - spentCents
     val green = Color(0xFF66BB6A)
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -293,7 +339,11 @@ private fun YearSummary(spentCents: Long, incomeCents: Long) {
                 .padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            SummaryCell("Gastado", formatCents(spentCents), MaterialTheme.colorScheme.onSurface)
+            SummaryCell(
+                "Gastado (neto)",
+                spentTotals.display { formatCents(it) },
+                MaterialTheme.colorScheme.onSurface
+            )
             SummaryCell("Ingresado", formatCents(incomeCents), green)
             SummaryCell(
                 "Ahorro",

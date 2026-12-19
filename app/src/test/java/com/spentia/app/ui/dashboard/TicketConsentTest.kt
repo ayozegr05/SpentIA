@@ -9,6 +9,7 @@ import com.spentia.app.core.sharedImageUris
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.SettingsRepository
@@ -50,10 +51,11 @@ class TicketConsentTest {
         val expenseRepo = ExpenseRepository(db.expenseDao(), db)
         val categoryRepo = CategoryRepository(db, db.categoryDao())
         val tripRepo = TripRepository(db, db.tripDao())
-        val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo)
+        val fxRepo = FxRateRepository(db.fxRateDao())
+        val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo, fxRepo)
         settings = SettingsRepository(context)
         vm = DashboardViewModel(
-            db, context, expenseRepo, categoryRepo, geminiRepo, settings
+            db, context, expenseRepo, categoryRepo, geminiRepo, settings, fxRepo
         )
         // Aislamiento: cada test arranca SIN consentimiento.
         settings.setTicketScanConsent(false)

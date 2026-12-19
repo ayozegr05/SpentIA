@@ -45,12 +45,28 @@ data class ExpenseEntity(
      * merchant or source). An edited hold is no longer eligible for
      * automatic adjustment/release association (DEDUP-01b audit).
      */
-    val userEdited: Boolean = false
+    val userEdited: Boolean = false,
+    /**
+     * FX reference date (FX-01): ISO yyyy-MM-dd computed ONCE at write
+     * time from [timestamp] in the device's zone. Persisted so a backup
+     * restored in another timezone can never re-date the movement and
+     * silently change its historical EUR equivalent. NULL on rows that
+     * predate the field or were restored from a v1-v3 backup (frozen
+     * once at restore); the converter falls back to deriving it from
+     * [timestamp] so reads never block.
+     */
+    val fxDate: String? = null
 )
 
 object ExpenseType {
     const val EXPENSE = "EXPENSE"
     const val INCOME = "INCOME"
+
+    /** Commercial refund — reduces net spending, never income. */
+    const val REFUND = "REFUND"
+
+    /** Shared-expense reimbursement — reduces net spending, never income. */
+    const val REIMBURSEMENT = "REIMBURSEMENT"
 }
 
 object ChargeState {
@@ -59,10 +75,25 @@ object ChargeState {
 }
 
 /**
- * Counted in definitive expense totals: an ordinary/settled movement
- * (chargeState NULL) that is not income. Pending holds and released
- * charges are excluded — pending money is shown separately and a
- * released hold is history, never spend (DEDUP-01b).
+ * Counted in definitive GROSS spending: a settled movement of type
+ * EXPENSE. Pending holds and released charges are excluded — pending
+ * money is shown separately and a released hold is history, never
+ * spend (DEDUP-01b). INCOME never counts; REFUND/REIMBURSEMENT are
+ * spend offsets, not spend (FX-01). Historical type = NULL rows were
+ * normalised to EXPENSE at migration/restore — NULL is treated as
+ * EXPENSE here too as a belt-and-braces fallback for any legacy row
+ * written before normalisation ran.
  */
 fun ExpenseEntity.countsInTotals(): Boolean =
-    type != ExpenseType.INCOME && chargeState == null
+    (type == null || type == ExpenseType.EXPENSE) && chargeState == null
+
+/** Ordinary incoming money. */
+fun ExpenseEntity.isIncome(): Boolean = type == ExpenseType.INCOME
+
+/**
+ * A spend offset: a settled REFUND or REIMBURSEMENT that reduces net
+ * spending in its category/month — never ordinary income, never spend.
+ */
+fun ExpenseEntity.isSpendOffset(): Boolean =
+    (type == ExpenseType.REFUND || type == ExpenseType.REIMBURSEMENT) &&
+        chargeState == null

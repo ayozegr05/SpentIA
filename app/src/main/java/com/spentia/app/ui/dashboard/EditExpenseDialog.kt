@@ -40,6 +40,7 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.FxDates
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
 import com.spentia.app.ui.util.formatCentsEditable
@@ -74,6 +75,7 @@ internal fun EditExpenseDialog(
         mutableStateOf(expense?.timestamp ?: System.currentTimeMillis())
     }
     var type by remember { mutableStateOf(expense?.type ?: ExpenseType.EXPENSE) }
+    var currency by remember { mutableStateOf(expense?.currency ?: "EUR") }
     var source by remember { mutableStateOf("tarjeta") }
     var installmentOn by remember { mutableStateOf(false) }
     var installmentNo by remember { mutableStateOf(1) }
@@ -154,13 +156,44 @@ internal fun EditExpenseDialog(
                         label = { Text("Ingreso") }
                     )
                 }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    // FX-01: devolución comercial y reembolso compartido
+                    // son movimientos distintos que rebajan el gasto neto.
+                    FilterChip(
+                        selected = type == ExpenseType.REFUND,
+                        onClick = { type = ExpenseType.REFUND },
+                        label = { Text("Devolución") }
+                    )
+                    FilterChip(
+                        selected = type == ExpenseType.REIMBURSEMENT,
+                        onClick = { type = ExpenseType.REIMBURSEMENT },
+                        label = { Text("Reembolso") }
+                    )
+                }
                 if (expense == null) {
                     SourceCardRow(PAY_METHOD_OPTIONS, source) { source = it }
+                }
+                // Divisa del movimiento (FX-01): EUR/USD/GBP; el
+                // importe original nunca se convierte al guardar.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf("EUR", "USD", "GBP").forEach { c ->
+                        FilterChip(
+                            selected = currency == c,
+                            onClick = { currency = c },
+                            label = { Text(c) }
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it; amountError = null },
-                    label = { Text("Importe (€)") },
+                    label = { Text("Importe ($currency)") },
                     singleLine = true,
                     isError = amountError != null,
                     supportingText = { amountError?.let { Text(it) } }
@@ -357,6 +390,13 @@ internal fun EditExpenseDialog(
                             categoryId = selectedCategoryId,
                             timestamp = selectedDateMillis,
                             type = type,
+                            currency = currency,
+                            // FX-01: si la fecha cambió, la fecha de
+                            // referencia del tipo de cambio se re-sella;
+                            // intacta si el usuario no tocó la fecha.
+                            fxDate = if (selectedDateMillis != expense.timestamp)
+                                FxDates.fxDateOf(selectedDateMillis)
+                            else expense.fxDate,
                             payMethod = if (installmentOn) "PayPal" else expense.payMethod,
                             installmentNo = if (installmentOn) installmentNo else expense.installmentNo,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL
@@ -376,6 +416,8 @@ internal fun EditExpenseDialog(
                             rawText = null,
                             timestamp = selectedDateMillis,
                             type = type,
+                            currency = currency,
+                            fxDate = FxDates.fxDateOf(selectedDateMillis),
                             payMethod = if (installmentOn || source == "paypal") "PayPal" else null,
                             installmentNo = if (installmentOn) installmentNo else null,
                             installmentTotal = if (installmentOn) InstallmentPlans.DEFAULT_TOTAL else null,

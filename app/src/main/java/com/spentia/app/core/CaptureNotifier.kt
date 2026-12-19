@@ -24,12 +24,18 @@ object CaptureNotifier {
     const val EXTRA_EXPENSE_ID = "expense_id"
 
     fun notify(context: Context, expense: ExpenseEntity) {
-        val isIncome = expense.type == "INCOME"
-        val amount = (if (isIncome) "+" else "-") +
-            formatCents(expense.amountCents, expense.currency)
+        // FX-01: los cuatro tipos tienen nombre propio — una devolución
+        // o un reembolso compartido nunca se anuncia como "ingreso".
+        val (title, sign) = when (expense.type) {
+            "INCOME" -> "Nuevo ingreso" to "+"
+            "REFUND" -> "Nueva devolución" to "+"
+            "REIMBURSEMENT" -> "Nuevo reembolso" to "+"
+            else -> "Nuevo gasto" to "-"
+        }
+        val amount = sign + formatCents(expense.amountCents, expense.currency)
         post(
             context, expense,
-            title = if (isIncome) "Nuevo ingreso" else "Nuevo gasto",
+            title = title,
             text = "$amount · ${merchantOf(expense)}",
             onlyAlertOnce = false
         )
