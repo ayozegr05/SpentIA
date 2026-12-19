@@ -9,10 +9,13 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.InstallmentStatus
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.AmountConverter
+import com.spentia.app.data.money.FxDates
 
 /**
  * Strict pre-write validation for backup files.
@@ -74,6 +77,9 @@ object BackupValidator {
         // v1 never exported installments; the key is tolerated if present.
         val installments = table(obj, "installments", required = version >= 2)
             ?: return Result.Invalid("missing or invalid installments array")
+        // v4 exports the FX cache; earlier files legitimately lack it.
+        val fxRates = table(obj, "fxRates", required = version >= 4)
+            ?: return Result.Invalid("missing or invalid fxRates array")
 
         return runCatching {
             val cats = parseElements(categories, ::category)
@@ -81,7 +87,8 @@ object BackupValidator {
             val exps = parseElements(expenses, ::expense)
             val trps = parseElements(trips, ::trip)
             val insts = parseElements(installments, ::installment)
-            checkSemantics(cats, rls, exps, trps, insts)
+            val rates = parseElements(fxRates, ::fxRate)
+            checkSemantics(cats, rls, exps, trps, insts, rates, version)
             Result.Ok(
                 BackupManager.BackupData(
                     version = version,
@@ -89,7 +96,8 @@ object BackupValidator {
                     rules = rls,
                     expenses = exps,
                     trips = trps,
-                    installments = insts
+                    installments = insts,
+                    fxRates = rates
                 )
             )
         }.getOrElse { e ->
@@ -179,7 +187,19 @@ object BackupValidator {
         o.optNum("installmentPlanId"); o.optInt("installmentNo"); o.optInt("installmentTotal")
         o.optBool("tripManual"); o.optBool("userEdited")
         o.optStr("chargeState"); o.optStr("seenSources")
+        val fxDate = o.optStr("fxDate")
+        if (fxDate != null && !FxDates.isIsoDate(fxDate)) {
+            fail("expense fxDate is not an ISO date")
+        }
         return gson.fromJson(o, ExpenseEntity::class.java)
+    }
+
+    private fun fxRate(o: JsonObject): FxRateEntity {
+        o.reqStr("requestDate"); o.reqStr("effectiveDate")
+        o.reqStr("base"); o.reqStr("quote"); o.reqNum("rateMicros")
+        o.reqStr("source"); o.reqNum("fetchedAt")
+        o.optBool("pinned")
+        return gson.fromJson(o, FxRateEntity::class.java)
     }
 
     private fun trip(o: JsonObject): TripEntity {
@@ -201,7 +221,9 @@ object BackupValidator {
         rules: List<MerchantRuleEntity>,
         exps: List<ExpenseEntity>,
         trips: List<TripEntity>,
-        insts: List<InstallmentEntity>
+        insts: List<InstallmentEntity>,
+        rates: List<FxRateEntity>,
+        version: Int
     ) {
         val catIds = uniqueIds("categories", cats.map { it.id })
         val tripIds = uniqueIds("trips", trips.map { it.id })
@@ -216,7 +238,10 @@ object BackupValidator {
         exps.forEach { e ->
             e.categoryId?.let { if (it !in catIds) fail("expense ${e.id} references missing category $it") }
             e.tripId?.let { if (it !in tripIds) fail("expense ${e.id} references missing trip $it") }
-            if (e.type != null && e.type != ExpenseType.EXPENSE && e.type != ExpenseType.INCOME) {
+            // REFUND/REIMBURSEMENT existen solo desde v4 — una copia
+            // antigua que los contenga es incoherente, no compatible.
+            val allowed = if (version >= 4) KNOWN_TYPES else LEGACY_TYPES
+            if (e.type != null && e.type !in allowed) {
                 fail("expense ${e.id} has unknown type '${e.type}'")
             }
             if (e.chargeState != null &&
@@ -313,6 +338,35 @@ object BackupValidator {
                 fail("duplicate pending installment ${i.number} in plan ${i.planId}")
             }
         }
+
+        // Tipos de cambio (v4): forma estricta — una fila corrupta o
+        // una PK duplicada invalida el backup entero, nunca se "repara".
+        val rateKeys = mutableSetOf<Triple<String, String, String>>()
+        rates.forEach { r ->
+            if (r.base != FxRateEntity.BASE) {
+                fail("fx rate base '${r.base}' is not EUR")
+            }
+            if (r.quote !in FxRateEntity.QUOTES) {
+                fail("fx rate quote '${r.quote}' is not supported")
+            }
+            if (!FxDates.isIsoDate(r.requestDate) ||
+                !FxDates.isIsoDate(r.effectiveDate)
+            ) {
+                fail("fx rate dates must be ISO yyyy-MM-dd")
+            }
+            if (r.effectiveDate > r.requestDate) {
+                fail("fx rate effectiveDate ${r.effectiveDate} after requestDate ${r.requestDate}")
+            }
+            if (r.rateMicros <= 0 || r.rateMicros > AmountConverter.MAX_RATE_MICROS) {
+                fail("fx rate ${r.quote}@${r.requestDate} has implausible rateMicros")
+            }
+            if (r.source != FxRateEntity.SOURCE_ECB) {
+                fail("fx rate source '${r.source}' is not allowed")
+            }
+            if (!rateKeys.add(Triple(r.requestDate, r.base, r.quote))) {
+                fail("duplicate fx rate ${r.quote}@${r.requestDate}")
+            }
+        }
     }
 
     private fun uniqueIds(tableName: String, ids: List<Long>): Set<Long> {
@@ -329,6 +383,13 @@ object BackupValidator {
      * references at the edge would make the next insert fail outright,
      * so anything >= MAX_ID is rejected rather than imported.
      */
+    private val KNOWN_TYPES = setOf(
+        ExpenseType.EXPENSE, ExpenseType.INCOME,
+        ExpenseType.REFUND, ExpenseType.REIMBURSEMENT
+    )
+
+    private val LEGACY_TYPES = setOf(ExpenseType.EXPENSE, ExpenseType.INCOME)
+
     private const val MAX_ID = Long.MAX_VALUE - 1
 
     private fun checkIdBound(what: String, id: Long) {

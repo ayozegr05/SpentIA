@@ -20,7 +20,10 @@ object PatternAnalyzer {
         prevMonthExpenses: List<ExpenseEntity>,
         categories: Map<Long, CategoryEntity>,
         monthLabel: String,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        // FX-01: los agregados comparan el equivalente EUR; null excluye
+        // el movimiento del agregado (nunca lo inventa como EUR).
+        eurValue: (ExpenseEntity) -> Long? = { it.amountCents }
     ): List<Insight> {
         if (monthExpenses.isEmpty()) return emptyList()
 
@@ -66,9 +69,9 @@ object PatternAnalyzer {
 
         // Variación por categoría vs mes anterior
         val prevByCat = prevMonthExpenses.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { it.amountCents } }
+            .mapValues { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
         val currByCat = monthExpenses.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { it.amountCents } }
+            .mapValues { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
 
         currByCat.forEach { (catId, total) ->
             val prev = prevByCat[catId] ?: return@forEach
@@ -97,10 +100,10 @@ object PatternAnalyzer {
 
         // Ticket medio del comercio principal
         monthExpenses.groupBy { it.merchant }
-            .maxByOrNull { (_, l) -> l.sumOf { it.amountCents } }
+            .maxByOrNull { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
             ?.let { (merchant, list) ->
                 if (merchant != null && list.size >= 2) {
-                    val avg = list.sumOf { it.amountCents } / list.size
+                    val avg = list.sumOf { eurValue(it) ?: 0L } / list.size
                     insights += Insight(
                         "Ticket medio en $merchant: ${euros(avg)} (${list.size} veces este mes)."
                     )

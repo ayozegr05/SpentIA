@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.data.repository.BackupManager
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 class AjustesViewModel @Inject constructor(
     private val db: SpentIADatabase,
     @ApplicationContext private val context: Context,
-    private val settings: SettingsRepository
+    private val settings: SettingsRepository,
+    private val fxRates: FxRateRepository
 ) : ViewModel() {
 
     val packages: StateFlow<Set<String>> = settings.paymentPackages
@@ -53,6 +55,20 @@ class AjustesViewModel @Inject constructor(
             }
             when (result) {
                 is BackupManager.RestoreResult.Success -> {
+                    // FX-01: los marcadores se limpian SOLO en éxito —
+                    // las categorías restauradas pueden reutilizar ids y
+                    // un marcador residual silenciaría una alerta.
+                    settings.clearBudgetAlertMarkers()
+                    // FX-01 audit r1: la restauración es un trigger de
+                    // revalidación — la caché de tipos se reemplazó y
+                    // las fechas restauradas pueden necesitar tipos.
+                    fxRates.afterExternalEvent(
+                        db.expenseDao().getAll()
+                            .filter { it.currency != "EUR" }
+                            .mapTo(mutableSetOf()) {
+                                com.spentia.app.data.money.FxDates.of(it)
+                            }
+                    )
                     SpentIAWidget.updateAll(context)
                     // Previously issued notifications reference rows the
                     // restore replaced; drop them and re-issue whatever

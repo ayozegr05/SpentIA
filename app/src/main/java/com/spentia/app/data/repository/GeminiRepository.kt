@@ -6,6 +6,11 @@ import com.spentia.app.BuildConfig
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
+import com.spentia.app.data.money.FxRateMap
+import com.spentia.app.data.money.convertedIncome
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.remote.ChatMessage
 import com.spentia.app.data.remote.ChatRequest
 import com.spentia.app.data.remote.Content
@@ -29,7 +34,8 @@ import javax.inject.Singleton
 class GeminiRepository @Inject constructor(
     private val expenseRepository: ExpenseRepository,
     private val categoryRepository: CategoryRepository,
-    private val tripRepository: TripRepository
+    private val tripRepository: TripRepository,
+    private val fxRates: FxRateRepository
 ) {
 
     private val dateFormatter: DateTimeFormatter =
@@ -138,7 +144,10 @@ class GeminiRepository @Inject constructor(
         val expenses = expenseRepository.getAll()
         val categories = categoryRepository.getAll().associateBy { it.id }
         val trips = tripRepository.getAll().associateBy { it.id }
-        val context = buildContext(expenses, categories, trips)
+        // FX-01: totales EUR convertidos en el contexto — las líneas
+        // conservan su divisa original.
+        val rates = fxRates.ratesFor(expenses.fxKeys().map { it.first }.toSet())
+        val context = buildContext(expenses, categories, trips, rates)
         val prompt = "$context\n\nPregunta del usuario: $question"
 
         if (BuildConfig.OPENROUTER_API_KEY.isNotBlank()) {
@@ -278,7 +287,8 @@ class GeminiRepository @Inject constructor(
     private fun buildContext(
         expenses: List<ExpenseEntity>,
         categories: Map<Long, CategoryEntity>,
-        trips: Map<Long, com.spentia.app.data.local.entity.TripEntity>
+        trips: Map<Long, com.spentia.app.data.local.entity.TripEntity>,
+        rates: FxRateMap
     ): String {
         if (expenses.isEmpty()) {
             return "Contexto: el usuario aún no tiene movimientos registrados."
@@ -291,40 +301,57 @@ class GeminiRepository @Inject constructor(
         val monthOrder = compareByDescending<String> {
             it.substring(3) + it.substring(0, 2)
         }
+        // FX-01: la línea lleva la divisa ORIGINAL (no siempre €) y el
+        // signo distingue ingreso, devolución y reembolso compartido.
         val lines = expenses.joinToString("\n") { e ->
             val date = Instant.ofEpochMilli(e.timestamp)
                 .atZone(zone)
                 .format(dateFormatter)
             val category = categories[e.categoryId]?.name ?: "Sin categoría"
-            val sign = if (e.type == "INCOME") "+" else "-"
+            val kind = when (e.type) {
+                "INCOME" -> "ingreso +"
+                "REFUND" -> "devolución +"
+                "REIMBURSEMENT" -> "reembolso compartido +"
+                else -> "gasto -"
+            }
             val note = e.note?.takeIf { it.isNotBlank() }?.let { " | nota: $it" } ?: ""
             val trip = trips[e.tripId]?.let { " | viaje: ${it.name}" } ?: ""
-            "- $date | ${e.merchant ?: "?"} | $sign${"%.2f".format(e.amountCents / 100.0)} € | $category$note$trip"
+            "- $date | ${e.merchant ?: "?"} | $kind${"%.2f".format(e.amountCents / 100.0)} ${e.currency} | $category$note$trip"
         }
+        // Totales por mes YA convertidos a EUR: gastado = neto
+        // (gasto − devoluciones − reembolsos), ingresado = ingreso
+        // ordinario. "≈" marca equivalentes con tipo BCE.
         val byMonth = expenses
             .groupBy { monthOf(it.timestamp) }
             .toSortedMap(monthOrder)
             .entries
             .joinToString("\n") { (month, list) ->
-                val spent = list.filter { it.countsInTotals() }.sumOf { it.amountCents } / 100.0
-                val earned = list.filter { it.type == "INCOME" }.sumOf { it.amountCents } / 100.0
-                "- $month: gastado ${"%.2f".format(spent)} €, ingresado ${"%.2f".format(earned)} € (${list.size} movimientos)"
+                val net = list.convertedNet(rates)
+                val inc = list.convertedIncome(rates)
+                "- $month: gastado (neto) ${"%.2f".format(net.knownCents / 100.0)} €" +
+                    (if (net.hasConverted) " ≈" else "") +
+                    ", ingresado ${"%.2f".format(inc.knownCents / 100.0)} €" +
+                    (if (net.missingCount > 0) " (${net.missingCount} sin tipo de cambio)" else "") +
+                    " (${list.size} movimientos)"
             }
         // Gasto por categoría dentro de cada mes, ya sumado y en NETO
-        // (los ingresos de una categoría restan de su gasto): el modelo
-        // no tiene que hacer aritmética sobre las líneas sueltas.
+        // (los reintegros restan de su categoría): el modelo no tiene
+        // que hacer aritmética sobre las líneas sueltas.
         val byMonthCategory = expenses
             .groupBy { monthOf(it.timestamp) }
             .toSortedMap(monthOrder)
             .entries
             .joinToString("\n") { (month, list) ->
-                val cats = list.groupBy { it.categoryId }
+                val cats = list
+                    .filter { it.countsInTotals() || it.isSpendOffset() }
+                    .groupBy { it.categoryId }
                     .map { (cid, l) ->
-                        val spent = l.filter { it.countsInTotals() }.sumOf { it.amountCents }
-                        val back = l.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                        val t = l.convertedNet(rates)
+                        val back = l.filter { it.isSpendOffset() }
+                            .convertedNet(rates).knownCents.let { -it }
                         Triple(
                             categories[cid]?.name ?: "Sin categoría",
-                            spent - back,
+                            t.knownCents,
                             back
                         )
                     }
@@ -341,8 +368,10 @@ class GeminiRepository @Inject constructor(
             .sortedByDescending { it.startDate }
             .joinToString("\n") { t ->
                 val own = expenses.filter { it.tripId == t.id }
-                val spent = own.filter { it.countsInTotals() }.sumOf { it.amountCents }
-                val back = own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                val spent = own.filter { it.countsInTotals() }
+                    .convertedNet(rates).knownCents
+                val back = own.filter { it.isSpendOffset() }
+                    .convertedNet(rates).knownCents.let { -it }
                 "- ${t.name} (${dayOf(t.startDate)}–${dayOf(t.endDate)}): " +
                     "neto ${"%.2f".format((spent - back) / 100.0)} € " +
                     "(gastado ${"%.2f".format(spent / 100.0)} €, " +

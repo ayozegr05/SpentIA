@@ -7,6 +7,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import com.spentia.app.core.BudgetAlerts
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
 import com.spentia.app.core.TripLinker
@@ -17,11 +18,19 @@ import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.money.AmountConverter
+import com.spentia.app.data.money.ConvertedTotals
+import com.spentia.app.data.money.FxDates
+import com.spentia.app.data.money.convertedIncome
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.fxKeys
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.CsvExporter
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.SettingsRepository
@@ -54,7 +63,10 @@ data class CategoryTotal(
     val icon: String,
     val totalCents: Long,
     val count: Int,
-    val budgetCents: Long?
+    val budgetCents: Long?,
+    val totals: ConvertedTotals = ConvertedTotals(
+        totalCents, false, false, 0, emptyMap(), 0
+    )
 ) {
     val spentRatio: Float?
         get() = budgetCents?.takeIf { it > 0 }?.let { totalCents.toFloat() / it }
@@ -86,6 +98,13 @@ data class DashboardUiState(
     val totalCents: Long = 0,
     val prevMonthTotalCents: Long = 0,
     val deltaPercent: Float? = null,
+    /** El delta es estimado cuando algún lado contiene equivalente BCE. */
+    val deltaEstimated: Boolean = false,
+    val monthTotals: ConvertedTotals = ConvertedTotals.EMPTY,
+    val incomeTotals: ConvertedTotals = ConvertedTotals.EMPTY,
+    val yearTotals: ConvertedTotals = ConvertedTotals.EMPTY,
+    /** expenseId → equivalente EUR (solo filas convertidas). */
+    val equivalents: Map<Long, Long> = emptyMap(),
     val count: Int = 0,
     val expenses: List<ExpenseEntity> = emptyList(),
     val categories: Map<Long, CategoryEntity> = emptyMap(),
@@ -119,7 +138,8 @@ class DashboardViewModel @Inject constructor(
     private val expenseRepository: ExpenseRepository,
     private val categoryRepository: CategoryRepository,
     private val geminiRepository: GeminiRepository,
-    private val settings: SettingsRepository
+    private val settings: SettingsRepository,
+    private val fxRates: FxRateRepository
 ) : ViewModel() {
 
     /** Consentimiento del escáner de tickets (observable para la UI). */
@@ -143,8 +163,9 @@ class DashboardViewModel @Inject constructor(
 
     private val extras = combine(
         db.installmentDao().observePending(),
-        db.tripDao().observeAll()
-    ) { pending, trips -> pending to trips }
+        db.tripDao().observeAll(),
+        fxRates.changes
+    ) { pending, trips, tick -> Triple(pending, trips, tick) }
 
     val uiState: StateFlow<DashboardUiState> = combine(
         expenseRepository.observeAll(),
@@ -152,7 +173,7 @@ class DashboardViewModel @Inject constructor(
         monthOffset,
         filters,
         extras
-    ) { allExpenses, categories, offset, f, (pendingInstallments, trips) ->
+    ) { allExpenses, categories, offset, f, (pendingInstallments, trips, _) ->
         val catMap = categories.associateBy { it.id }
         val (from, to) = MonthStats.range(offset)
         val (prevFrom, prevTo) = MonthStats.range(offset - 1)
@@ -167,9 +188,30 @@ class DashboardViewModel @Inject constructor(
         // pendientes/liberadas no son gasto real (DEDUP-01b).
         val expensesOnly = expenses.filter { it.countsInTotals() }
         val prevExpenses = allExpenses.filter { it.timestamp in prevFrom..prevTo && it.countsInTotals() }
-        val prevTotal = prevExpenses.sumOf { it.amountCents }
-        val total = expensesOnly.sumOf { it.amountCents }
-        val incomeTotal = expenses.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+
+        // FX-01: una pasada para todas las fechas de referencia — la
+        // red solo actúa sobre fechas sin caché, nunca por movimiento.
+        val rates = fxRates.ratesFor(allExpenses.fxKeys().map { it.first }.toSet())
+        fun eur(e: ExpenseEntity): Long? = when (
+            val c = AmountConverter.convert(e.amountCents, e.currency, FxDates.of(e), rates)
+        ) {
+            is AmountConverter.Converted.Same -> c.eurCents
+            is AmountConverter.Converted.Fixed -> c.eurCents
+            is AmountConverter.Converted.Estimated -> c.eurCents
+            AmountConverter.Converted.Missing -> null
+        }
+
+        val monthNet = expenses.convertedNet(rates)
+        val prevTotals = prevExpenses.convertedNet(rates)
+        val incomeTotals = expenses.convertedIncome(rates)
+        val prevTotal = prevTotals.knownCents
+        val total = monthNet.knownCents
+        // El delta solo se muestra con ambos lados completos; con
+        // equivalentes BCE lleva marca de estimado.
+        val delta = if (monthNet.complete && prevTotals.complete)
+            MonthStats.deltaPercent(total, prevTotal) else null
+        val deltaEstimated = monthNet.hasConverted || prevTotals.hasConverted
+        val yearNet = thisYear.convertedNet(rates)
         val monthLabel = MonthStats.label(offset)
 
         val maxForward = allExpenses
@@ -193,15 +235,27 @@ class DashboardViewModel @Inject constructor(
             }
             .filter { f.fromTs == null || it.timestamp >= f.fromTs }
             .filter { f.toTs == null || it.timestamp <= f.toTs }
-            .filter { f.minCents == null || it.amountCents >= f.minCents }
-            .filter { f.maxCents == null || it.amountCents <= f.maxCents }
+            // FX-01: las cotas de importe comparan en EUR; un movimiento
+            // sin tipo de cambio no puede cumplir una cota → excluido.
+            .filter {
+                val v = eur(it)
+                (f.minCents == null || (v != null && v >= f.minCents)) &&
+                    (f.maxCents == null || (v != null && v <= f.maxCents))
+            }
 
         DashboardUiState(
             monthOffset = offset,
             monthLabel = monthLabel,
             totalCents = total,
             prevMonthTotalCents = prevTotal,
-            deltaPercent = MonthStats.deltaPercent(total, prevTotal),
+            deltaPercent = delta,
+            deltaEstimated = deltaEstimated,
+            monthTotals = monthNet,
+            incomeTotals = incomeTotals,
+            equivalents = filtered
+                .filter { it.currency != "EUR" }
+                .mapNotNull { e -> eur(e)?.let { e.id to it } }
+                .toMap(),
             count = filtered.size,
             expenses = filtered,
             noteSuggestions = allExpenses
@@ -219,53 +273,60 @@ class DashboardViewModel @Inject constructor(
                         .maxBy { it.value }.key
                 }
                 .take(12),
-            incomeCents = incomeTotal,
-            yearSpentCents = thisYear.filter { it.countsInTotals() }.sumOf { it.amountCents },
-            yearIncomeCents = thisYear.filter { it.type == "INCOME" }.sumOf { it.amountCents },
+            incomeCents = incomeTotals.knownCents,
+            yearTotals = yearNet,
+            yearSpentCents = yearNet.knownCents,
+            yearIncomeCents = thisYear.convertedIncome(rates).knownCents,
             categories = catMap,
             categoryList = categories,
-            byCategory = expenses.groupBy { it.categoryId }
+            byCategory = expenses
+                .filter { it.countsInTotals() || it.isSpendOffset() }
+                .groupBy { it.categoryId }
                 .map { (catId, list) ->
-                    // Neto: los ingresos de una categoría restan de su
-                    // gasto (una devolución de Viajes baja el gasto en Viajes).
-                    val spent = list.filter { it.countsInTotals() }.sumOf { it.amountCents }
-                    val refunded = list.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                    // FX-01: el neto de categoría = gasto − devoluciones
+                    // y reembolsos asignados. El ingreso ordinario NUNCA
+                    // rebaja una categoría.
+                    val t = list.convertedNet(rates)
                     val cat = catMap[catId]
                     CategoryTotal(
                         categoryId = catId,
                         name = cat?.name ?: "Sin categoría",
                         colorHex = cat?.colorHex ?: "#9E9E9E",
                         icon = cat?.icon ?: "category",
-                        totalCents = spent - refunded,
-                        count = list.count { it.type == "INCOME" || it.countsInTotals() },
-                        budgetCents = cat?.budgetCents
+                        totalCents = t.knownCents,
+                        count = list.size,
+                        budgetCents = cat?.budgetCents,
+                        totals = t
                     )
                 }
-                .filter { it.totalCents > 0 }
+                .filter { it.totalCents != 0L || it.totals.missingCount > 0 }
                 .sortedByDescending { it.totalCents },
             byMerchant = expensesOnly
                 .groupBy { (it.merchant?.trim() ?: "Desconocido").lowercase() }
                 .map { (_, list) ->
                     // Color de la categoría donde más se gasta en ese comercio.
                     val mainCat = list.groupBy { it.categoryId }
-                        .maxByOrNull { (_, l) -> l.sumOf { it.amountCents } }?.key
+                        .maxByOrNull { (_, l) -> l.sumOf { eur(it) ?: 0L } }?.key
                     MerchantTotal(
                         merchant = list.first().merchant?.trim() ?: "Desconocido",
-                        totalCents = list.sumOf { it.amountCents },
+                        totalCents = list.sumOf { eur(it) ?: 0L },
                         count = list.size,
                         colorHex = catMap[mainCat]?.colorHex ?: "#9E9E9E"
                     )
                 }
                 .sortedByDescending { it.totalCents },
-            weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset),
+            weeklyTotals = MonthStats.weeklyTotals(expensesOnly, offset, eurValue = ::eur),
             weeklyLabels = MonthStats.weeklyLabels(offset),
             recurring = RecurringDetector.detect(allExpenses.filter { it.countsInTotals() }),
-            monthlyTotals = MonthStats.monthlyTotals(allExpenses.filter { it.countsInTotals() }, 6),
+            monthlyTotals = MonthStats.monthlyTotals(
+                allExpenses.filter { it.countsInTotals() }, 6, eurValue = ::eur
+            ),
             insights = PatternAnalyzer.analyze(
                 expensesOnly,
                 prevExpenses,
                 catMap,
-                monthLabel
+                monthLabel,
+                eurValue = ::eur
             ),
             filters = f,
             maxForwardOffset = maxForward,
@@ -281,9 +342,10 @@ class DashboardViewModel @Inject constructor(
                 val t = trips.firstOrNull {
                     System.currentTimeMillis() in it.startDate..it.endDate
                 }
-                val own = allExpenses.filter { it.tripId == t?.id }
-                own.filter { it.countsInTotals() }.sumOf { it.amountCents } -
-                    own.filter { it.type == "INCOME" }.sumOf { it.amountCents }
+                // El viaje netea gasto − reembolsos asignados a él; el
+                // ingreso ordinario del viaje no rebaja el contador.
+                allExpenses.filter { it.tripId == t?.id }
+                    .convertedNet(rates).knownCents
             },
             activeTripCount = run {
                 val t = trips.firstOrNull {
@@ -327,12 +389,45 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun deleteExpense(id: Long) = viewModelScope.launch {
+        val removed = db.expenseDao().getById(id)
         expenseRepository.deleteById(id)
         // Si ese gasto abrió un plan, sus plazos pendientes se van con él.
         db.installmentDao().deletePendingForPlan(id)
+        // Un borrado también mueve la base neta de su categoría.
+        reevaluateBudgets(removed)
     }
 
-    fun updateExpense(expense: ExpenseEntity, chargeDay: Int? = null) = viewModelScope.launch {
+    /**
+     * Reevalúa cada grupo (categoría, mes) afectado por cambios
+     * manuales (FX-01 audit r2): borrado de un offset, reclasificación
+     * a INCOME, cambio de categoría o de mes — y solo de tipos que
+     * computan en el neto (INCOME nunca mueve la base).
+     */
+    private suspend fun reevaluateBudgets(vararg items: ExpenseEntity?) {
+        val groups = mutableMapOf<String, Pair<Long, Long>>()
+        for (e in items) {
+            // Gastos elegibles + offsets liquidados (REFUND/
+            // REIMBURSEMENT) mueven el neto; INCOME y retenciones
+            // PENDING/RELEASED jamás (FX-01 audit r3).
+            if (e == null || !(e.countsInTotals() || e.isSpendOffset())) continue
+            val cat = e.categoryId ?: continue
+            val cal = Calendar.getInstance()
+                .apply { timeInMillis = e.timestamp }
+            val key = "$cat/${cal.get(Calendar.YEAR)}/${cal.get(Calendar.MONTH)}"
+            groups.putIfAbsent(key, cat to e.timestamp)
+        }
+        groups.values.forEach { (cat, ts) ->
+            BudgetAlerts.checkCategory(
+                context, db, settings, fxRates, cat, ts
+            )
+        }
+    }
+
+    fun updateExpense(
+        original: ExpenseEntity,
+        expense: ExpenseEntity,
+        chargeDay: Int? = null
+    ) = viewModelScope.launch {
         // El diálogo trabaja con una copia que puede no tener aún el plan:
         // se conserva el de la BD para no reabrirlo (duplicaba plazos).
         val current = db.expenseDao().getById(expense.id)
@@ -360,7 +455,11 @@ class DashboardViewModel @Inject constructor(
         } else {
             merged = merged.copy(tripManual = false)
         }
-        expenseRepository.update(merged)
+        // El snapshot de apertura distingue lo que el usuario cambió
+        // de lo que el ciclo de vida movió mientras tanto (FX-01 r1).
+        expenseRepository.update(merged, original = original)
+        val storedAfter = db.expenseDao().getById(merged.id)
+        reevaluateBudgets(current, storedAfter)
         // Si este gasto es el origen del plan, los plazos pendientes
         // heredan el nombre/importe nuevos (antes quedaban congelados).
         if (merged.installmentPlanId == merged.id) {
@@ -406,6 +505,10 @@ class DashboardViewModel @Inject constructor(
         val saved = clean.copy(id = expenseRepository.add(clean))
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)
+        // Alta manual también dispara la política presupuestaria
+        // (FX-01 audit r1/r2): EXPENSE/REFUND/REIMBURSEMENT mueven el
+        // neto.
+        reevaluateBudgets(saved)
         SpentIAWidget.updateAll(context)
     }
 
@@ -431,8 +534,17 @@ class DashboardViewModel @Inject constructor(
         return ticketAnalyzer(imageBase64, mimeType, categoryRepository.getAll())
     }
 
-    /** True si ya existe un gasto igual: mismo comercio, importe y día. */
-    suspend fun isDuplicateExpense(merchant: String, amountCents: Long, timestamp: Long): Boolean {
+    /**
+     * True si ya existe un gasto igual: mismo comercio, importe,
+     * MONEDA y día. La divisa es parte de la identidad comparada —
+     * nunca se convierte para casar (FX-01).
+     */
+    suspend fun isDuplicateExpense(
+        merchant: String,
+        amountCents: Long,
+        timestamp: Long,
+        currency: String = "EUR"
+    ): Boolean {
         val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
@@ -441,6 +553,7 @@ class DashboardViewModel @Inject constructor(
         val dayStart = cal.timeInMillis
         return expenseRepository.getAll().any {
             it.amountCents == amountCents &&
+                it.currency == currency &&
                 it.timestamp in dayStart..(dayStart + 86_399_999L) &&
                 (it.merchant ?: "").trim().equals(merchant.trim(), ignoreCase = true)
         }

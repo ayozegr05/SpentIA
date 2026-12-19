@@ -151,7 +151,7 @@ object InstallmentPlans {
         val from = pendings.minOf { it.dueDate } - MATCH_BEFORE_MS
         val candidates = db.expenseDao().getBetween(from, now)
             .filter {
-                it.id != plan.id && it.type != ExpenseType.INCOME &&
+                it.id != plan.id && it.type == ExpenseType.EXPENSE &&
                     it.installmentPlanId == null
             }
         pendings.forEach { item ->
@@ -199,7 +199,7 @@ object InstallmentPlans {
         // Las retenciones PENDING y los cargos RELEASED no participan
         // en la asociación de cuotas (DEDUP-01b).
         if (expense.installmentPlanId != null || expense.chargeState != null ||
-            expense.type == ExpenseType.INCOME
+            expense.type != ExpenseType.EXPENSE
         ) return expense
         // Guarda DEDUP-01a: solo se enlaza con UN único pendiente
         // plausible. Con varios candidatos (dos planes con mismo importe
@@ -276,7 +276,10 @@ object InstallmentPlans {
                 payMethod = "PayPal",
                 installmentPlanId = item.planId,
                 installmentNo = item.number,
-                installmentTotal = item.total
+                installmentTotal = item.total,
+                // FX-01: el tipo es el del día previsto del cargo, no el
+                // del instante de confirmación.
+                fxDate = com.spentia.app.data.money.FxDates.fxDateOf(item.dueDate)
             )
         )
         db.installmentDao().update(item.copy(status = InstallmentStatus.PAID, expenseId = id))

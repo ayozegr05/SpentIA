@@ -8,6 +8,7 @@ import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
+import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.data.repository.TripRepository
@@ -55,10 +56,11 @@ class DashboardViewModelTripTest {
         val expenseRepo = ExpenseRepository(db.expenseDao(), db)
         val categoryRepo = CategoryRepository(db, db.categoryDao())
         val tripRepo = TripRepository(db, db.tripDao())
-        val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo)
+        val fxRepo = FxRateRepository(db.fxRateDao())
+        val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo, fxRepo)
         vm = DashboardViewModel(
             db, context, expenseRepo, categoryRepo, geminiRepo,
-            SettingsRepository(context)
+            SettingsRepository(context), fxRepo
         )
 
         // Two trips covering Dec 8 (tripA inserted first — activeAt's
@@ -102,7 +104,7 @@ class DashboardViewModelTripTest {
         // tripB exists and covers the date, regardless of what
         // activeAt() would return.
         val current = runBlocking { db.expenseDao().getById(expenseId)!! }
-        vm.updateExpense(current.copy(note = "n1"))
+        vm.updateExpense(current, current.copy(note = "n1"))
 
         val saved = runBlocking { awaitNote("n1") }
         assertEquals(tripB, saved.tripId)
@@ -113,7 +115,10 @@ class DashboardViewModelTripTest {
         // Same expense, but moved outside tripB's range (Dec 25) while
         // no trip covers it → link removed.
         val current = runBlocking { db.expenseDao().getById(expenseId)!! }
-        vm.updateExpense(current.copy(note = "n2", timestamp = ts(2025, 12, 25)))
+        vm.updateExpense(
+            current,
+            current.copy(note = "n2", timestamp = ts(2025, 12, 25))
+        )
 
         val saved = runBlocking { awaitNote("n2") }
         assertNull(saved.tripId)

@@ -32,19 +32,23 @@ object MonthStats {
 
     /**
      * Buckets semanales por día del mes: 1-7, 8-14, 15-21, 22-28 y 29-fin.
-     * Devuelve totales en céntimos por semana.
+     * Devuelve totales en céntimos por semana. [eurValue] aporta el
+     * equivalente en EUR del movimiento (FX-01); null = sin tipo —
+     * excluido del bucket, nunca sumado como si fuera EUR.
      */
     fun weeklyTotals(
         expenses: List<ExpenseEntity>,
         monthOffset: Long,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        eurValue: (ExpenseEntity) -> Long? = { it.amountCents }
     ): List<Long> {
         val daysInMonth = month(monthOffset, zone).lengthOfMonth()
         val numBuckets = (daysInMonth - 1) / 7 + 1
         val buckets = LongArray(numBuckets)
         expenses.forEach { e ->
+            val v = eurValue(e) ?: return@forEach
             val day = Instant.ofEpochMilli(e.timestamp).atZone(zone).dayOfMonth
-            buckets[(day - 1).coerceIn(0, daysInMonth - 1) / 7] += e.amountCents
+            buckets[(day - 1).coerceIn(0, daysInMonth - 1) / 7] += v
         }
         return buckets.toList()
     }
@@ -77,7 +81,8 @@ object MonthStats {
     fun monthlyTotals(
         expenses: List<ExpenseEntity>,
         numMonths: Int = 6,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        eurValue: (ExpenseEntity) -> Long? = { it.amountCents }
     ): List<MonthTotal> =
         ((1 - numMonths)..0L).map { offset ->
             val (from, to) = range(offset, zone)
@@ -90,7 +95,7 @@ object MonthStats {
                 offset = offset,
                 totalCents = expenses
                     .filter { it.timestamp in from..to }
-                    .sumOf { it.amountCents }
+                    .sumOf { eurValue(it) ?: 0L }
             )
         }
 }

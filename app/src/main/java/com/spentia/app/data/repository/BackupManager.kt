@@ -5,6 +5,8 @@ import com.google.gson.Gson
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
@@ -19,7 +21,12 @@ import com.spentia.app.data.local.entity.TripEntity
  * - v2: adds the `installments` table and strict validation.
  * - v3: adds expense `chargeState`/`userEdited` (DEDUP-01b). Older
  *   builds reject v3 via the version bounds — a pending or released
-     * charge can never be silently read as a settled expense.
+ *   charge can never be silently read as a settled expense.
+ * - v4 (FX-01): adds expense `fxDate`, the four movement types
+ *   (REFUND/REIMBURSEMENT pass the widened type validation) and the
+ *   `fxRates` table — a v4 restore reproduces every historical EUR
+ *   equivalent exactly, offline and in any timezone. Older builds
+ *   reject v4 explicitly via the version bounds.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
  * any write (BackupValidator), then all five tables are replaced in a
@@ -30,7 +37,7 @@ import com.spentia.app.data.local.entity.TripEntity
  */
 object BackupManager {
 
-    const val VERSION = 3
+    const val VERSION = 4
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1
@@ -44,7 +51,8 @@ object BackupManager {
         val rules: List<MerchantRuleEntity>? = null,
         val expenses: List<ExpenseEntity>? = null,
         val trips: List<TripEntity>? = null,
-        val installments: List<InstallmentEntity>? = null
+        val installments: List<InstallmentEntity>? = null,
+        val fxRates: List<FxRateEntity>? = null
     )
 
     sealed interface RestoreResult {
@@ -86,7 +94,8 @@ object BackupManager {
                 rules = db.merchantRuleDao().getAll(),
                 expenses = db.expenseDao().getAll(),
                 trips = db.tripDao().getAll(),
-                installments = db.installmentDao().getAll()
+                installments = db.installmentDao().getAll(),
+                fxRates = db.fxRateDao().getAll()
             )
         }
         val json = gson.toJson(data)
@@ -143,8 +152,24 @@ object BackupManager {
                 db.categoryDao().insertAll(parsed.categories.orEmpty())
                 db.merchantRuleDao().insertAll(parsed.rules.orEmpty())
                 db.expenseDao().insertAll(
-                    parsed.expenses.orEmpty().map { it.copy(type = it.type ?: "EXPENSE") }
+                    parsed.expenses.orEmpty().map {
+                        it.copy(
+                            // type NULL legado = EXPENSE (normalización
+                            // establecida); fxDate ausente (v1–v3) se
+                            // congela una vez en la zona de este
+                            // dispositivo — un v4 lo trae persistido.
+                            type = it.type ?: ExpenseType.EXPENSE,
+                            fxDate = it.fxDate
+                                ?: com.spentia.app.data.money.FxDates.fxDateOf(it.timestamp)
+                        )
+                    }
                 )
+                // Tipos de cambio históricos (v4): el caché se restaura
+                // íntegro para que el equivalente EUR de cada
+                // movimiento se reproduzca exactamente, offline y en
+                // cualquier zona.
+                db.fxRateDao().deleteAll()
+                db.fxRateDao().insertIfAbsent(parsed.fxRates.orEmpty())
                 // v1 never exported installments: local rows are always
                 // cleared — keeping them would leave stale rows pointing
                 // at replaced expenses. No automatic repair is run: the

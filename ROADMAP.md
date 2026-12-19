@@ -63,6 +63,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 - [x] DEDUP-00 — Installment preservation: startup maintenance no longer deletes pending installments of other plans by merchant/amount/number similarity (cross-plan decisions deferred to DEDUP-01c)
 - [x] DEDUP-01a — Capture integrity: persistent notification-event identity (capture_events), source-aware transaction matching (bank↔Wallet with issuer corroboration; independent banks never merge), atomic dedup, PayPal upcoming/performed/ambiguous classification, notification tag isolation and currency-aware formatting. Automatic PayPal/Gmail cross-source reconciliation intentionally deferred to DEDUP-01c — possible duplicates are preferable to silently losing legitimate expenses
 - [x] GitHub Actions: tests unitarios + assembleDebug + APK como artifact en cada push
+- [x] FX-01 — Multi-currency financial integrity: EUR primary + USD/GBP via ECB rates (Frankfurter, date-only requests), persisted fxDate + fx_rates cache with pinned/provisional lifecycle, exact integer conversion with explicit exact/estimated/partial totals across every surface, four movement types (EXPENSE/INCOME/REFUND/REIMBURSEMENT) with net spending & net budgets, contextual Bizum reimbursements, completed-refund capture, manual precedence over holds, Room v25 + backup v4 (legacy v1–v3 compatible)
 - [ ] BAK-02 — Automatic backups & recovery (scheduled before Google Play publication; preserve BAK-01 validation/atomicity/legacy compatibility and manual JSON export/restore)
   - [ ] BAK-02a — Periodic automatic local backups: daily backup when financial data changed, retain latest 7 daily + 4 weekly backups, private local storage with defined retention/privacy/limits
   - [ ] BAK-02b — Recovery safety: validated recovery snapshot before any destructive restore + clear recovery/undo mechanism
@@ -72,7 +73,7 @@ crossfit, supermercado, suscripciones…) sin introducir datos a mano.
 
 1. **DEDUP-01a** — Capture integrity (PR en curso)
 2. **DEDUP-01b** — Authorization holds, settlements and reversals (incl. Plenergy)
-3. **Multi-currency financial integrity** — revisión completa de integridad financiera multi-divisa
+3. **Multi-currency financial integrity (FX-01)** — implemented, PR pending independent review
 4. **Production scanner refinement**
 5. **AI assistant refinement**
 6. **BAK-02a** — automatic local backups & retention (ver Fase 4)

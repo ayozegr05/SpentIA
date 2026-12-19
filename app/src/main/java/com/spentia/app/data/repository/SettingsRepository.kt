@@ -76,6 +76,44 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
         if (packageName.isNotBlank()) setPackageEnabled(packageName.trim(), true)
     }
 
+    // ---------- Marcadores de alertas de presupuesto (FX-01) ----------
+    //
+    // `budget_alerts:{catId}:{yyyy-MM}` guarda la máscara de umbrales ya
+    // notificados (bit0=80%, bit1=100%) para que una alerta dispare UNA
+    // vez por umbral/categoría/mes, incluso tras reinicio de proceso.
+    // `budget_pending:{catId}:{yyyy-MM}` marca categorías con evaluación
+    // diferida (movimientos sin tipo de cambio que podrían invalidar el
+    // cruce). Se limpian TODOS en una restauración exitosa: los ids de
+    // categoría restaurados pueden reutilizarse y un marcador residual
+    // silenciaría una alerta legítima.
+
+    fun budgetAlertMask(categoryId: Long, monthKey: String): Int =
+        prefs.getInt("budget_alerts:$categoryId:$monthKey", 0)
+
+    fun setBudgetAlertMask(categoryId: Long, monthKey: String, mask: Int) {
+        prefs.edit().putInt("budget_alerts:$categoryId:$monthKey", mask).apply()
+    }
+
+    fun isBudgetPending(categoryId: Long, monthKey: String): Boolean =
+        prefs.getBoolean("budget_pending:$categoryId:$monthKey", false)
+
+    fun setBudgetPending(categoryId: Long, monthKey: String, pending: Boolean) {
+        prefs.edit().putBoolean("budget_pending:$categoryId:$monthKey", pending).apply()
+    }
+
+    fun pendingBudgetKeys(): List<String> =
+        prefs.all.keys.filter { it.startsWith("budget_pending:") }
+            .filter { prefs.getBoolean(it, false) }
+
+    /** Tras una restauración exitosa: se reevalúa todo desde cero. */
+    fun clearBudgetAlertMarkers() {
+        val edit = prefs.edit()
+        prefs.all.keys
+            .filter { it.startsWith("budget_alerts:") || it.startsWith("budget_pending:") }
+            .forEach { edit.remove(it) }
+        edit.apply()
+    }
+
     private fun loadPackages(): Set<String> {
         val stored = prefs.getStringSet(KEY_PACKAGES, null) ?: DEFAULT_PACKAGES
         val migrated = stored - LEGACY_PACKAGES.keys +

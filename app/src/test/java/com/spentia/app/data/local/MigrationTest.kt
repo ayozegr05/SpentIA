@@ -140,12 +140,24 @@ class MigrationTest {
         assertEquals(1, trips.size)
         assertEquals("Viaje Test", trips.first().name)
 
-        // The migration really ran: user_version is now 24 and new rows
+        // The migration really ran: user_version is now 25 and new rows
         // can carry the manual-override flag. The 21→22 step adds the
         // capture_events identity table; 22→23 adds the expenses
-        // seenSources column; 23→24 adds chargeState/userEdited —
-        // none of them touches existing data.
-        assertEquals(24, migrated.openHelper.readableDatabase.version)
+        // seenSources column; 23→24 adds chargeState/userEdited;
+        // 24→25 (FX-01) adds fx_rates + expenses.fxDate and normalizes
+        // type NULL → EXPENSE — none of them loses existing data.
+        assertEquals(25, migrated.openHelper.readableDatabase.version)
+        // FX-01 (24→25): type NULL legado se normaliza a EXPENSE y
+        // fxDate se rellena desde el timestamp en la zona local —
+        // la fila 2 del fixture v20 lleva ambos a NULL.
+        val legacy = expenses.first { it.id == 2L }
+        assertEquals(ExpenseType.EXPENSE, legacy.type)
+        assertEquals(
+            com.spentia.app.data.money.FxDates.fxDateOf(legacy.timestamp),
+            legacy.fxDate
+        )
+        // La tabla fx_rates existe tras la migración (vacía).
+        assertEquals(0, migrated.fxRateDao().pendingRequestDates().size)
         assertNull(migrated.expenseDao().getAll().first().seenSources)
         assertNull(migrated.expenseDao().getAll().first().chargeState)
         assertFalse(migrated.expenseDao().getAll().first().userEdited)
