@@ -43,14 +43,18 @@ interface FrankfurterApi {
  * fixed EUR base, a supported quote, an ISO effective date and a
  * positive finite rate. Duplicate quotes or malformed entries fail the
  * whole response — a corrupt payload can never fabricate a rate, it
- * just stays Missing. The effectiveDate is the earliest observation
- * date seen (entries are normally uniform; earliest is conservative
- * for pinning).
+ * just stays Missing.
+ *
+ * One request returns ONE ECB publication: every quote must carry the
+ * SAME observation date. A response mixing effective dates is
+ * incoherent and rejected atomically (FX-01 audit r3) — taking the
+ * earliest would silently persist one quote under another quote's
+ * date, and a future effective date could slip in for the others.
  */
 fun List<FrankfurterApi.RateEntry>.toFetchResult(): FxRateRepository.FetchResult {
     require(isNotEmpty()) { "empty rate list" }
     val rates = mutableMapOf<String, Double>()
-    var effective: String? = null
+    val dates = mutableSetOf<String>()
     for (e in this) {
         check(e.base == FxRateEntity.BASE) { "unexpected base '${e.base}'" }
         val quote = e.quote ?: throw IllegalStateException("missing quote")
@@ -60,10 +64,14 @@ fun List<FrankfurterApi.RateEntry>.toFetchResult(): FxRateRepository.FetchResult
         }
         val date = e.date ?: throw IllegalStateException("missing date")
         LocalDate.parse(date) // throws on malformed dates
-        effective = effective?.let { minOf(it, date) } ?: date
+        dates += date
+    }
+    check(dates.size == 1) {
+        "inconsistent effective dates $dates — one ECB publication " +
+            "carries one observation date for every quote"
     }
     return FxRateRepository.FetchResult(
-        effectiveDate = effective!!,
+        effectiveDate = dates.single(),
         rates = rates
     )
 }

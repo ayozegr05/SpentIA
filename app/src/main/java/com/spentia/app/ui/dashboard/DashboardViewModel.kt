@@ -406,7 +406,10 @@ class DashboardViewModel @Inject constructor(
     private suspend fun reevaluateBudgets(vararg items: ExpenseEntity?) {
         val groups = mutableMapOf<String, Pair<Long, Long>>()
         for (e in items) {
-            if (e == null || !e.countsInTotals()) continue
+            // Gastos elegibles + offsets liquidados (REFUND/
+            // REIMBURSEMENT) mueven el neto; INCOME y retenciones
+            // PENDING/RELEASED jamás (FX-01 audit r3).
+            if (e == null || !(e.countsInTotals() || e.isSpendOffset())) continue
             val cat = e.categoryId ?: continue
             val cal = Calendar.getInstance()
                 .apply { timeInMillis = e.timestamp }

@@ -113,6 +113,57 @@ class Fx01IntegrityTest {
         assertTrue(db.expenseDao().getAll().isEmpty())
     }
 
+    // ---------- Audit r3: completed request/fee vs credited refund ----------
+
+    @Test
+    fun `completed refund requests create no movement`() = runBlocking {
+        // "Solicitud realizada" proves the REQUEST was submitted — never
+        // that money was credited. Full path: admission → classify →
+        // capture result → persisted rows.
+        listOf(
+            "Solicitud de 30,00 € de devolución realizada",
+            "Solicitud para devolución realizada por 30,00 €",
+            "Solicitud de reembolso de 30,00 €",
+            "Reembolso pendiente de 30,00 €",
+            "Tu reembolso de 30,00 € será procesado",
+            "Your refund has been requested for 30.00 EUR"
+        ).forEachIndexed { i, text ->
+            val r = capture(text, postTime = i.toLong())
+            assertTrue(
+                "must not create a movement: $text",
+                r is PaymentCapture.CaptureResult.Discarded
+            )
+        }
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `paid refund fee with completed wording stays EXPENSE`() = runBlocking {
+        // Explicit outgoing evidence + fee context veto the refund
+        // reading even when the text says "devolución realizados".
+        val r = capture("Has pagado 5,00 € por gastos de devolución realizados")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.EXPENSE, onlyExpense().type)
+    }
+
+    @Test
+    fun `fee-only refund charge stays EXPENSE not INCOME`() = runBlocking {
+        // "devolución" alone must not pull a charge into INCOME.
+        val r = capture("Gastos de devolución: 5,00 €")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.EXPENSE, onlyExpense().type)
+    }
+
+    @Test
+    fun `solicitud does not veto a real credited refund`() = runBlocking {
+        // No global "solicitud" ban: reliable completed evidence wins.
+        val r = capture(
+            "Solicitud registrada. Te hemos devuelto 30,00 € en tu cuenta"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.REFUND, onlyExpense().type)
+    }
+
     // ---------- Contextual Bizum reimbursements ----------
 
     @Test

@@ -49,12 +49,18 @@ class FrankfurterContractTest {
     }
 
     @Test
-    fun `mixed observation dates take the earliest`() {
+    fun `mixed observation dates are rejected atomically`() {
+        // Audit r3: one quote effective on the requested date, another
+        // later — picking the earliest would silently persist GBP under
+        // USD's date. One ECB publication carries ONE observation date;
+        // a mixed response is incoherent and fails whole.
         val json = """[
             {"date":"2026-12-11","base":"EUR","quote":"USD","rate":1.08},
             {"date":"2026-12-12","base":"EUR","quote":"GBP","rate":0.83}
         ]"""
-        assertEquals("2026-12-11", parse(json).toFetchResult().effectiveDate)
+        assertThrows(IllegalStateException::class.java) {
+            parse(json).toFetchResult()
+        }
     }
 
     @Test

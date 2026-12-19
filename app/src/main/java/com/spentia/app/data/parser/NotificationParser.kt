@@ -320,21 +320,45 @@ object NotificationParser {
      * "refunded"). Es por sí misma evidencia transaccional — también
      * sirve como puerta de admisión en PaymentCapture.
      */
-    private val completedRefundRegex = Regex(
-        """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)|""" +
-            // La forma perfectiva debe aplicarse a la DEVOLUCIÓN, no a
-            // la solicitud: "solicitud de devolución realizada" sólo
-            // prueba que el trámite se presentó — nunca dinero
-            // acreditado (FX-01 audit r2).
-            """(?<!solicitud de )(?<!solicitud de la )""" +
-            """(?:reembolso|devoluci[óo]n)\s+(?:de\s+[\d.,]+\s*[€$£]?\s*)?""" +
-            """(?:realizad|completad|procesad|acreditad)|""" +
+    // Evidencia FUERTE: formas perfectivas en primera persona — el
+    // dinero ya fue devuelto. Nunca se veta por contexto de solicitud:
+    // "solicitud registrada, te hemos devuelto 30 €" sigue siendo una
+    // devolución real (no hay veto global sobre "solicitud").
+    private val strongRefundRegex = Regex(
+        """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Forma perfectiva aplicada al sustantivo ("reembolso realizado",
+    // "devolución procesada", "refund issued") — sólo prueba dinero
+    // acreditado si no describe una solicitud o un cargo (ver veto).
+    private val barePerfectiveRefundRegex = Regex(
+        """(?:reembolso|devoluci[óo]n)\s+""" +
+            """(?:de\s+[\d.,]+\s*[€$£]?\s*|por\s+[\d.,]+\s*[€$£]?\s*)?""" +
+            """(?:realizad|completad|procesad|acreditad|abonad)|""" +
             """refunded|refund (?:has been |was )?(?:processed|completed|issued|credited|made)""",
         RegexOption.IGNORE_CASE
     )
 
+    // Veto de la forma perfectiva: una SOLICITUD/TRÁMITE completado no
+    // es dinero acreditado ("solicitud de devolución realizada",
+    // "refund request processed") y un CARGO por devolución tampoco
+    // ("gastos de devolución realizados"). La proximidad no cruza
+    // finales de cláusula (".!?:;") para no vetar devoluciones reales
+    // descritas en la misma notificación (FX-01 audit r3).
+    private val refundVetoContextRegex = Regex(
+        """(?:solicitud|petici[óo]n|tr[áa]mite|gesti[óo]n|reclamaci[óo]n|""" +
+            """gastos|costes|tasas|comisi[óo]n|cargo|request|fee|charge)\b""" +
+            """[^.\n!?;:]{0,50}\b(?:reembolso|devoluci[óo]n|refund)\b|""" +
+            """(?:reembolso|devoluci[óo]n|refund)\b\s+""" +
+            """(?:has been |was |being )?(?:solicitad|pedid|requested|request)""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun hasCompletedRefundEvidence(text: String): Boolean =
-        completedRefundRegex.containsMatchIn(text)
+        strongRefundRegex.containsMatchIn(text) ||
+            (barePerfectiveRefundRegex.containsMatchIn(text) &&
+                !refundVetoContextRegex.containsMatchIn(text))
 
     /**
      * Solicitud pendiente o anuncio futuro de devolución: vocabulario
@@ -342,7 +366,12 @@ object NotificationParser {
      * veta la clasificación — jamás crea movimiento.
      */
     private val pendingRefundRegex = Regex(
-        """solicitud de (?:la )?(?:devoluci[óo]n|reembolso)|""" +
+        // Solicitud en cualquier redacción: "solicitud de devolución",
+        // "solicitud de 30,00 € de devolución", "solicitud para
+        // devolución" — la proximidad no cruza finales de cláusula.
+        """solicitud\b[^.\n!?;:]{0,50}\b(?:devoluci[óo]n|reembolso)|""" +
+            """petici[óo]n de (?:devoluci[óo]n|reembolso)|""" +
+            """solicitud de (?:la )?(?:devoluci[óo]n|reembolso)|""" +
             """tramitando (?:tu |la )?(?:devoluci[óo]n|reembolso)|""" +
             """(?:reembolso|devoluci[óo]n)(?:\s+est[áa])?\s+""" +
             """(?:pendiente|en tr[áa]mite|en proceso|en camino)|""" +
@@ -350,7 +379,9 @@ object NotificationParser {
             """te devolveremos|te reembolsaremos|se procesar[aá] (?:la|tu|el) (?:devoluci[óo]n|reembolso)|""" +
             """recibir[aá]s (?:un |la |el )?(?:reembolso|devoluci[óo]n)|""" +
             """devoluci[óo]n (?:solicitada|en tr[áa]mite|pendiente)|""" +
-            """refund (?:request|pending|will be)|refund (?:is )?(?:on (?:its|the) way|in progress)""",
+            """refund (?:request|pending|will be)|refund (?:is )?(?:on (?:its|the) way|in progress)|""" +
+            """refund (?:has been |was |being )?requested|""" +
+            """requested (?:a |your |the )?refund|return request""",
         RegexOption.IGNORE_CASE
     )
 
@@ -373,6 +404,19 @@ object NotificationParser {
 
     private fun isOutgoing(text: String): Boolean =
         outgoingRegex.containsMatchIn(text)
+
+    /**
+     * Cargo por devolución SIN verbo de pago explícito ("gastos de
+     * devolución: 5 €", "refund fee"): es un EXPENSE — la palabra
+     * "devolución" no puede arrastrarlo a INCOME (FX-01 audit r3).
+     */
+    private val refundFeeRegex = Regex(
+        """(?:gastos|costes|tasas|comisi[óo]n|cargo)\s+""" +
+            """(?:de|por|del|de la)\s+(?:devoluci[óo]n|reembolso|retorno)|""" +
+            """(?:refund|return)\s+(?:fee|charge|cost)|""" +
+            """(?:fee|charge|cost)\s+for\s+(?:refund|return)""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
      * Marcadores acotados de reembolso compartido en el concepto de un
@@ -414,12 +458,17 @@ object NotificationParser {
      */
     fun detectMovementClass(text: String): MovementClass {
         val lower = text.lowercase()
-        if (completedRefundRegex.containsMatchIn(text)) {
+        if (hasCompletedRefundEvidence(text)) {
             return MovementClass.Classified("REFUND")
         }
         if (isOutgoing(text)) return MovementClass.Classified("EXPENSE")
         if (pendingRefundRegex.containsMatchIn(text)) {
             return MovementClass.PendingRefund
+        }
+        // Cargo por devolución sin verbo de pago: EXPENSE explícito,
+        // nunca INCOME por la palabra "devolución".
+        if (refundFeeRegex.containsMatchIn(text)) {
+            return MovementClass.Classified("EXPENSE")
         }
         val incoming = incomeKeywords.any { lower.contains(it) }
         // FX-01 audit r1: el REIMBURSEMENT automático se limita a un
