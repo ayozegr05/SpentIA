@@ -324,13 +324,23 @@ object NotificationParser {
     // dinero ya fue devuelto. Nunca se veta por contexto de solicitud:
     // "solicitud registrada, te hemos devuelto 30 €" sigue siendo una
     // devolución real (no hay veto global sobre "solicitud").
-    // La NEGACIÓN sólo veta su propia cláusula — "(?<!\bno\s+)te hemos":
-    // "aún no te hemos devuelto" no prueba dinero acreditado, pero
-    // "...pero te hemos devuelto" en otra cláusula sí. \s+ tolera
-    // espacios variables ("No  te hemos") sin debilitar la forma
-    // afirmativa (FX-01 audit r4b).
+    // La NEGACIÓN se evalúa por cláusula sobre cada ocurrencia, sin
+    // lookbehind: java.util.regex en Android (ICU) exige lookbehinds
+    // de longitud máxima acotada, así que la negación es una regex
+    // independiente y el veto se aplica por posición en
+    // hasCompletedRefundEvidence (FX-01 audit r4b/r4c).
     private val strongRefundRegex = Regex(
-        """(?<!\bno\s+)te hemos (?:reembolsado|devuelto)|(?<!\bno\s+)te han (?:reembolsado|devuelto)""",
+        """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // La MISMA forma fuerte negada: "no/aún no/todavía no/nunca te
+    // hemos devuelto" — el dinero sigue sin llegar. \s+ tolera
+    // espacios variables ("No  te hemos") — es un patrón normal,
+    // no lookbehind, así que compila igual en JVM y en Android.
+    private val negatedStrongRefundRegex = Regex(
+        """\b(?:no|nunca|jamás|jamas)\s+te\s+(?:hemos|han)\s+""" +
+            """(?:reembolsad|devuelt|abonad|acreditad)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -373,10 +383,18 @@ object NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
-    fun hasCompletedRefundEvidence(text: String): Boolean =
-        strongRefundRegex.containsMatchIn(text) ||
+    fun hasCompletedRefundEvidence(text: String): Boolean {
+        // La negación veta SÓLO la ocurrencia dentro de su cláusula:
+        // "no te hemos reembolsado. Te hemos devuelto 30 €" sigue
+        // capturando la devolución real de la segunda cláusula.
+        val negated = negatedStrongRefundRegex.findAll(text)
+            .map { it.range }.toList()
+        val strongOk = strongRefundRegex.findAll(text)
+            .any { m -> negated.none { m.range.first in it } }
+        return strongOk ||
             (barePerfectiveRefundRegex.containsMatchIn(text) &&
                 !refundVetoContextRegex.containsMatchIn(text))
+    }
 
     /**
      * Solicitud pendiente o anuncio futuro de devolución: vocabulario
