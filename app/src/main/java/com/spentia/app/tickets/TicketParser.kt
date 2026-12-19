@@ -97,12 +97,48 @@ object TicketParser {
         return out
     }
 
+    private val CURRENCY_TOK = Regex("""€|\$|£|\bEUR\b|\bUSD\b|\bGBP\b""")
+
+    private fun tokToCurrency(tok: String): String? = when (tok) {
+        "€", "EUR" -> "EUR"
+        "$", "USD" -> "USD"
+        "£", "GBP" -> "GBP"
+        else -> null
+    }
+
     /**
-     * Currencies attached to a specific amount within its line: the
-     * token sits in the gap between the amount and the surrounding
-     * text — before it ("USD 39,49") or right after it ("39,49 €"),
-     * bounded by the neighbouring amounts. A token in the gap between
-     * two amounts binds to both.
+     * Currency tokens DIRECTLY adjacent to an amount: only whitespace
+     * may separate the token from its figure. A token separated by an
+     * unrelated label word does NOT cross it — in
+     * "TOTAL 39,49 SALDO € 1500,00" the € binds to 1500,00 (prefix of
+     * the balance), never to 39,49.
+     */
+    private fun adjacentCurrencies(seg: String, side: String): Set<String> {
+        val u = stripAccents(seg.uppercase())
+        val toks = CURRENCY_TOK.findAll(u).toList()
+        if (toks.isEmpty()) return emptySet()
+        return if (side == "left") {
+            // segment right of the amount: FIRST token binds if only
+            // whitespace lies between the amount's end and the token.
+            val m = toks.first()
+            if (u.substring(0, m.range.first).trim().isEmpty())
+                setOfNotNull(tokToCurrency(u.substring(m.range)))
+            else emptySet()
+        } else {
+            // segment left of the amount: LAST token binds if only
+            // whitespace lies between the token and the amount's start.
+            val m = toks.last()
+            if (u.substring(m.range.last + 1).trim().isEmpty())
+                setOfNotNull(tokToCurrency(u.substring(m.range)))
+            else emptySet()
+        }
+    }
+
+    /**
+     * Currencies attached to a specific amount within its line: a
+     * token binds only when directly adjacent — before it
+     * ("USD 39,49") or right after it ("39,49 €") — bounded by the
+     * neighbouring amounts.
      *
      * [beforeFloor] is the earliest position the "before" region may
      * start: for a labeled amount it is the end of ITS label, so a
@@ -126,7 +162,8 @@ object TicketParser {
         val after =
             if (m.range.last + 1 >= nextStart) ""
             else line.substring(m.range.last + 1, nextStart)
-        return currenciesIn("$before $after")
+        return adjacentCurrencies(before, "right") +
+               adjacentCurrencies(after, "left")
     }
 
     /**
