@@ -87,6 +87,7 @@ internal fun TicketConfirmDialog(
     recurringMerchants: Set<String> = emptySet(),
     remainingCount: Int = 0,
     noteSuggestions: List<String> = emptyList(),
+    onImproveWithCloud: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?, tripManual: Boolean) -> Unit
 ) {
@@ -219,6 +220,17 @@ internal fun TicketConfirmDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                // Nube = elección explícita del usuario sobre ESTE
+                // ticket ya leído en el dispositivo. Solo se ofrece
+                // cuando la extracción fue local.
+                if (extraction.route == TicketRoute.LOCAL_OCR &&
+                    onImproveWithCloud != null
+                ) {
+                    TextButton(
+                        onClick = onImproveWithCloud,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Mejorar con IA (Gemini)") }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     modifier = Modifier.fillMaxWidth()

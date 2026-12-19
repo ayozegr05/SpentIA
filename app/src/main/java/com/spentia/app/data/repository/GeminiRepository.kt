@@ -274,7 +274,10 @@ class GeminiRepository @Inject constructor(
     data class TicketAnalysis(
         val merchant: String? = null,
         val total: Double? = null,
-        val currency: String? = "EUR",
+        // Sin default: con todos los campos con valor por defecto el
+        // compilador genera un ctor no-arg que Gson usa — un "EUR"
+        // implícito se colaría cuando el modelo omite la moneda.
+        val currency: String? = null,
         val date: String? = null,
         val time: String? = null,
         val category: String? = null,

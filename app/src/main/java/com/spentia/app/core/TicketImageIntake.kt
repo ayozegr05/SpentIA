@@ -31,43 +31,6 @@ fun sharedImageUris(intent: Intent): List<Uri> {
     }
 }
 
-/**
- * Puerta de consentimiento para imágenes compartidas. Sin consentimiento
- * retiene únicamente las referencias en memoria — [import] (que es donde
- * se lee/copia el contenido) no se invoca hasta que el usuario responde
- * el aviso de nube.
- */
-class SharedImageGate(
-    private val consent: () -> Boolean,
-    private val grantConsent: () -> Unit,
-    private val import: (List<Uri>) -> Unit
-) {
-    /** URIs a la espera del consentimiento: solo referencias en memoria. */
-    var pendingConsent: List<Uri>? = null
-        private set
-
-    fun onSharedImages(sources: List<Uri>) {
-        if (sources.isEmpty()) return
-        if (!consent()) {
-            pendingConsent = sources
-            return
-        }
-        import(sources)
-    }
-
-    /**
-     * Respuesta del aviso: aceptar PERSISTE el consentimiento antes de
-     * importar (las imágenes irán a la nube). Rechazar importa igualmente
-     * — el consentimiento solo decide la ruta: sin él las imágenes se
-     * leen en el dispositivo, nada sale del teléfono.
-     */
-    fun onConsentAnswer(accepted: Boolean) {
-        val held = pendingConsent
-        pendingConsent = null
-        if (accepted) grantConsent()
-        if (held != null) import(held)
-    }
-}
 
 /**
  * Cola de imágenes pendientes de análisis (multi-galería / multi-share).

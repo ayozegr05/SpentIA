@@ -1,5 +1,6 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.FieldStatus
 import com.spentia.app.tickets.TicketParser
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -294,5 +295,63 @@ class TicketParserTest {
         assertEquals(2500L, p.totalCents.value)
         assertFalse(p.totalCents.inferred)
         assertEquals("INCOME", p.direction.value)
+    }
+
+    @Test
+    fun `merchant heuristic is marked inferred not verified`() {
+        val p = TicketParser.parse(
+            "SUPERMERCADO LUNA\nTOTAL 10,00 €",
+            today = today
+        )
+        assertEquals("SUPERMERCADO LUNA", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+    }
+
+    @Test
+    fun `currency on a different amount line does not attach to the total`() {
+        // The labeled amount names its own currency (USD); the EUR on
+        // the balance line must NOT be attached to it.
+        val p = TicketParser.parse(
+            "Saldo disponible 1.500,00 €\nImporte 39,49 USD",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `single context currency without labeled evidence is inferred`() {
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49\nPAGADO CON TARJETA 39,49 €",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertTrue(p.currency.inferred)
+    }
+
+    @Test
+    fun `conflicting currencies force user choice`() {
+        // EUR and USD both appear on amount-bearing lines and the
+        // labeled total names neither — ambiguous: must stay UNKNOWN
+        // so the review dialog makes the user pick.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49\n10,00 €\n5,00 $",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `currency on the labeled total line is direct evidence`() {
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 USD\nOTRA LINEA 1.500,00 €",
+            today = today
+        )
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
     }
 }

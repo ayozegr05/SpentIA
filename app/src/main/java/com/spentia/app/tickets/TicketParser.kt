@@ -87,6 +87,16 @@ object TicketParser {
             .mapNotNull { toCents(it.groupValues[1], it.groupValues[2]) }
             .toList()
 
+    /** Currency symbols/codes present in a single line. */
+    private fun currenciesIn(line: String): Set<String> {
+        val u = stripAccents(line.uppercase())
+        val out = mutableSetOf<String>()
+        if (u.contains("€") || u.contains("EUR")) out += "EUR"
+        if (u.contains("$") || u.contains("USD")) out += "USD"
+        if (u.contains("£") || u.contains("GBP")) out += "GBP"
+        return out
+    }
+
     /** Index of the earliest total/verb label in the line, or -1. */
     private fun labelIndex(u: String): Int =
         (TOTAL_LINES + AMOUNT_CONTEXT)
@@ -101,23 +111,30 @@ object TicketParser {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val upper = stripAccents(raw.uppercase())
 
+        // The merchant is a first-lines heuristic, not verified text —
+        // it is marked INFERRED so the review dialog flags it as a
+        // guess the user should check.
         val merchant = lines.take(4).firstOrNull { l ->
             l.count { it.isLetter() } >= 3 &&
                 !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
                 !TOTAL_LINES.any { stripAccents(l.uppercase()).contains(it) }
         }
-        val merchantField = merchant?.let { TicketField.of(it) } ?: TicketField.unknown()
+        val merchantField =
+            merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
 
         // Total: only a line explicitly labeled as the amount due counts as
         // confirmed evidence. SUBTOTAL / cash tendered / change lines are
         // excluded. Without a labeled line we fall back to the largest
         // amount, but that is a guess — it is marked INFERRED, never VALUE.
         var totalLabeled: Long? = null
+        var totalLineCurrencies = emptySet<String>()
         val unlabeledAmounts = mutableListOf<Long>()
+        val amountLineCurrencies = mutableSetOf<String>()
         for (line in lines) {
             val u = stripAccents(line.uppercase())
             val amounts = amountsIn(line)
             if (amounts.isEmpty()) continue
+            amountLineCurrencies += currenciesIn(line)
             if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
             val labelIdx = labelIndex(u)
             if (labelIdx >= 0) {
@@ -130,6 +147,7 @@ object TicketParser {
                     ?.let {
                         totalLabeled =
                             toCents(it.groupValues[1], it.groupValues[2])
+                        totalLineCurrencies = currenciesIn(line)
                     }
             } else {
                 unlabeledAmounts += amounts
@@ -140,18 +158,24 @@ object TicketParser {
         // separately and never scored as an extraction.
         val totalField = totalLabeled?.let { TicketField.of(it) }
             ?: TicketField.unknown()
-        val total = totalField.value
         val totalCandidate = if (totalLabeled == null) {
             unlabeledAmounts.maxOrNull()
         } else null
 
-        val currency = when {
-            upper.contains("€") || upper.contains("EUR") -> "EUR"
-            upper.contains("$") || upper.contains("USD") -> "USD"
-            upper.contains("£") || upper.contains("GBP") -> "GBP"
-            else -> null
+        // Currency is only direct evidence when it sits on the SAME
+        // line as the labeled total. A single currency found on other
+        // amount-bearing lines is context — INFERRED. Conflicting
+        // currencies stay UNKNOWN and the user chooses (never silently
+        // attach the wrong currency to an amount).
+        val currencyField = when {
+            totalLabeled != null && totalLineCurrencies.size == 1 ->
+                TicketField.of(totalLineCurrencies.first())
+            totalLabeled != null && totalLineCurrencies.size > 1 ->
+                TicketField.unknown()
+            amountLineCurrencies.size == 1 ->
+                TicketField.inferred(amountLineCurrencies.first())
+            else -> TicketField.unknown()
         }
-        val currencyField = currency?.let { TicketField.of(it) } ?: TicketField.unknown()
 
         var date: String? = null
         var dateInferred = false
@@ -246,12 +270,14 @@ object TicketParser {
         }
         val payField = payMethod?.let { TicketField.of(it) } ?: TicketField.unknown()
 
-        // Weak evidence (bare amounts, no label/hint) still suggests a
-        // receipt — EXPENSE is offered but marked inferred.
+        // Weak evidence (bare amounts, generic receipt hints) still
+        // suggests a receipt — EXPENSE is offered but marked inferred.
+        // Strong semantic verbs ("has recibido", "has gastado") and a
+        // labeled total are direct evidence.
         val direction: Pair<String, Boolean>? = when {
             INCOME_HINTS.any { upper.contains(it) } -> "INCOME" to false
-            total != null || RECEIPT_HINTS.any { upper.contains(it) } ->
-                "EXPENSE" to false
+            totalLabeled != null -> "EXPENSE" to false
+            RECEIPT_HINTS.any { upper.contains(it) } -> "EXPENSE" to true
             unlabeledAmounts.isNotEmpty() -> "EXPENSE" to true
             else -> null
         }

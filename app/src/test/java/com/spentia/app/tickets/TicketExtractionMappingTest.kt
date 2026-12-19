@@ -1,5 +1,6 @@
 package com.spentia.app.tickets
 
+import com.google.gson.Gson
 import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -40,6 +41,22 @@ class TicketExtractionMappingTest {
         assertEquals("paypal", t.payMethod.value)
         assertEquals("EXPENSE", t.direction.value)
         assertEquals(true, t.installment.value)
+    }
+
+    @Test
+    fun `absent currency in a real Gson response stays UNKNOWN`() {
+        // Gson instantiates data classes bypassing constructors, so a
+        // JSON field missing in the model response lands as null — the
+        // "EUR" default never applies and the currency gate forces the
+        // user to choose (FX-01).
+        val analysis = Gson().fromJson(
+            """{"merchant":"Tienda","total":12.5,"direction":"EXPENSE"}""",
+            TicketAnalysis::class.java
+        )
+        assertNull(analysis.currency)
+        val t = analysis.toParsedTicket()
+        assertTrue(t.currency.isUnknown)
+        assertNull(t.currency.value)
     }
 
     @Test

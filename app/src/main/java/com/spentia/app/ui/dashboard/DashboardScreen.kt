@@ -116,8 +116,6 @@ fun DashboardScreen(
     onAddExpenseOpened: () -> Unit = {},
     sharedImages: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {},
-    sharedPendingConsent: List<Uri>? = null,
-    onSharedConsentAnswer: (Boolean) -> Unit = {},
     pendingMonthOffset: Long? = null,
     onMonthOffsetConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel()
@@ -194,9 +192,10 @@ fun DashboardScreen(
     }
 
     var showTicketChooser by remember { mutableStateOf(false) }
-    var showScanConsent by remember { mutableStateOf(false) }
+    var showImproveConsent by remember { mutableStateOf(false) }
     var scanningTicket by remember { mutableStateOf(false) }
     var scannedAnalysis by remember { mutableStateOf<TicketExtraction?>(null) }
+    var lastScanBase64 by remember { mutableStateOf<String?>(null) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var scannedSourceUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -216,25 +215,17 @@ fun DashboardScreen(
     }
 
     fun processTicketImage(uri: Uri) {
-        // La ruta se decide en analyzeTicket por el consentimiento
-        // vigente EN ESE MOMENTO: con consentimiento va a la nube,
-        // sin él se lee en el dispositivo — la imagen se procesa en
-        // cualquier caso, pero nada sale del teléfono sin permiso.
+        // LOCAL-FIRST: todo ticket se lee primero en el dispositivo.
+        // La nube solo se usa si el usuario la pide expresamente desde
+        // el diálogo de revisión (reanalyzeWithCloud).
         scanJob = scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
+            lastScanBase64 = base64
             // La copia en cache ya no hace falta: se borra al instante.
             deleteCachedCopy(uri)
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
-            // Revocación mientras una llamada CLOUD ya enviada volvía:
-            // la petición no se puede retirar, pero el resultado se
-            // descarta (no se muestra el diálogo de confirmación).
-            val extraction = result?.getOrNull()
-            if (extraction != null &&
-                extraction.route == TicketRoute.CLOUD_GEMINI &&
-                !viewModel.ticketScanConsent.value
-            ) return@launch
             result?.onSuccess { scannedAnalysis = it }
                 ?.onFailure {
                     Toast.makeText(
@@ -244,6 +235,50 @@ fun DashboardScreen(
                     ).show()
                 } ?: Toast.makeText(context, "No se pudo leer la imagen", Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * Elección explícita del usuario: re-analizar el MISMO ticket por
+     * la ruta nube. Sin consentimiento se pide primero — la petición
+     * solo sale si se acepta en el aviso. Si la nube falla, se vuelve
+     * a la extracción local ya mostrada.
+     */
+    fun runCloudReanalysis(base64: String) {
+        val previous = scannedAnalysis
+        scannedAnalysis = null
+        scanJob = scope.launch {
+            scanningTicket = true
+            val result = viewModel.analyzeTicket(
+                base64, "image/jpeg", preferCloud = true
+            )
+            scanningTicket = false
+            // Revocación mientras la llamada cloud ya enviada volvía:
+            // la petición no se puede retirar, pero el resultado se
+            // descarta.
+            val extraction = result.getOrNull()
+            if (extraction != null &&
+                extraction.route == TicketRoute.CLOUD_GEMINI &&
+                !viewModel.ticketScanConsent.value
+            ) return@launch
+            result.onSuccess { scannedAnalysis = it }
+                .onFailure {
+                    scannedAnalysis = previous
+                    Toast.makeText(
+                        context,
+                        "No se pudo analizar en la nube: ${it.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+        }
+    }
+
+    fun reanalyzeWithCloud() {
+        val b64 = lastScanBase64 ?: return
+        if (!viewModel.ticketScanConsent.value) {
+            showImproveConsent = true
+            return
+        }
+        runCloudReanalysis(b64)
     }
 
     // Imagen compartida a la app desde otra app (p.ej. captura de un
@@ -355,6 +390,7 @@ fun DashboardScreen(
         scanTotal = 0
         scanSaved = 0
         scanTrashed = 0
+        lastScanBase64 = null
     }
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
@@ -437,11 +473,10 @@ fun DashboardScreen(
                         Icon(Icons.Default.Flight, contentDescription = "Viajes")
                     }
                     IconButton(onClick = {
-                        // Sin consentimiento de nube se ofrece una vez el
-                        // aviso (aceptar = Gemini, rechazar = lectura en
-                        // el dispositivo); con consentimiento va directo.
-                        if (ticketScanConsent) showTicketChooser = true
-                        else showScanConsent = true
+                        // El escáner siempre arranca en local — la nube
+                        // es una elección explícita en el diálogo de
+                        // revisión ("Mejorar con IA"), nunca por defecto.
+                        showTicketChooser = true
                     }) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
                     }
@@ -787,25 +822,16 @@ fun DashboardScreen(
 
     // Aviso de consentimiento al primer uso del escáner (icono de
     // cámara) y para imágenes compartidas desde otra app.
-    if (showScanConsent) {
+    if (showImproveConsent) {
+        // El usuario pidió la nube sin consentimiento previo: solo
+        // aceptar aquí habilita la petición a Gemini.
         TicketConsentDialog(
             onAccept = {
                 viewModel.setTicketScanConsent(true)
-                showScanConsent = false
-                showTicketChooser = true
+                showImproveConsent = false
+                lastScanBase64?.let { runCloudReanalysis(it) }
             },
-            // Rechazar la nube no bloquea el escáner: el ticket se lee
-            // en el dispositivo (ML Kit + parser local, sin red).
-            onReject = {
-                showScanConsent = false
-                showTicketChooser = true
-            }
-        )
-    }
-    if (sharedPendingConsent != null) {
-        TicketConsentDialog(
-            onAccept = { onSharedConsentAnswer(true) },
-            onReject = { onSharedConsentAnswer(false) }
+            onReject = { showImproveConsent = false }
         )
     }
 
@@ -940,6 +966,7 @@ fun DashboardScreen(
     scannedAnalysis?.let { analysis ->
         TicketConfirmDialog(
             extraction = analysis,
+            onImproveWithCloud = { reanalyzeWithCloud() },
             categories = state.categoryList,
             trips = state.trips,
             recurringMerchants = recurringMerchants,

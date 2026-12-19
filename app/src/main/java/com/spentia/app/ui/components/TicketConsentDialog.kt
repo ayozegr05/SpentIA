@@ -6,11 +6,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 
 /**
- * Aviso de consentimiento CLOUD del escáner de tickets. Se muestra la
- * primera vez que se intenta escanear o compartir una imagen, y al
- * activar el ajuste: el consentimiento solo se guarda si la persona
- * acepta aquí. Rechazar nunca bloquea el escáner — el ticket se lee
- * en el dispositivo, sin enviar nada.
+ * Aviso de consentimiento CLOUD del escáner de tickets. Se muestra
+ * cuando el usuario pide expresamente la ruta nube ("Mejorar con IA"
+ * en el diálogo de revisión) sin consentimiento previo, y al activar
+ * el ajuste: el consentimiento solo se guarda si la persona acepta
+ * aquí. La lectura en el dispositivo nunca lo necesita — nada sale
+ * del teléfono sin esta aceptación.
  */
 @Composable
 fun TicketConsentDialog(

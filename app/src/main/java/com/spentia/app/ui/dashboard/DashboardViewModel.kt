@@ -523,17 +523,21 @@ class DashboardViewModel @Inject constructor(
     }
 
     /**
-     * Analiza un ticket escaneado. SELECCIÓN DE RUTA: con
-     * consentimiento de nube la imagen va a Gemini; sin él se lee en
-     * el dispositivo (ML Kit + parser determinista) — nada sale del
-     * teléfono y no hace falta clave ni conexión. La ruta nunca cae a
-     * la nube por defecto: el consentimiento es la única puerta y se
-     * evalúa en cada llamada, así que revocarlo a mitad de cola manda
-     * los elementos restantes por la ruta local.
+     * Analiza un ticket escaneado. LOCAL-FIRST: la extracción siempre
+     * ocurre en el dispositivo (ML Kit + parser determinista) salvo que
+     * el usuario pida expresamente la nube para ESE análisis
+     * ([preferCloud]) Y el consentimiento esté concedido. El
+     * consentimiento persistido por sí solo nunca enruta una imagen a
+     * Gemini — pedir la nube sin él cae a la ruta local, así que ningún
+     * dato sale del teléfono sin permiso.
      */
-    suspend fun analyzeTicket(imageBase64: String, mimeType: String): Result<TicketExtraction> {
+    suspend fun analyzeTicket(
+        imageBase64: String,
+        mimeType: String,
+        preferCloud: Boolean = false
+    ): Result<TicketExtraction> {
         val categories = categoryRepository.getAll()
-        return if (settings.ticketScanConsent.value) {
+        return if (preferCloud && settings.ticketScanConsent.value) {
             cloudTicketExtractor(imageBase64, mimeType, categories)
         } else {
             localTicketExtractor(imageBase64, mimeType, categories)
