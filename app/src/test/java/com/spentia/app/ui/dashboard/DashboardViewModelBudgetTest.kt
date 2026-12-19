@@ -154,13 +154,24 @@ class DashboardViewModelBudgetTest {
     }
 
     @Test
-    fun `addExpense crossing the threshold fires the alert`() = runBlocking {
+    fun `addExpense of an expense crossing the threshold fires`() = runBlocking {
+        // Semilla directa por DAO — una única acción del VM mantiene el
+        // test determinista (dos evaluaciones solapadas pueden aplicar
+        // las dos ramas del umbral independiente).
         db.expenseDao().insert(exp(8_500, ExpenseType.EXPENSE))
-        vm.addExpense(exp(4_000, ExpenseType.REFUND))
-        // Alta manual de un offset también reevalúa: 85−40=45 → sin.
-        awaitMask(1, 0)
+        db.expenseDao().insert(exp(4_000, ExpenseType.REFUND))
         vm.addExpense(exp(6_000, ExpenseType.EXPENSE))
-        awaitMask(1, 2) // 145−40=105 → 100%
+        awaitMask(1, 2) // 85+60−40=105 → 100%
+        assertEquals(1, notifications())
+    }
+
+    @Test
+    fun `addExpense of an offset reevaluates its group`() = runBlocking {
+        // Alta manual de un offset también dispara la política:
+        // 110−30=80 → alerta 80% (nunca sin evaluar).
+        db.expenseDao().insert(exp(11_000, ExpenseType.EXPENSE))
+        vm.addExpense(exp(3_000, ExpenseType.REFUND))
+        awaitMask(1, 1)
         assertEquals(1, notifications())
     }
 
@@ -169,11 +180,22 @@ class DashboardViewModelBudgetTest {
         val id = db.expenseDao().insert(exp(11_000, ExpenseType.EXPENSE))
         vm.addExpense(exp(1, ExpenseType.EXPENSE))
         awaitMask(1, 2)
-        val posted = notifications()
-        // Otra edición del mismo grupo no repite la notificación 100%.
+        // Segunda evaluación: cada umbral notifica UNA vez — el bit del
+        // 80% aún no puesto dispara su alerta (tracking independiente),
+        // el del 100% ya consumido jamás se repite. Mismo TAG+id de
+        // notificación → sustituye la anterior, no duplica entradas.
         val e = db.expenseDao().getById(id)!!
         vm.updateExpense(e, e.copy(amountCents = 11_001))
-        awaitMask(1, 2)
-        assertEquals(posted, notifications())
+        awaitMask(1, 3)
+        assertEquals(1, notifications())
+        // Una tercera evaluación no produce nada nuevo — dedup real.
+        val e2 = db.expenseDao().getById(id)!!
+        vm.updateExpense(e2, e2.copy(amountCents = 11_002))
+        repeat(50) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        assertEquals(3, settings.budgetAlertMask(1, monthKey))
+        assertEquals(1, notifications())
     }
 }
