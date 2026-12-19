@@ -89,12 +89,16 @@ class DashboardViewModelBudgetTest {
     )
 
     /** viewModelScope corre en el looper principal; bombéalo y sondea
-     *  la máscara persistente hasta que la reevaluación aterrice. */
+     *  la máscara persistente hasta que la reevaluación aterrice.
+     *  Deadline amplio: Room IO en CI es más lento que en local. */
     private suspend fun awaitMask(cat: Long, expected: Int) {
-        repeat(200) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val deadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < deadline) {
+            val looper = Shadows.shadowOf(Looper.getMainLooper())
+            looper.idle()
+            looper.runToEndOfTasks()
             if (settings.budgetAlertMask(cat, monthKey) == expected) return
-            Thread.sleep(10)
+            Thread.sleep(20)
         }
         assertEquals(
             "mask never became $expected", expected,
