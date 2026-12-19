@@ -258,6 +258,101 @@ class TicketScanSessionTest {
     }
 
     @Test
+    fun `bizum suggestion disables hidden paypal installments`() {
+        // Draft: PayPal + active installments. Gemini suggests Bizum
+        // without installment info → source switches AND installments
+        // disable — save must never carry an orphan installment plan.
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.source = "paypal"
+        s.draft?.installmentOn = true
+        s.draft?.installmentNo = 3
+        val sug = cloud().copy(
+            ticket = cloud().ticket.copy(payMethod = TicketField.of("bizum"))
+        )
+        // Preview computes the same effective values the apply will do.
+        assertEquals("bizum", effectiveSuggestedSource(sug.ticket))
+        assertEquals(false, effectiveSuggestedInstallment(sug.ticket, true))
+
+        s.onCloudResult(sug)
+        s.onApplySuggestion()
+        assertEquals("bizum", s.draft?.source)
+        assertEquals(false, s.draft?.installmentOn)
+    }
+
+    @Test
+    fun `unsupported source preserves source and installments`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.source = "paypal"
+        s.draft?.installmentOn = true
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(
+                    payMethod = TicketField.of("revolut")
+                )
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("paypal", s.draft?.source)
+        assertEquals(true, s.draft?.installmentOn)
+    }
+
+    @Test
+    fun `non-paypal suggestion plus installment keeps paypal precedence`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.source = "ticket-scan"
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(
+                    payMethod = TicketField.of("bizum"),
+                    installment = TicketField.of(true)
+                )
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("paypal", s.draft?.source)
+        assertEquals(true, s.draft?.installmentOn)
+    }
+
+    @Test
+    fun `effective preview helpers match the applied draft`() {
+        // Whatever the summary shows via the effective-* helpers is
+        // exactly what onApplySuggestion leaves in the draft.
+        val cases = listOf(
+            ParsedTicket(payMethod = TicketField.of("bizum")),
+            ParsedTicket(
+                payMethod = TicketField.of("tarjeta"),
+                installment = TicketField.of(true)
+            ),
+            ParsedTicket(payMethod = TicketField.of("desconocido")),
+            ParsedTicket(installment = TicketField.of(false))
+        )
+        for (init in listOf("paypal" to true, "tarjeta" to false)) {
+            for (t in cases) {
+                val s = session()
+                s.onLocalResult(local())
+                s.draft?.source = init.first
+                s.draft?.installmentOn = init.second
+                val sug = cloud().copy(ticket = t)
+                s.onCloudResult(sug)
+                s.onApplySuggestion()
+                effectiveSuggestedSource(t)?.let {
+                    org.junit.Assert.assertEquals(
+                        "src=${init.first} inst=${init.second} t=$t", it, s.draft?.source
+                    )
+                }
+                org.junit.Assert.assertEquals(
+                    "src=${init.first} inst=${init.second} t=$t",
+                    effectiveSuggestedInstallment(t, init.second),
+                    s.draft?.installmentOn
+                )
+            }
+        }
+    }
+
+    @Test
     fun `suggested payMethod applies when no installment`() {
         val s = session()
         s.onLocalResult(local())

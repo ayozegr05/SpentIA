@@ -55,6 +55,22 @@ internal fun effectiveSuggestedSource(t: ParsedTicket): String? =
 internal fun sourceLabel(value: String): String =
     TICKET_SOURCE_OPTIONS.firstOrNull { it.value == value }?.label ?: value
 
+/**
+ * The installment state a suggestion would produce after
+ * [TicketDraft.applySuggestion]: an explicit suggestion wins; a
+ * switch to a non-PayPal source disables installments (they only
+ * exist on PayPal); anything else preserves the current flag.
+ * Shared by preview and application.
+ */
+internal fun effectiveSuggestedInstallment(
+    t: ParsedTicket,
+    current: Boolean
+): Boolean =
+    t.installment.value
+        ?: if (effectiveSuggestedSource(t)?.let { it != "paypal" } == true) {
+            false
+        } else current
+
 class TicketDraft(
     e: TicketExtraction,
     private val categories: List<CategoryEntity>
@@ -76,6 +92,17 @@ class TicketDraft(
 
     init {
         applySuggestion(e, strictPair = false)
+    }
+
+    /**
+     * Source changes keep installment state consistent: installments
+     * only exist on PayPal — switching to another source disables a
+     * hidden active plan so save can never persist an inconsistent
+     * installmentNo.
+     */
+    fun selectSource(v: String) {
+        source = v
+        if (v != "paypal") installmentOn = false
     }
 
     private fun normalizeCurrency(c: String) = normalizeTicketCurrency(c)
@@ -152,7 +179,7 @@ class TicketDraft(
             selectedDateMillis = day.atTime(sugTime).atZone(zone)
                 .toInstant().toEpochMilli().coerceAtMost(System.currentTimeMillis())
         }
-        effectiveSuggestedSource(t)?.let { source = it }
+        effectiveSuggestedSource(t)?.let { selectSource(it) }
         t.installment.value?.let { installmentOn = it }
     }
 }

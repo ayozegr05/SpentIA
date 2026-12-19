@@ -1130,10 +1130,20 @@ private fun cloudSuggestionSummary(
     t.category.value?.let { line("Categoría", it, draft?.selectedCategory?.name) }
     // Método EFECTIVO tras aplicar: un pago a plazos fuerza PayPal
     // aunque payMethod sugiera otra cosa — mismo cálculo que el apply.
-    effectiveSuggestedSource(t)?.let { src ->
+    val effSrc = effectiveSuggestedSource(t)
+    effSrc?.let { src ->
         line("Pago", sourceLabel(src), draft?.source?.let { sourceLabel(it) })
     }
-    t.installment.value?.let { parts += if (it) "Pago a plazos" else "Sin plazos" }
+    // Plazos EFECTIVOS: explícito gana; un cambio a fuente no-PayPal
+    // los desactiva — el aviso muestra el resultado real de Aplicar.
+    val effInst = effectiveSuggestedInstallment(t, draft?.installmentOn ?: false)
+    if (t.installment.value != null || effInst != draft?.installmentOn) {
+        line(
+            "Plazos",
+            if (effInst) "Sí" else "No",
+            draft?.installmentOn?.let { if (it) "Sí" else "No" }
+        )
+    }
     return if (parts.isEmpty()) {
         "Gemini no extrajo campos. Tu borrador no cambiará."
     } else {

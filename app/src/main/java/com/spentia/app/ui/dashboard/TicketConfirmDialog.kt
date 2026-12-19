@@ -182,7 +182,9 @@ internal fun TicketConfirmDialog(
                         label = { Text("Ingreso") }
                     )
                 }
-                SourceCardRow(TICKET_SOURCE_OPTIONS, draft.source) { draft.source = it }
+                // selectSource keeps source+installments consistent: a
+                // non-PayPal pick disables a hidden active plan.
+                SourceCardRow(TICKET_SOURCE_OPTIONS, draft.source) { draft.selectSource(it) }
                 OutlinedTextField(
                     value = draft.merchant,
                     onValueChange = { draft.merchant = it },
