@@ -143,6 +143,41 @@ class TicketScanSessionTest {
     }
 
     @Test
+    fun `unsupported currency keeps the whole pair`() {
+        // Gemini: 12.34 CHF — the currency does not normalize to a
+        // supported code, so the pair must be preserved entirely
+        // (never "12.34 EUR" nor "12.34 CHF").
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "39,49"
+        s.draft?.currency = "EUR"
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(currency = TicketField.of("CHF"))
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("39,49", s.draft?.amountText)
+        assertEquals("EUR", s.draft?.currency)
+    }
+
+    @Test
+    fun `blank currency keeps the whole pair`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "39,49"
+        s.draft?.currency = "EUR"
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(currency = TicketField.of("  "))
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("39,49", s.draft?.amountText)
+        assertEquals("EUR", s.draft?.currency)
+    }
+
+    @Test
     fun `complete amount+currency pair replaces together`() {
         val s = session()
         s.onLocalResult(local())

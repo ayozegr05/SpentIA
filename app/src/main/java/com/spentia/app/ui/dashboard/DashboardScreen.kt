@@ -1110,10 +1110,10 @@ private fun cloudSuggestionSummary(
     }
     t.merchant.value?.let { line("Comercio", it, draft?.merchant) }
     // Amount+currency is a linked pair: Apply swaps them only
-    // TOGETHER — a half suggestion (lone amount or lone currency)
-    // never touches the pair, so the summary must match.
+    // TOGETHER and only when the suggested currency normalizes to a
+    // supported one — the preview must match the apply path exactly.
     val sugCents = t.totalCents.value
-    val sugCurrency = t.currency.value
+    val sugCurrency = t.currency.value?.let { normalizeTicketCurrency(it) }
     if (sugCents != null && sugCurrency != null) {
         val amount = String.format(
             java.util.Locale("es", "ES"), "%.2f", sugCents / 100.0)

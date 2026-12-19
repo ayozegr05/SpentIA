@@ -25,6 +25,17 @@ import java.util.Locale
  * and preserves everything else (note, trip, installment details,
  * and any field the suggestion leaves unknown).
  */
+/** Raw ticket currency code → supported review currency, or null
+ * when unsupported/blank. Shared by draft application and the
+ * suggestion preview so both see the SAME validity verdict. */
+internal fun normalizeTicketCurrency(c: String): String? =
+    when (c.uppercase().trim()) {
+        "EUR", "€", "EURO", "EUROS" -> "EUR"
+        "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
+        "GBP", "£", "LIBRAS" -> "GBP"
+        else -> null
+    }
+
 class TicketDraft(
     e: TicketExtraction,
     private val categories: List<CategoryEntity>
@@ -48,13 +59,7 @@ class TicketDraft(
         applySuggestion(e, strictPair = false)
     }
 
-    private fun normalizeCurrency(c: String): String? =
-        when (c.uppercase().trim()) {
-            "EUR", "€", "EURO", "EUROS" -> "EUR"
-            "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
-            "GBP", "£", "LIBRAS" -> "GBP"
-            else -> null
-        }
+    private fun normalizeCurrency(c: String) = normalizeTicketCurrency(c)
 
     /**
      * Merge an extraction into the draft. Only fields the extraction
@@ -84,10 +89,14 @@ class TicketDraft(
         val sugCents = t.totalCents.value
         val sugCurrency = t.currency.value
         if (strictPair) {
-            if (sugCents != null && sugCurrency != null) {
+            // Validate the normalized currency BEFORE touching the
+            // draft: unsupported/blank/missing currency keeps BOTH
+            // amount and currency of the draft.
+            val norm = sugCurrency?.let { normalizeCurrency(it) }
+            if (sugCents != null && norm != null) {
                 amountText =
                     String.format(Locale("es", "ES"), "%.2f", sugCents / 100.0)
-                currency = normalizeCurrency(sugCurrency)
+                currency = norm
             }
         } else {
             sugCents?.let {
