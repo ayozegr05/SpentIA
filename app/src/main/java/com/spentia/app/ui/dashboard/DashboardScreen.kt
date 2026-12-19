@@ -194,8 +194,12 @@ fun DashboardScreen(
     var showTicketChooser by remember { mutableStateOf(false) }
     var showImproveConsent by remember { mutableStateOf(false) }
     var scanningTicket by remember { mutableStateOf(false) }
-    var scannedAnalysis by remember { mutableStateOf<TicketExtraction?>(null) }
-    var lastScanBase64 by remember { mutableStateOf<String?>(null) }
+    // El borrador editable de revisión vive en la sesión, no en el
+    // `remember` del diálogo: sobrevive a que el diálogo se cierre y
+    // recree (re-análisis en nube, aviso de consentimiento, revocación).
+    val scanSession = remember {
+        TicketScanSession { e -> TicketDraft(e, state.categoryList) }
+    }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var scannedSourceUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -221,12 +225,12 @@ fun DashboardScreen(
         scanJob = scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
-            lastScanBase64 = base64
+            scanSession.onEncoded(base64)
             // La copia en cache ya no hace falta: se borra al instante.
             deleteCachedCopy(uri)
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
-            result?.onSuccess { scannedAnalysis = it }
+            result?.onSuccess { scanSession.onLocalResult(it) }
                 ?.onFailure {
                     Toast.makeText(
                         context,
@@ -240,12 +244,13 @@ fun DashboardScreen(
     /**
      * Elección explícita del usuario: re-analizar el MISMO ticket por
      * la ruta nube. Sin consentimiento se pide primero — la petición
-     * solo sale si se acepta en el aviso. Si la nube falla, se vuelve
-     * a la extracción local ya mostrada.
+     * solo sale si se acepta en el aviso. La respuesta de Gemini es
+     * una SUGERENCIA que el usuario aplica o descarta expresamente;
+     * el borrador con sus ediciones no se toca. Si la nube falla, se
+     * vuelve a la extracción local ya mostrada.
      */
     fun runCloudReanalysis(base64: String) {
-        val previous = scannedAnalysis
-        scannedAnalysis = null
+        scanSession.beginCloudReanalysis()
         scanJob = scope.launch {
             scanningTicket = true
             val result = viewModel.analyzeTicket(
@@ -259,10 +264,13 @@ fun DashboardScreen(
             if (extraction != null &&
                 extraction.route == TicketRoute.CLOUD_GEMINI &&
                 !viewModel.ticketScanConsent.value
-            ) return@launch
-            result.onSuccess { scannedAnalysis = it }
+            ) {
+                scanSession.onConsentRevoked()
+                return@launch
+            }
+            result.onSuccess { scanSession.onCloudResult(it) }
                 .onFailure {
-                    scannedAnalysis = previous
+                    scanSession.onCloudFailure()
                     Toast.makeText(
                         context,
                         "No se pudo analizar en la nube: ${it.localizedMessage}",
@@ -273,7 +281,7 @@ fun DashboardScreen(
     }
 
     fun reanalyzeWithCloud() {
-        val b64 = lastScanBase64 ?: return
+        val b64 = scanSession.base64 ?: return
         if (!viewModel.ticketScanConsent.value) {
             showImproveConsent = true
             return
@@ -390,7 +398,7 @@ fun DashboardScreen(
         scanTotal = 0
         scanSaved = 0
         scanTrashed = 0
-        lastScanBase64 = null
+        scanSession.onReset()
     }
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
@@ -420,16 +428,20 @@ fun DashboardScreen(
     // Revocación del consentimiento de nube: se cancela el análisis en
     // curso y se descarta la cola (las copias temporales en caché se
     // borran). Una petición ya enviada a Gemini no se puede retirar —
-    // su respuesta se descarta en processTicketImage.
+    // su respuesta se descarta en runCloudReanalysis. La revisión
+    // local con su borrador editado se restaura — revocar la nube no
+    // tira el trabajo manual del usuario.
     LaunchedEffect(ticketScanConsent) {
         if (!ticketScanConsent) {
             scanJob?.cancel()
             scanQueue.remaining.forEach { deleteCachedCopy(it.first) }
             scanQueue.clear()
-            scannedAnalysis = null
+            scanSession.onConsentRevoked()
             scannedSourceUri = null
             scanningTicket = false
-            finishScan()
+            scanTotal = 0
+            scanSaved = 0
+            scanTrashed = 0
         }
     }
 
@@ -829,7 +841,7 @@ fun DashboardScreen(
             onAccept = {
                 viewModel.setTicketScanConsent(true)
                 showImproveConsent = false
-                lastScanBase64?.let { runCloudReanalysis(it) }
+                scanSession.base64?.let { runCloudReanalysis(it) }
             },
             onReject = { showImproveConsent = false }
         )
@@ -963,9 +975,33 @@ fun DashboardScreen(
         if (sourceUri == null || !requestTrash(sourceUri)) advanceImageQueue()
     }
 
-    scannedAnalysis?.let { analysis ->
+    // Resultado de Gemini = sugerencia, nunca sobrescritura silenciosa:
+    // el usuario aplica (sustituye el borrador, con su consentimiento
+    // explícito) o descarta (su extracción local y sus ediciones quedan).
+    scanSession.suggestion?.let { sug ->
+        AlertDialog(
+            onDismissRequest = { scanSession.onDismissSuggestion() },
+            title = { Text("Gemini sugiere") },
+            text = { Text(cloudSuggestionSummary(sug)) },
+            confirmButton = {
+                TextButton(onClick = { scanSession.onApplySuggestion() }) {
+                    Text("Aplicar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { scanSession.onDismissSuggestion() }) {
+                    Text("Descartar")
+                }
+            }
+        )
+    }
+
+    val analysis = scanSession.displayed
+    val draft = scanSession.draft
+    if (analysis != null && draft != null) {
         TicketConfirmDialog(
             extraction = analysis,
+            draft = draft,
             onImproveWithCloud = { reanalyzeWithCloud() },
             categories = state.categoryList,
             trips = state.trips,
@@ -973,14 +1009,14 @@ fun DashboardScreen(
             remainingCount = scanQueue.remaining.size,
             noteSuggestions = state.noteSuggestions,
             onDismiss = {
-                scannedAnalysis = null
+                scanSession.onDismissReview()
                 scannedSourceUri = null
                 advanceImageQueue()
             },
             onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note, tripId, tripManual ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
-                scannedAnalysis = null
+                scanSession.onDismissReview()
                 scope.launch {
                     if (viewModel.isDuplicateExpense(merchant, cents, timestamp, currency)) {
                         pendingDupImageUri = imageUri
@@ -1049,5 +1085,27 @@ private fun MonthNavigator(
         IconButton(onClick = onNext, enabled = canGoForward) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
         }
+    }
+}
+
+/**
+ * Resumen de campos extraídos por Gemini para el aviso de sugerencia:
+ * solo los valores que el modelo devolvió, tal cual — el usuario decide
+ * si los aplica sobre su borrador.
+ */
+private fun cloudSuggestionSummary(e: TicketExtraction): String {
+    val t = e.ticket
+    val parts = mutableListOf<String>()
+    t.merchant.value?.let { parts += "Comercio: $it" }
+    t.totalCents.value?.let { cents ->
+        val amount = String.format(java.util.Locale("es", "ES"), "%.2f", cents / 100.0)
+        parts += "Importe: $amount ${t.currency.value ?: ""}".trim()
+    }
+    t.date.value?.let { parts += "Fecha: $it" }
+    t.payMethod.value?.let { parts += "Pago: $it" }
+    return if (parts.isEmpty()) {
+        "Gemini no extrajo campos."
+    } else {
+        parts.joinToString("\n") + "\n\nSustituirá los campos de tu borrador."
     }
 }

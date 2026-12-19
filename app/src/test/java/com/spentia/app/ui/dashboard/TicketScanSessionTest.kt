@@ -1,0 +1,164 @@
+package com.spentia.app.ui.dashboard
+
+import com.spentia.app.tickets.TicketExtraction
+import com.spentia.app.tickets.TicketField
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketRoute
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+/**
+ * P1 regression: the editable review draft lives in [TicketScanSession],
+ * outside the dialog's transient composition. Manual edits must survive
+ * every cloud round-trip path, and a Gemini result is only ever a
+ * suggestion until the user explicitly applies it.
+ */
+class TicketScanSessionTest {
+
+    private fun local() = TicketExtraction(
+        TicketRoute.LOCAL_OCR,
+        ParsedTicket(
+            merchant = TicketField.inferred("COMERCIO LOCAL"),
+            totalCents = TicketField.of(3949L),
+            currency = TicketField.of("EUR")
+        )
+    )
+
+    private fun cloud() = TicketExtraction(
+        TicketRoute.CLOUD_GEMINI,
+        ParsedTicket(
+            merchant = TicketField.of("Cloud Merchant"),
+            totalCents = TicketField.of(1234L),
+            currency = TicketField.of("USD"),
+            date = TicketField.of("2026-12-15")
+        ),
+        modelUsed = "gemini-test"
+    )
+
+    private fun session() = TicketScanSession { e -> TicketDraft(e, emptyList()) }
+
+    @Test
+    fun `local result opens review with a fresh draft`() {
+        val s = session()
+        s.onEncoded("b64")
+        s.onLocalResult(local())
+        assertNotNull(s.displayed)
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+        assertEquals("COMERCIO LOCAL", s.draft?.merchant)
+        assertEquals("39,49", s.draft?.amountText)
+        assertEquals("EUR", s.draft?.currency)
+        assertNull(s.suggestion)
+    }
+
+    @Test
+    fun `cloud result is a pending suggestion that never touches the draft`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "MANUAL EDIT"
+        s.draft?.amountText = "9,99"
+
+        s.beginCloudReanalysis()
+        assertNull(s.displayed)          // review hidden while cloud runs
+        assertEquals("MANUAL EDIT", s.draft?.merchant) // draft intact
+
+        s.onCloudResult(cloud())
+        // Suggestion offered; review restored to the local extraction;
+        // user edits preserved — nothing silently overwritten.
+        assertNotNull(s.suggestion)
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+        assertEquals("MANUAL EDIT", s.draft?.merchant)
+        assertEquals("9,99", s.draft?.amountText)
+    }
+
+    @Test
+    fun `applying the suggestion replaces the draft by explicit choice`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "MANUAL EDIT"
+        s.onCloudResult(cloud())
+
+        s.onApplySuggestion()
+        assertNull(s.suggestion)
+        assertEquals(TicketRoute.CLOUD_GEMINI, s.displayed?.route)
+        // New draft built from the cloud fields — the user accepted.
+        assertEquals("Cloud Merchant", s.draft?.merchant)
+        assertEquals("12,34", s.draft?.amountText)
+        assertEquals("USD", s.draft?.currency)
+    }
+
+    @Test
+    fun `dismissing the suggestion keeps the edited draft`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "KEEP ME"
+        s.onCloudResult(cloud())
+
+        s.onDismissSuggestion()
+        assertNull(s.suggestion)
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+        assertEquals("KEEP ME", s.draft?.merchant)
+    }
+
+    @Test
+    fun `cloud failure restores local review with edits`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "EDITED"
+        s.beginCloudReanalysis()
+        s.onCloudFailure()
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+        assertEquals("EDITED", s.draft?.merchant)
+    }
+
+    @Test
+    fun `consent revocation mid-cloud keeps the edited draft`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "EDITED"
+        s.beginCloudReanalysis()
+        s.onConsentRevoked()
+        assertNull(s.suggestion)
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+        assertEquals("EDITED", s.draft?.merchant)
+    }
+
+    @Test
+    fun `revocation also drops a pending suggestion`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.onCloudResult(cloud())
+        s.onConsentRevoked()
+        assertNull(s.suggestion)
+        assertEquals(TicketRoute.LOCAL_OCR, s.displayed?.route)
+    }
+
+    @Test
+    fun `a new scanned item resets the draft`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.merchant = "STALE"
+        s.onLocalResult(
+            local().copy(
+                ticket = local().ticket.copy(
+                    merchant = TicketField.inferred("OTRO")
+                )
+            )
+        )
+        // A fresh extraction is a new item — the old draft must not leak.
+        assertEquals("OTRO", s.draft?.merchant)
+    }
+
+    @Test
+    fun `dismiss and reset close the review`() {
+        val s = session()
+        s.onEncoded("b64")
+        s.onLocalResult(local())
+        s.onDismissReview()
+        assertNull(s.displayed)
+        assertNull(s.draft)
+        s.onReset()
+        assertNull(s.base64)
+    }
+}

@@ -97,6 +97,31 @@ object TicketParser {
         return out
     }
 
+    /**
+     * Currencies attached to a specific amount within its line: the
+     * token sits in the gap between the amount and the surrounding
+     * text — before it ("USD 39,49") or right after it ("39,49 €"),
+     * bounded by the neighbouring amounts. A token in the gap between
+     * two amounts binds to both.
+     */
+    private fun currenciesAroundAmount(
+        line: String,
+        matches: List<MatchResult>,
+        index: Int,
+        labelIdx: Int
+    ): Set<String> {
+        val m = matches[index]
+        val before = line.substring(
+            matches.getOrNull(index - 1)?.range?.last?.plus(1) ?: labelIdx,
+            m.range.first
+        )
+        val after = line.substring(
+            m.range.last + 1,
+            matches.getOrNull(index + 1)?.range?.first ?: line.length
+        )
+        return currenciesIn("$before $after")
+    }
+
     /** Index of the earliest total/verb label in the line, or -1. */
     private fun labelIndex(u: String): Int =
         (TOTAL_LINES + AMOUNT_CONTEXT)
@@ -126,10 +151,12 @@ object TicketParser {
         // confirmed evidence. SUBTOTAL / cash tendered / change lines are
         // excluded. Without a labeled line we fall back to the largest
         // amount, but that is a guess — it is marked INFERRED, never VALUE.
-        var totalLabeled: Long? = null
-        var totalLineCurrencies = emptySet<String>()
+        // Each labeled candidate keeps the currencies attached to ITS
+        // amount so a conflicting second figure cannot inherit them.
+        val labeledAmounts = mutableListOf<Pair<Long, Set<String>>>()
         val unlabeledAmounts = mutableListOf<Long>()
         val amountLineCurrencies = mutableSetOf<String>()
+        val boundElsewhereCurrencies = mutableSetOf<String>()
         for (line in lines) {
             val u = stripAccents(line.uppercase())
             val amounts = amountsIn(line)
@@ -142,38 +169,61 @@ object TicketParser {
                 // 15,00", "TOTAL 43,20"): take the first amount after the
                 // label, never the last on the line — a later amount is a
                 // different figure (e.g. an installment part).
-                AMOUNT.findAll(line)
-                    .firstOrNull { it.range.first >= labelIdx }
-                    ?.let {
-                        totalLabeled =
-                            toCents(it.groupValues[1], it.groupValues[2])
-                        totalLineCurrencies = currenciesIn(line)
+                val matches = AMOUNT.findAll(line).toList()
+                val labeled = matches.firstOrNull { it.range.first >= labelIdx }
+                if (labeled != null) {
+                    toCents(labeled.groupValues[1], labeled.groupValues[2])
+                        ?.let { cents ->
+                            labeledAmounts += cents to currenciesAroundAmount(
+                                line, matches, matches.indexOf(labeled), labelIdx
+                            )
+                        }
+                    // A currency attached to a DIFFERENT amount on the
+                    // labeled line belongs to that other figure
+                    // ("TOTAL 39,49 SALDO 1500,00 €" → the € is the
+                    // balance's): it is conflicting context, not
+                    // inferable evidence for the total.
+                    matches.filter { it != labeled }.forEach { other ->
+                        boundElsewhereCurrencies += currenciesAroundAmount(
+                            line, matches, matches.indexOf(other), labelIdx
+                        )
                     }
+                }
             } else {
                 unlabeledAmounts += amounts
             }
         }
+        // Multiple labeled totals with DIFFERENT values are conflicting
+        // evidence — never silently keep the last one.
+        val ambiguousLabeled =
+            labeledAmounts.map { it.first }.distinct().size > 1
+        val totalLabeled =
+            if (ambiguousLabeled) null else labeledAmounts.lastOrNull()?.first
         // No labeled evidence -> UNKNOWN primary result. The largest
         // unlabeled amount is kept as a heuristic candidate, reported
         // separately and never scored as an extraction.
         val totalField = totalLabeled?.let { TicketField.of(it) }
             ?: TicketField.unknown()
-        val totalCandidate = if (totalLabeled == null) {
+        val totalCandidate = if (totalLabeled == null && !ambiguousLabeled) {
             unlabeledAmounts.maxOrNull()
         } else null
 
-        // Currency is only direct evidence when it sits on the SAME
-        // line as the labeled total. A single currency found on other
-        // amount-bearing lines is context — INFERRED. Conflicting
-        // currencies stay UNKNOWN and the user chooses (never silently
-        // attach the wrong currency to an amount).
+        // Currency is only direct evidence when it is attached to the
+        // labeled amount itself — not merely somewhere on the same line.
+        // A single currency on other amount-bearing lines is context —
+        // INFERRED — unless it is bound to a different amount on the
+        // labeled line. Conflicting or ambiguous evidence stays UNKNOWN
+        // and the user chooses (never silently attach a currency).
+        val labeledCurrencies = labeledAmounts.flatMap { it.second }.toSet()
+        val contextCurrencies = amountLineCurrencies - boundElsewhereCurrencies
         val currencyField = when {
-            totalLabeled != null && totalLineCurrencies.size == 1 ->
-                TicketField.of(totalLineCurrencies.first())
-            totalLabeled != null && totalLineCurrencies.size > 1 ->
+            ambiguousLabeled -> TicketField.unknown()
+            totalLabeled != null && labeledCurrencies.size == 1 ->
+                TicketField.of(labeledCurrencies.first())
+            totalLabeled != null && labeledCurrencies.size > 1 ->
                 TicketField.unknown()
-            amountLineCurrencies.size == 1 ->
-                TicketField.inferred(amountLineCurrencies.first())
+            contextCurrencies.size == 1 ->
+                TicketField.inferred(contextCurrencies.first())
             else -> TicketField.unknown()
         }
 
@@ -285,13 +335,18 @@ object TicketParser {
             if (inf) TicketField.inferred(v) else TicketField.of(v)
         } ?: TicketField.unknown()
 
+        // Installments: a hint word is direct evidence; its ABSENCE is
+        // only an inference — not a confirmed "no".
         val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
 
+        // Category is matched by a loose name-substring heuristic —
+        // useful, but not verified evidence: always INFERRED.
         val normText = stripAccents(raw.lowercase())
         val category = categories.firstOrNull { c ->
             c.isNotBlank() && normText.contains(stripAccents(c.lowercase()))
         }
-        val catField = category?.let { TicketField.of(it) } ?: TicketField.unknown()
+        val catField =
+            category?.let { TicketField.inferred(it) } ?: TicketField.unknown()
 
         return ParsedTicket(
             merchant = merchantField,
@@ -302,7 +357,8 @@ object TicketParser {
             category = catField,
             payMethod = payField,
             direction = dirField,
-            installment = TicketField.of(installment),
+            installment = if (installment) TicketField.of(true)
+            else TicketField.inferred(false),
             totalCandidateCents = totalCandidate
         )
     }

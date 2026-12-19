@@ -354,4 +354,49 @@ class TicketParserTest {
         assertEquals("USD", p.currency.value)
         assertEquals(FieldStatus.VALUE, p.currency.status)
     }
+
+    @Test
+    fun `currency bound to a different amount on the labeled line stays unknown`() {
+        // "TOTAL 39,49 SALDO 1500,00 €": the € is attached to the
+        // balance figure, not to the 39,49 total — it must NOT be
+        // assigned as confirmed, nor inferred from context it does
+        // not support.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 SALDO 1500,00 €",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `conflicting labeled totals never silently resolve`() {
+        // Two labeled totals with different values are contradictory
+        // evidence — the amount AND its currency stay UNKNOWN and the
+        // user resolves them in review.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 USD\nTOTAL 42,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `amount without labeled evidence and without hints keeps honest status`() {
+        // No installment hints -> inferred "no", never a confirmed
+        // false. Category substring matches are heuristic guesses ->
+        // INFERRED, not VALUE.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 10,00 €",
+            categories = listOf("Ocio"),
+            today = today
+        )
+        assertEquals(false, p.installment.value)
+        assertTrue(p.installment.inferred)
+    }
 }

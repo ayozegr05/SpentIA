@@ -104,7 +104,7 @@ class CloudTicketExtractor(private val gemini: GeminiRepository) {
  */
 fun TicketAnalysis.toParsedTicket(): ParsedTicket = ParsedTicket(
     merchant = merchant?.let { TicketField.of(it) } ?: TicketField.unknown(),
-    totalCents = total?.let { TicketField.of(Math.round(it * 100)) }
+    totalCents = total?.toExactCents()?.let { TicketField.of(it) }
         ?: TicketField.unknown(),
     currency = currency?.let { TicketField.of(it) } ?: TicketField.unknown(),
     date = date?.let { TicketField.of(it) } ?: TicketField.unknown(),
@@ -114,3 +114,17 @@ fun TicketAnalysis.toParsedTicket(): ParsedTicket = ParsedTicket(
     direction = direction?.let { TicketField.of(it) } ?: TicketField.unknown(),
     installment = installment?.let { TicketField.of(it) } ?: TicketField.unknown()
 )
+
+/**
+ * Decimal units → exact cents. Values that are not whole cents
+ * (12.345), non-finite, negative or implausibly large are rejected —
+ * silently rounding would corrupt a financial amount (MON-01).
+ */
+private fun Double.toExactCents(): Long? {
+    if (!isFinite() || this < 0 || this > MAX_TICKET_TOTAL) return null
+    val cents = this * 100
+    val rounded = Math.round(cents)
+    return if (kotlin.math.abs(cents - rounded) <= 1e-4) rounded else null
+}
+
+private const val MAX_TICKET_TOTAL = 1_000_000.0

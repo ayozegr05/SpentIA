@@ -96,4 +96,30 @@ class TicketExtractionMappingTest {
         assertEquals(123456L, TicketAnalysis(total = 1234.56).toParsedTicket().totalCents.value)
         assertEquals(50L, TicketAnalysis(total = 0.50).toParsedTicket().totalCents.value)
     }
+
+    @Test
+    fun `fractional-cent cloud totals are rejected not rounded`() {
+        // 12.345 would silently round to 1234 or 1235 — corrupting a
+        // financial amount. Invalid precision -> UNKNOWN, user types it.
+        assertTrue(TicketAnalysis(total = 12.345).toParsedTicket().totalCents.isUnknown)
+        assertTrue(TicketAnalysis(total = 0.001).toParsedTicket().totalCents.isUnknown)
+    }
+
+    @Test
+    fun `invalid cloud totals are rejected`() {
+        listOf(-5.0, Double.NaN, Double.POSITIVE_INFINITY, 2_000_000.0)
+            .forEach { bad ->
+                assertTrue(
+                    "total=$bad",
+                    TicketAnalysis(total = bad).toParsedTicket().totalCents.isUnknown
+                )
+            }
+    }
+
+    @Test
+    fun `whole-cent cloud totals still map`() {
+        assertEquals(1234L, TicketAnalysis(total = 12.34).toParsedTicket().totalCents.value)
+        assertEquals(0L, TicketAnalysis(total = 0.0).toParsedTicket().totalCents.value)
+        assertEquals(99999999L, TicketAnalysis(total = 999999.99).toParsedTicket().totalCents.value)
+    }
 }
