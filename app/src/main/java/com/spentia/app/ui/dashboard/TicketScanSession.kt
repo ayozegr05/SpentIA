@@ -45,8 +45,16 @@ class TicketDraft(
     var tripPickedId by mutableStateOf<Long?>(null)
 
     init {
-        applySuggestion(e)
+        applySuggestion(e, strictPair = false)
     }
+
+    private fun normalizeCurrency(c: String): String? =
+        when (c.uppercase().trim()) {
+            "EUR", "€", "EURO", "EUROS" -> "EUR"
+            "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
+            "GBP", "£", "LIBRAS" -> "GBP"
+            else -> null
+        }
 
     /**
      * Merge an extraction into the draft. Only fields the extraction
@@ -55,29 +63,38 @@ class TicketDraft(
      * [noteText], [tripOff]/[tripForced]/[tripPickedId],
      * [installmentNo]/[chargeDayText], and every field left unknown.
      *
-     * Amount and currency are a linked financial pair: a suggestion
-     * with only a currency must NOT relabel the existing amount —
-     * currency applies only together with a suggested amount.
+     * Amount and currency are a linked financial pair: with
+     * [strictPair] (cloud suggestions) they replace the draft only
+     * TOGETHER — a lone amount never inherits the draft's currency
+     * ("12.34" must not silently become "12.34 EUR"), a lone currency
+     * never relabels the existing amount. The initial fill
+     * ([strictPair]=false) applies each independently so a known
+     * amount still prefills while the user picks an unknown currency.
+     *
      * A time-only suggestion shifts the time-of-day on the existing
      * draft date, it cannot reset the date itself.
      */
-    fun applySuggestion(e: TicketExtraction) {
+    fun applySuggestion(e: TicketExtraction, strictPair: Boolean = true) {
         val t = e.ticket
         t.merchant.value?.let { merchant = it }
         t.direction.value?.let { dir ->
             type = if (dir.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
             else ExpenseType.EXPENSE
         }
-        t.totalCents.value?.let { cents ->
-            amountText = String.format(Locale("es", "ES"), "%.2f", cents / 100.0)
-            t.currency.value?.let {
-                currency = when (it.uppercase().trim()) {
-                    "EUR", "€", "EURO", "EUROS" -> "EUR"
-                    "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
-                    "GBP", "£", "LIBRAS" -> "GBP"
-                    else -> null
-                }
+        val sugCents = t.totalCents.value
+        val sugCurrency = t.currency.value
+        if (strictPair) {
+            if (sugCents != null && sugCurrency != null) {
+                amountText =
+                    String.format(Locale("es", "ES"), "%.2f", sugCents / 100.0)
+                currency = normalizeCurrency(sugCurrency)
             }
+        } else {
+            sugCents?.let {
+                amountText =
+                    String.format(Locale("es", "ES"), "%.2f", it / 100.0)
+            }
+            sugCurrency?.let { currency = normalizeCurrency(it) }
         }
         t.category.value?.let { cat ->
             categories.firstOrNull { it.name.equals(cat, true) }

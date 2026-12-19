@@ -122,6 +122,53 @@ class TicketScanSessionTest {
     }
 
     @Test
+    fun `amount-only suggestion preserves the existing pair`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "39,49"
+        s.draft?.currency = "EUR"
+        // Gemini suggests 12.34 but no currency — applying it must NOT
+        // produce "12.34 EUR" from the draft's currency: the pair is
+        // replaced only together.
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(currency = TicketField.unknown())
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals("39,49", s.draft?.amountText)
+        assertEquals("EUR", s.draft?.currency)
+        // Non-financial suggested fields still apply.
+        assertEquals("Cloud Merchant", s.draft?.merchant)
+    }
+
+    @Test
+    fun `complete amount+currency pair replaces together`() {
+        val s = session()
+        s.onLocalResult(local())
+        s.draft?.amountText = "9,99"
+        s.draft?.currency = "GBP"
+        s.onCloudResult(cloud()) // 12.34 USD — both present
+        s.onApplySuggestion()
+        assertEquals("12,34", s.draft?.amountText)
+        assertEquals("USD", s.draft?.currency)
+    }
+
+    @Test
+    fun `initial fill keeps amount with unknown currency selectable`() {
+        // Local extraction with an amount but unknown currency must
+        // still prefill the amount — the user picks currency manually.
+        val d = TicketDraft(
+            local().copy(
+                ticket = local().ticket.copy(currency = TicketField.unknown())
+            ),
+            emptyList()
+        )
+        assertEquals("39,49", d.amountText)
+        assertNull(d.currency)
+    }
+
+    @Test
     fun `currency-only suggestion does not relabel the manual amount`() {
         val s = session()
         s.onLocalResult(local())

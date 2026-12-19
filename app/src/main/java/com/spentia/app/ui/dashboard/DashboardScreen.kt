@@ -1109,14 +1109,17 @@ private fun cloudSuggestionSummary(
         }
     }
     t.merchant.value?.let { line("Comercio", it, draft?.merchant) }
-    // Amount+currency is a linked pair: a lone currency suggestion is
-    // never applied — it must not relabel the existing amount.
-    t.totalCents.value?.let { cents ->
-        val amount = String.format(java.util.Locale("es", "ES"), "%.2f", cents / 100.0)
-        val cur = t.currency.value?.let { " $it" } ?: ""
+    // Amount+currency is a linked pair: Apply swaps them only
+    // TOGETHER — a half suggestion (lone amount or lone currency)
+    // never touches the pair, so the summary must match.
+    val sugCents = t.totalCents.value
+    val sugCurrency = t.currency.value
+    if (sugCents != null && sugCurrency != null) {
+        val amount = String.format(
+            java.util.Locale("es", "ES"), "%.2f", sugCents / 100.0)
         val current = draft?.amountText?.takeIf { it.isNotBlank() }
             ?.let { it + (draft.currency?.let { c -> " $c" } ?: "") }
-        line("Importe", "$amount$cur", current)
+        line("Importe", "$amount $sugCurrency", current)
     }
     t.direction.value?.let { dir ->
         line("Tipo", if (dir.equals("INCOME", true)) "Ingreso" else "Gasto",
