@@ -324,8 +324,11 @@ object NotificationParser {
     // dinero ya fue devuelto. Nunca se veta por contexto de solicitud:
     // "solicitud registrada, te hemos devuelto 30 €" sigue siendo una
     // devolución real (no hay veto global sobre "solicitud").
+    // La NEGACIÓN sólo veta su propia cláusula — "(?<!no )te hemos":
+    // "aún no te hemos devuelto" no prueba dinero acreditado, pero
+    // "...pero te hemos devuelto" en otra cláusula sí (FX-01 audit r4).
     private val strongRefundRegex = Regex(
-        """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)""",
+        """(?<!no )te hemos (?:reembolsado|devuelto)|(?<!no )te han (?:reembolsado|devuelto)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -351,7 +354,20 @@ object NotificationParser {
             """gastos|costes|tasas|comisi[óo]n|cargo|request|fee|charge)\b""" +
             """[^.\n!?;:]{0,50}\b(?:reembolso|devoluci[óo]n|refund)\b|""" +
             """(?:reembolso|devoluci[óo]n|refund)\b\s+""" +
-            """(?:has been |was |being )?(?:solicitad|pedid|requested|request)""",
+            """(?:has been |was |being )?(?:solicitad|pedid|requested|request)|""" +
+            // El usuario PAGÓ la devolución — la forma perfectiva
+            // describe el cargo, no un abono: "has pagado 5 € por la
+            // devolución realizada", "charged for the refund"
+            // (FX-01 audit r4).
+            """(?:has pagado|pagaste|has gastado|gastaste|""" +
+            """te han (?:cobrado|cargado)|you paid|you spent|""" +
+            """you were charged|charged for)\b[^.\n!?;:]{0,40}\b""" +
+            """(?:devoluci[óo]n|reembolso|refund|retorno)|""" +
+            // Negación inglesa sobre la forma completada:
+            // "hasn't been refunded", "not yet refunded".
+            """(?:hasn't|haven't|has not|have not|won't|will not|""" +
+            """didn't|did not|never|not yet|isn't|wasn't)\b""" +
+            """[^.\n!?;:]{0,25}\b(?:refund|return)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -381,7 +397,14 @@ object NotificationParser {
             """devoluci[óo]n (?:solicitada|en tr[áa]mite|pendiente)|""" +
             """refund (?:request|pending|will be)|refund (?:is )?(?:on (?:its|the) way|in progress)|""" +
             """refund (?:has been |was |being )?requested|""" +
-            """requested (?:a |your |the )?refund|return request""",
+            """requested (?:a |your |the )?refund|return request|""" +
+            // Negación de la devolución completada — el dinero sigue
+            // sin llegar: "aún/todavía no te hemos devuelto",
+            // "hasn't been refunded" (FX-01 audit r4).
+            """no te (?:hemos|han) (?:devuelto|reembolsad|abonad)|""" +
+            """(?:hasn't|haven't|has not|have not|won't|will not|never|""" +
+            """not yet|isn't|wasn't)\b[^.\n!?;:]{0,25}\b(?:refund|return)|""" +
+            """refund (?:hasn't|has not|wasn't|was not|won't|will not|isn't|is not)""",
         RegexOption.IGNORE_CASE
     )
 

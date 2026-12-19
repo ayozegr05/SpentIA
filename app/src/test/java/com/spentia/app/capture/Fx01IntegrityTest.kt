@@ -164,6 +164,48 @@ class Fx01IntegrityTest {
         assertEquals(ExpenseType.REFUND, onlyExpense().type)
     }
 
+    // ---------- Audit r4: negation and paid-for contexts ----------
+
+    @Test
+    fun `negated completed refund creates no movement`() = runBlocking {
+        // "Aún NO te hemos devuelto" — la negación se aplica a la
+        // forma completada: jamás prueba dinero acreditado.
+        listOf(
+            "Aún no te hemos devuelto 30,00 €",
+            "Todavía no te hemos reembolsado 30,00 €",
+            "No te hemos devuelto 30,00 €",
+            "We haven't refunded you 30.00 EUR"
+        ).forEachIndexed { i, text ->
+            val r = capture(text, postTime = i.toLong())
+            assertTrue(
+                "must not create a movement: $text",
+                r is PaymentCapture.CaptureResult.Discarded
+            )
+        }
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `negation is clause-scoped not global`() = runBlocking {
+        // La negación veta SU cláusula, no toda la notificación: una
+        // devolución realmente abonada en otra cláusula se captura.
+        val r = capture(
+            "Aún no procesada tu reclamación, pero te hemos devuelto 30,00 €"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.REFUND, onlyExpense().type)
+    }
+
+    @Test
+    fun `paid-for completed refund stays EXPENSE`() = runBlocking {
+        // "Has pagado ... por la devolución realizada": evidencia
+        // saliente explícita — la forma perfectiva describe lo pagado,
+        // no un abono recibido.
+        val r = capture("Has pagado 5,00 € por la devolución realizada")
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.EXPENSE, onlyExpense().type)
+    }
+
     // ---------- Contextual Bizum reimbursements ----------
 
     @Test
