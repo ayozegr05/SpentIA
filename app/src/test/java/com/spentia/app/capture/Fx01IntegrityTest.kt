@@ -171,6 +171,38 @@ class Fx01IntegrityTest {
     }
 
     @Test
+    fun `refund-request variants never create movements`() = runBlocking {
+        // Audit r2: una solicitud — presentada, pendiente o anunciada
+        // — no acredita dinero; ninguna de estas crea movimiento.
+        listOf(
+            "Solicitud de reembolso de 30,00 €",
+            "Reembolso pendiente de 30,00 €",
+            "Tu reembolso de 30,00 € será procesado",
+            "Solicitud de devolución realizada 30,00 €",
+            "Solicitud de reembolso realizado por el cliente: 30,00 €"
+        ).forEachIndexed { i, text ->
+            val r = capture(text, postTime = 100L + i)
+            assertTrue(
+                "$text debe descartarse",
+                r is PaymentCapture.CaptureResult.Discarded
+            )
+        }
+        assertTrue(db.expenseDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun `completed refund wins even when the request is mentioned`() = runBlocking {
+        // "solicitud" no vetó globalmente: con evidencia fiable de
+        // dinero ya devuelto el REFUND se captura.
+        val r = capture(
+            "Tu solicitud de devolución ha sido completada: " +
+                "te hemos devuelto 30,00 €"
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(ExpenseType.REFUND, onlyExpense().type)
+    }
+
+    @Test
     fun `transfer for dinner is INCOME, not auto REIMBURSEMENT`() = runBlocking {
         // Contextual REIMBURSEMENT is restricted to recognized incoming
         // Bizum — a transfer with "para la cena" stays INCOME.
@@ -413,6 +445,47 @@ class Fx01IntegrityTest {
             FxRateRepository.FetchResult("2026-01-10", mapOf("USD" to 1.08))
         }
         assertEquals(1, repo2.ratesFor(setOf("2026-01-10")).size)
+    }
+
+    @Test
+    fun `incomplete quote coverage is recovered via revalidation`() = runBlocking {
+        // Audit r2: el proveedor devuelve USD pero omite GBP — la
+        // fecha queda incompleta y se refetchea por la vía normal de
+        // revalidación sin tocar la fila USD pinned.
+        var latest = "2026-01-12"
+        var omitGbp = true
+        val repo = FxRateRepository(db.fxRateDao()) { date ->
+            FxRateRepository.FetchResult(
+                if (date == null) latest else "2026-01-10",
+                if (omitGbp) mapOf("USD" to 1.08)
+                else mapOf("USD" to 1.08, "GBP" to 0.85)
+            )
+        }
+        var rates = repo.ratesFor(setOf("2026-01-10"))
+        assertEquals(1, rates.size) // solo USD
+        assertTrue(rates["2026-01-10" to "USD"]!!.pinned)
+        // La fecha con cobertura parcial se reintenta — acotado por
+        // sesión, sin duplicar peticiones.
+        omitGbp = false
+        repo.afterExternalEvent(setOf("2026-01-10"))
+        rates = repo.ratesFor(setOf("2026-01-10"))
+        assertEquals(2, rates.size)
+        val gbp = rates["2026-01-10" to "GBP"]!!
+        assertEquals(850_000L, gbp.rateMicros)
+        // USD pinned intacto — jamás sobrescrito.
+        assertEquals(1_080_000L, rates["2026-01-10" to "USD"]!!.rateMicros)
+    }
+
+    @Test
+    fun `effective date later than request is rejected`() = runBlocking {
+        // Audit r2: un proveedor incoherente no puede persistir una
+        // fila con effectiveDate futura.
+        val repo = FxRateRepository(db.fxRateDao()) { _ ->
+            FxRateRepository.FetchResult(
+                "2026-01-15", mapOf("USD" to 1.08)
+            )
+        }
+        assertTrue(repo.ratesFor(setOf("2026-01-10")).isEmpty())
     }
 
     @Test

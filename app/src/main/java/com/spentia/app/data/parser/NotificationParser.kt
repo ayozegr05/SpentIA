@@ -322,6 +322,11 @@ object NotificationParser {
      */
     private val completedRefundRegex = Regex(
         """te hemos (?:reembolsado|devuelto)|te han (?:reembolsado|devuelto)|""" +
+            // La forma perfectiva debe aplicarse a la DEVOLUCIÓN, no a
+            // la solicitud: "solicitud de devolución realizada" sólo
+            // prueba que el trámite se presentó — nunca dinero
+            // acreditado (FX-01 audit r2).
+            """(?<!solicitud de )(?<!solicitud de la )""" +
             """(?:reembolso|devoluci[óo]n)\s+(?:de\s+[\d.,]+\s*[€$£]?\s*)?""" +
             """(?:realizad|completad|procesad|acreditad)|""" +
             """refunded|refund (?:has been |was )?(?:processed|completed|issued|credited|made)""",
@@ -337,11 +342,15 @@ object NotificationParser {
      * veta la clasificación — jamás crea movimiento.
      */
     private val pendingRefundRegex = Regex(
-        """solicitud de (?:la )?devoluci[óo]n|tramitando (?:tu |la )?(?:devoluci[óo]n|reembolso)|""" +
+        """solicitud de (?:la )?(?:devoluci[óo]n|reembolso)|""" +
+            """tramitando (?:tu |la )?(?:devoluci[óo]n|reembolso)|""" +
+            """(?:reembolso|devoluci[óo]n)(?:\s+est[áa])?\s+""" +
+            """(?:pendiente|en tr[áa]mite|en proceso|en camino)|""" +
+            """ser[áa] (?:procesad|realizad|abonad|devuelt|reembolsad)|""" +
             """te devolveremos|te reembolsaremos|se procesar[aá] (?:la|tu|el) (?:devoluci[óo]n|reembolso)|""" +
             """recibir[aá]s (?:un |la |el )?(?:reembolso|devoluci[óo]n)|""" +
             """devoluci[óo]n (?:solicitada|en tr[áa]mite|pendiente)|""" +
-            """refund (?:request|pending|will be)""",
+            """refund (?:request|pending|will be)|refund (?:is )?(?:on (?:its|the) way|in progress)""",
         RegexOption.IGNORE_CASE
     )
 

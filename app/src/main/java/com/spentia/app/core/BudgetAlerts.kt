@@ -127,7 +127,11 @@ object BudgetAlerts {
             settings.setBudgetPending(categoryId, monthKey, true)
             return
         }
-        settings.setBudgetPending(categoryId, monthKey, false)
+        // Mientras quede ALGÚN importe sin tipo el grupo sigue
+        // pendiente: la alerta parcial que dispara no puede cerrar la
+        // evaluación — al resolverse el tipo debe reevaluarse el
+        // umbral superior (80% parcial -> 100% real, FX-01 audit r2).
+        settings.setBudgetPending(categoryId, monthKey, totals.missingCount > 0)
 
         val partial = totals.missingCount > 0
         val suffix = if (partial) " (parcial: ${totals.missingCount} sin tipo)" else ""

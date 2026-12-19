@@ -86,11 +86,27 @@ class FxRateRepository @Inject constructor(
     suspend fun ratesFor(requestDates: Set<String>): FxRateMap {
         if (requestDates.isEmpty()) return emptyMap()
         val cached = dao.ratesForDates(requestDates.toList())
-        val missing = requestDates - cached.map { it.requestDate }.toSet()
+        val missing = incompleteDates(requestDates, cached)
         missing.forEach { date -> fetchOnce(date) }
         val fresh = if (missing.isEmpty()) cached
         else dao.ratesForDates(requestDates.toList())
         return fresh.associateBy { it.requestDate to it.quote }
+    }
+
+    /**
+     * Cobertura por (fecha, quote): una fecha con USD pero sin GBP
+     * está INCOMPLETA — el hueco se recupera refetcheando la fecha
+     * (una llamada trae todos los quotes). Las filas pinned ya
+     * persistidas nunca se sobrescriben (insert-if-absent).
+     */
+    private fun incompleteDates(
+        requestDates: Set<String>,
+        cached: List<FxRateEntity>
+    ): List<String> {
+        val covered = cached.groupBy({ it.requestDate }, { it.quote })
+        return requestDates.filter { d ->
+            covered[d]?.containsAll(FxRateEntity.QUOTES) != true
+        }
     }
 
     /** All pending (non-pinned) requestDates, for revalidation. */
@@ -128,8 +144,9 @@ class FxRateRepository @Inject constructor(
      * plus revalidation of provisional rows. Called once per process.
      */
     suspend fun prefetch(dates: Set<String>) {
-        val missing = dates - dao.ratesForDates(dates.toList())
-            .map { it.requestDate }.toSet()
+        val missing = incompleteDates(
+            dates, dao.ratesForDates(dates.toList())
+        )
         missing.forEach { fetchOnce(it) }
         revalidateProvisional()
     }
@@ -176,6 +193,11 @@ class FxRateRepository @Inject constructor(
 
         val effective = result.effectiveDate
         if (!isIso(effective) || !isIso(requestDate)) return
+        // La fecha efectiva nunca puede ser FUTURA respecto a la
+        // solicitada — un proveedor que responda eso es incoherente y
+        // la fila no se persiste (consistente con BackupValidator:
+        // effectiveDate <= requestDate, FX-01 audit r2).
+        if (effective > requestDate) return
         val sanitized = result.rates
             .filterKeys { it in FxRateEntity.QUOTES }
             .mapValues { (_, r) ->

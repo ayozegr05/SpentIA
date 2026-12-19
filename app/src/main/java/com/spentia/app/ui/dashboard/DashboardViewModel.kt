@@ -394,10 +394,28 @@ class DashboardViewModel @Inject constructor(
         // Si ese gasto abrió un plan, sus plazos pendientes se van con él.
         db.installmentDao().deletePendingForPlan(id)
         // Un borrado también mueve la base neta de su categoría.
-        if (removed != null && removed.countsInTotals()) {
+        reevaluateBudgets(removed)
+    }
+
+    /**
+     * Reevalúa cada grupo (categoría, mes) afectado por cambios
+     * manuales (FX-01 audit r2): borrado de un offset, reclasificación
+     * a INCOME, cambio de categoría o de mes — y solo de tipos que
+     * computan en el neto (INCOME nunca mueve la base).
+     */
+    private suspend fun reevaluateBudgets(vararg items: ExpenseEntity?) {
+        val groups = mutableMapOf<String, Pair<Long, Long>>()
+        for (e in items) {
+            if (e == null || !e.countsInTotals()) continue
+            val cat = e.categoryId ?: continue
+            val cal = Calendar.getInstance()
+                .apply { timeInMillis = e.timestamp }
+            val key = "$cat/${cal.get(Calendar.YEAR)}/${cal.get(Calendar.MONTH)}"
+            groups.putIfAbsent(key, cat to e.timestamp)
+        }
+        groups.values.forEach { (cat, ts) ->
             BudgetAlerts.checkCategory(
-                context, db, settings, fxRates,
-                removed.categoryId, removed.timestamp
+                context, db, settings, fxRates, cat, ts
             )
         }
     }
@@ -438,24 +456,7 @@ class DashboardViewModel @Inject constructor(
         // de lo que el ciclo de vida movió mientras tanto (FX-01 r1).
         expenseRepository.update(merged, original = original)
         val storedAfter = db.expenseDao().getById(merged.id)
-        // Evaluación presupuestaria también para cambios manuales:
-        // categoría nueva y, si cambió o el tipo viejo computaba, la
-        // anterior. INCOME nunca mueve la base neta.
-        if (storedAfter != null && storedAfter.countsInTotals()) {
-            BudgetAlerts.checkCategory(
-                context, db, settings, fxRates,
-                storedAfter.categoryId, storedAfter.timestamp
-            )
-        }
-        if (current != null && current.countsInTotals() &&
-            (current.categoryId != storedAfter?.categoryId ||
-                current.timestamp != storedAfter?.timestamp)
-        ) {
-            BudgetAlerts.checkCategory(
-                context, db, settings, fxRates,
-                current.categoryId, current.timestamp
-            )
-        }
+        reevaluateBudgets(current, storedAfter)
         // Si este gasto es el origen del plan, los plazos pendientes
         // heredan el nombre/importe nuevos (antes quedaban congelados).
         if (merged.installmentPlanId == merged.id) {
@@ -502,13 +503,9 @@ class DashboardViewModel @Inject constructor(
         if (saved.installmentNo != null) InstallmentPlans.openPlan(db, saved, chargeDay)
         else InstallmentPlans.linkIfMatches(db, saved)
         // Alta manual también dispara la política presupuestaria
-        // (FX-01 audit r1): EXPENSE/REFUND/REIMBURSEMENT mueven el neto.
-        if (saved.countsInTotals()) {
-            BudgetAlerts.checkCategory(
-                context, db, settings, fxRates,
-                saved.categoryId, saved.timestamp
-            )
-        }
+        // (FX-01 audit r1/r2): EXPENSE/REFUND/REIMBURSEMENT mueven el
+        // neto.
+        reevaluateBudgets(saved)
         SpentIAWidget.updateAll(context)
     }
 
