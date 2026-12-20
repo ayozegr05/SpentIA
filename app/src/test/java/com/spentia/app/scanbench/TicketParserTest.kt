@@ -671,4 +671,34 @@ class TicketParserTest {
         assertEquals(3949L, p.totalCents.value)
         assertEquals("EUR", p.currency.value)
     }
+
+    @Test
+    fun `merchant survives an OCR line order that is bottom up`() {
+        // Observed on a rotated photo of a real TPV ticket: ML Kit
+        // returned the blocks bottom-up and the name sat at index 19
+        // of 25 — outside any fixed head window. All lines must be
+        // considered and the most name-like survivor must win.
+        val p = TicketParser.parse(
+            "DUPLICADO" + NL +
+                "AID: A0000000031010" + NL +
+                "FIRMA NO NECESARIA" + NL +
+                "VERIF.EN DISPOSITIV" + NL +
+                "******5,00EUR" + NL +
+                "16-12-26 10:32" + NL +
+                "VENTA" + NL +
+                "AUT:137072" + NL +
+                "REF:991971540497" + NL +
+                "EURO6000 - BANCO: 2080" + NL +
+                "VISA" + NL +
+                "ADEJE" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "CCA: SANTANDER" + NL +
+                "SANTANDER",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+    }
 }

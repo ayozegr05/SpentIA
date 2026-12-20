@@ -264,14 +264,15 @@ object TicketParser {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val upper = stripAccents(raw.uppercase())
 
-        // The merchant is a first-lines heuristic, not verified text —
-        // it is marked INFERRED so the review dialog flags it as a
-        // guess the user should check. Receipt boilerplate, card/EMV
-        // data and masked or amount-bearing lines are rejected, and
-        // among the survivors the most NAME-LIKE line wins — OCR
-        // reorders blocks, so a mangled footer legend can surface
-        // before the real name.
-        val merchant = lines.take(8)
+        // The merchant is a heuristic, not verified text — it is marked
+        // INFERRED so the review dialog flags it as a guess the user
+        // should check. Receipt boilerplate, card/EMV data and masked
+        // or amount-bearing lines are rejected, and among the survivors
+        // the most NAME-LIKE line wins. All lines are considered: OCR
+        // block order is not reading order — on a rotated photo of the
+        // real TPV ticket the lines came back bottom-up and the name
+        // sat at index 19 of 25.
+        val merchant = lines
             .filter { l ->
                 val u = stripAccents(l.uppercase())
                 val letters = l.count { it.isLetter() }
