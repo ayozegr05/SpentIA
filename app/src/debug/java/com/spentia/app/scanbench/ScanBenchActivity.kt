@@ -1,7 +1,7 @@
 package com.spentia.app.scanbench
 
 import com.spentia.app.tickets.ParsedTicket
-import com.spentia.app.tickets.TicketParser
+import com.spentia.app.tickets.TicketDocument
 import com.spentia.app.tickets.TicketField
 
 import android.graphics.Bitmap
@@ -96,7 +96,7 @@ class ScanBenchActivity : ComponentActivity() {
                                     val results = BenchCorpus.cases().map {
                                         TicketScorer.scoreCase(
                                             it,
-                                            TicketParser.parse(
+                                            TicketDocument.parse(
                                                 it.ocrText, it.categories
                                             )
                                         )
@@ -225,7 +225,7 @@ class ScanBenchActivity : ComponentActivity() {
         val t0 = System.nanoTime()
         val lines = ocr.recognizeLines(bmp)
         val ms = elapsedMs(t0)
-        val parsed = TicketParser.parse(lines.joinToString("\n"), c.categories)
+        val parsed = TicketDocument.parse(lines.joinToString("\n"), c.categories)
         return TicketScorer.scoreCase(c, parsed) to ms
     }
 
@@ -261,7 +261,7 @@ class ScanBenchActivity : ComponentActivity() {
         val lines = ocr.recognizeLines(bmp)
         val ocrMs = elapsedMs(t0)
         append("[ocr] ${lines.size} lines, ${ocrMs}ms")
-        val parsed = TicketParser.parse(lines.joinToString("\n"), categories)
+        val parsed = TicketDocument.parse(lines.joinToString("\n"), categories)
         val n0 = System.nanoTime()
         val nano = GenAiBench.extractTicket(bmp)
         val nanoMs = elapsedMs(n0)

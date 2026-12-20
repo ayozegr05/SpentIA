@@ -454,6 +454,70 @@ object TicketParser {
             else -> TicketField.unknown()
         }
 
+        val (dateField, timeField) = parseDateAndTime(lines, today)
+
+        val payMethod = when {
+            upper.contains("PAYPAL") -> "paypal"
+            upper.contains("BIZUM") -> "bizum"
+            else -> null
+        }
+        val payField = payMethod?.let { TicketField.of(it) } ?: TicketField.unknown()
+
+        // Weak evidence (bare amounts, generic receipt hints) still
+        // suggests a receipt — EXPENSE is offered but marked inferred.
+        // Strong semantic verbs ("has recibido", "has gastado") and a
+        // labeled total are direct evidence.
+        val direction: Pair<String, Boolean>? = when {
+            INCOME_HINTS.any { upper.contains(it) } -> "INCOME" to false
+            totalLabeled != null -> "EXPENSE" to false
+            RECEIPT_HINTS.any { upper.contains(it) } -> "EXPENSE" to true
+            unlabeledAmounts.isNotEmpty() -> "EXPENSE" to true
+            else -> null
+        }
+        val dirField = direction?.let { (v, inf) ->
+            if (inf) TicketField.inferred(v) else TicketField.of(v)
+        } ?: TicketField.unknown()
+
+        // Installments: a hint word is direct evidence; its ABSENCE is
+        // only an inference — not a confirmed "no".
+        val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
+
+        // Category is matched by a loose name-substring heuristic —
+        // useful, but not verified evidence: always INFERRED.
+        val normText = stripAccents(raw.lowercase())
+        val category = categories.firstOrNull { c ->
+            c.isNotBlank() && normText.contains(stripAccents(c.lowercase()))
+        }
+        val catField =
+            category?.let { TicketField.inferred(it) } ?: TicketField.unknown()
+
+        return ParsedTicket(
+            merchant = merchantField,
+            totalCents = totalField,
+            currency = currencyField,
+            date = dateField,
+            time = timeField,
+            category = catField,
+            payMethod = payField,
+            direction = dirField,
+            installment = if (installment) TicketField.of(true)
+            else TicketField.inferred(false),
+            totalCandidateCents = totalCandidate
+        )
+    }
+
+    /**
+     * Shared date+time extraction — the receipt parser and the banking
+     * screenshot parser consume the same formats and the same honesty
+     * contract: a two-digit or missing year is INFERRED, anything
+     * unparseable stays UNKNOWN, and time is only accepted on the date
+     * line or an adjacent line (a stray clock — e.g. a screenshot's
+     * status bar — is rejected).
+     */
+    internal fun parseDateAndTime(
+        lines: List<String>,
+        today: LocalDate
+    ): Pair<TicketField<String>, TicketField<String>> {
         var date: String? = null
         var dateInferred = false
         var dateLineIdx = -1
@@ -538,56 +602,7 @@ object TicketParser {
                         )
                     }
                 }
-        val timeField = time?.let { TicketField.of(it) } ?: TicketField.unknown()
-
-        val payMethod = when {
-            upper.contains("PAYPAL") -> "paypal"
-            upper.contains("BIZUM") -> "bizum"
-            else -> null
-        }
-        val payField = payMethod?.let { TicketField.of(it) } ?: TicketField.unknown()
-
-        // Weak evidence (bare amounts, generic receipt hints) still
-        // suggests a receipt — EXPENSE is offered but marked inferred.
-        // Strong semantic verbs ("has recibido", "has gastado") and a
-        // labeled total are direct evidence.
-        val direction: Pair<String, Boolean>? = when {
-            INCOME_HINTS.any { upper.contains(it) } -> "INCOME" to false
-            totalLabeled != null -> "EXPENSE" to false
-            RECEIPT_HINTS.any { upper.contains(it) } -> "EXPENSE" to true
-            unlabeledAmounts.isNotEmpty() -> "EXPENSE" to true
-            else -> null
-        }
-        val dirField = direction?.let { (v, inf) ->
-            if (inf) TicketField.inferred(v) else TicketField.of(v)
-        } ?: TicketField.unknown()
-
-        // Installments: a hint word is direct evidence; its ABSENCE is
-        // only an inference — not a confirmed "no".
-        val installment = INSTALLMENT_HINTS.any { upper.contains(it) }
-
-        // Category is matched by a loose name-substring heuristic —
-        // useful, but not verified evidence: always INFERRED.
-        val normText = stripAccents(raw.lowercase())
-        val category = categories.firstOrNull { c ->
-            c.isNotBlank() && normText.contains(stripAccents(c.lowercase()))
-        }
-        val catField =
-            category?.let { TicketField.inferred(it) } ?: TicketField.unknown()
-
-        return ParsedTicket(
-            merchant = merchantField,
-            totalCents = totalField,
-            currency = currencyField,
-            date = dateField,
-            time = timeField,
-            category = catField,
-            payMethod = payField,
-            direction = dirField,
-            installment = if (installment) TicketField.of(true)
-            else TicketField.inferred(false),
-            totalCandidateCents = totalCandidate
-        )
+        return dateField to (time?.let { TicketField.of(it) } ?: TicketField.unknown())
     }
 
     private fun validDate(y: Int, m: Int, d: Int, today: LocalDate): String? {

@@ -46,7 +46,7 @@ class LocalTicketExtractor(
         val lines = ocr(bitmap)
         // Empty OCR output is an explicit result, not an exception:
         // every field stays UNKNOWN so the user fills them in review.
-        val ticket = TicketParser.parse(lines.joinToString("\n"), categories, today())
+        val ticket = TicketDocument.parse(lines.joinToString("\n"), categories, today())
         Result.success(TicketExtraction(TicketRoute.LOCAL_OCR, ticket))
     } catch (ce: CancellationException) {
         throw ce

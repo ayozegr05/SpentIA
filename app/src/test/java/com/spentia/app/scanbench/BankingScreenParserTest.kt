@@ -1,0 +1,235 @@
+package com.spentia.app.scanbench
+
+import com.spentia.app.tickets.BankingScreenParser
+import com.spentia.app.tickets.TicketDocument
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+/**
+ * Redacted synthetic fixtures modelling the observed Spanish banking
+ * app detail screen — never real screenshots or personal data.
+ */
+class BankingScreenParserTest {
+
+    private val today = LocalDate.of(2026, 12, 20)
+
+    // ---------- Classifier ----------
+
+    @Test
+    fun `ordinary receipt never classifies as a bank screen`() {
+        val lines = listOf(
+            "SUPERMERCADO LUNA S.A.",
+            "C/ MAYOR 12, MADRID",
+            "TOTAL               43,20 €",
+            "TARJETA **** 4532"
+        )
+        assertFalse(BankingScreenParser.looksLike(lines))
+        val p = TicketDocument.parse(lines.joinToString("\n"), today = today)
+        assertEquals("SUPERMERCADO LUNA S.A.", p.merchant.value)
+        assertEquals(4320L, p.totalCents.value)
+    }
+
+    @Test
+    fun `a lone strong marker without corroboration is not enough`() {
+        // "Has gastado" appears but nothing else suggests an app screen
+        // — the safe default is the receipt parser.
+        val lines = listOf("FLORISTERIA VERDE", "Has gastado 12,00 €", "GRACIAS")
+        assertFalse(BankingScreenParser.looksLike(lines))
+    }
+
+    @Test
+    fun `screen without a visible bank name still classifies`() {
+        // Real screenshots may not show "Trade Republic": the verb +
+        // card vocabulary + signed amount corroborate each other.
+        val lines = listOf(
+            "PLENERGY",
+            "−150,00 €",
+            "Pago con tarjeta",
+            "Visa •• 1234",
+            "29 nov · 1:18"
+        )
+        assertTrue(BankingScreenParser.looksLike(lines))
+    }
+
+    // ---------- Card payment ----------
+
+    @Test
+    fun `card charge detail extracts all fields`() {
+        val p = TicketDocument.parse(
+            "PLENERGY\n" +
+                "−150,00 €\n" +
+                "Pago con tarjeta\n" +
+                "Visa •• 1234\n" +
+                "29 nov · 1:18\n" +
+                "Total 150,00 €",
+            today = today
+        )
+        assertEquals("PLENERGY", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(15000L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertEquals("2026-11-29", p.date.value)
+        assertTrue(p.date.inferred) // year missing -> inferred
+        assertEquals("01:18", p.time.value)
+        assertEquals("EXPENSE", p.direction.value)
+        assertEquals("tarjeta", p.payMethod.value)
+    }
+
+    @Test
+    fun `verb-only amount with no sign still yields direction`() {
+        val p = TicketDocument.parse(
+            "CAFETERIA NORTE\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 4,50 €",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    @Test
+    fun `bank header is never the merchant`() {
+        val p = TicketDocument.parse(
+            "TRADE REPUBLIC\n" +
+                "Has gastado 3,08 €\n" +
+                "29 nov · 1:18\n" +
+                "Comercio Epic Games\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertEquals("Epic Games", p.merchant.value)
+        assertFalse(p.merchant.inferred) // "Comercio X" is labeled evidence
+        assertEquals(308L, p.totalCents.value)
+    }
+
+    // ---------- Bizum ----------
+
+    @Test
+    fun `bizum received is income with the sender as merchant`() {
+        val p = TicketDocument.parse(
+            "MARIA PEREZ\n" +
+                "Has recibido 25,00 €\n" +
+                "12 dic · 18:05\n" +
+                "Remitente Maria Perez\n" +
+                "Bizum",
+            today = today
+        )
+        assertEquals("MARIA PEREZ", p.merchant.value)
+        assertEquals(2500L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertEquals("INCOME", p.direction.value)
+        assertEquals("bizum", p.payMethod.value)
+        assertEquals("2026-12-12", p.date.value)
+    }
+
+    @Test
+    fun `bizum sent is expense`() {
+        val p = TicketDocument.parse(
+            "Has enviado 15,00 €\n" +
+                "Bizum\n" +
+                "Comercio Juan Lopez\n" +
+                "Total 15,00 €",
+            today = today
+        )
+        assertEquals(1500L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+        assertEquals("bizum", p.payMethod.value)
+    }
+
+    @Test
+    fun `sender label used when no headline merchant exists`() {
+        val p = TicketDocument.parse(
+            "Has recibido 25,00 €\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 25,00 €",
+            today = today
+        )
+        assertEquals("Ana Lopez", p.merchant.value)
+        assertFalse(p.merchant.inferred)
+        assertEquals("INCOME", p.direction.value)
+    }
+
+    // ---------- Secondary amounts ----------
+
+    @Test
+    fun `saveback amount is never the total nor the direction`() {
+        val p = TicketDocument.parse(
+            "CAFETERIA NORTE\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Saveback +0,09 €\n" +
+                "Comercio Cafeteria Norte\n" +
+                "Total 4,50 €",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value) // the "+" on Saveback must not flip direction
+    }
+
+    @Test
+    fun `interest and fee lines are excluded`() {
+        val p = TicketDocument.parse(
+            "PARKING SUR\n" +
+                "Has gastado 5,00 €\n" +
+                "Pago con tarjeta\n" +
+                "Interes generado +0,02 €\n" +
+                "Comision 0,50 €\n" +
+                "Total 5,00 €",
+            today = today
+        )
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    // ---------- Honesty guards ----------
+
+    @Test
+    fun `conflicting labeled and verb amounts stay unknown`() {
+        val p = TicketDocument.parse(
+            "TIENDA AZUL\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 5,00 €",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+    }
+
+    @Test
+    fun `conflicting direction evidence stays unknown`() {
+        // Incoming sign but expense verb: nothing may be guessed.
+        val p = TicketDocument.parse(
+            "PERSONA X\n" +
+                "+25,00 €\n" +
+                "Has gastado 25,00 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 25,00 €",
+            today = today
+        )
+        assertTrue(p.direction.isUnknown)
+        assertNull(p.direction.value)
+    }
+
+    @Test
+    fun `screen without amount sign still resolves via labeled total`() {
+        val p = TicketDocument.parse(
+            "EPIC GAMES\n" +
+                "Has gastado 3,08 €\n" +
+                "29 nov · 1:18\n" +
+                "Comercio Epic Games\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertEquals("EPIC GAMES", p.merchant.value)
+        assertEquals(308L, p.totalCents.value)
+        assertEquals("2026-11-29", p.date.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+}

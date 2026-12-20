@@ -331,6 +331,58 @@ object BenchCorpus {
             ExpectedFields(installment = false)
         ),
         BenchCase(
+            "tr_cargo_tarjeta",
+            """
+            PLENERGY
+            −150,00 €
+            Pago con tarjeta
+            Visa •• 1234
+            29 nov · 1:18
+            Total 150,00 €
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "PLENERGY",
+                totalCents = 15000, currency = "EUR",
+                date = "${today.year}-11-29", time = "01:18",
+                payMethod = "tarjeta", direction = "EXPENSE",
+                installment = false
+            )
+        ),
+        BenchCase(
+            "tr_bizum_recibido",
+            """
+            MARIA PEREZ
+            Has recibido 25,00 €
+            12 dic · 18:05
+            Remitente Maria Perez
+            Bizum
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "MARIA PEREZ",
+                totalCents = 2500, currency = "EUR",
+                date = "${today.year}-12-12", time = "18:05",
+                payMethod = "bizum", direction = "INCOME",
+                installment = false
+            )
+        ),
+        BenchCase(
+            "tr_saveback_excluido",
+            """
+            CAFETERIA NORTE
+            Has gastado 4,50 €
+            Pago con tarjeta
+            Saveback +0,09 €
+            Comercio Cafeteria Norte
+            Total 4,50 €
+            """.trimIndent(),
+            ExpectedFields(
+                merchant = "CAFETERIA NORTE",
+                totalCents = 450, currency = "EUR",
+                payMethod = "tarjeta", direction = "EXPENSE",
+                installment = false
+            )
+        ),
+        BenchCase(
             "categoria_match",
             """
             CAFETERIA OCIO
