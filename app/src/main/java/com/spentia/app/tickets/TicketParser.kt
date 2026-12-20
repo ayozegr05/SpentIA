@@ -42,11 +42,38 @@ object TicketParser {
         "COPIA", "DUPLICAD", "ESTABLECIMIENTO", "TITULAR",
         "CONSERVE", "GRACIAS", "AUTORIZAC", "OPERACION", "COMPROBANTE",
         "VISA", "MASTERCARD", "MAESTRO", "TARJETA", "DEBIT", "DEBITO",
-        "CREDIT", "CREDITO", "CONTACTLESS", "CHIP", "AID", "ARC",
-        "IAC", "TVR", "TSI", "PIN", "FIRMA", "NIF", "CIF",
+        "CREDIT", "CREDITO", "CONTACTLESS", "CHIP",
         "ENTIDAD", "TERMINAL", "PERIODO", "LOTE", "REFERENCIA",
-        "APROBAD", "DENEGAD", "FECHA", "HORA", "TICKET", "FACTURA"
+        "APROBAD", "DENEGAD", "FECHA", "HORA", "TICKET", "FACTURA",
+        // Account/bank metadata fields on terminal receipts.
+        "BANCO", "BANK", "IBAN", "SWIFT"
     )
+
+    /**
+     * Short metadata tokens matched on word boundaries — substring
+     * matching would false-positive real names ("BIC" ⊂ "BICICLETA",
+     * "ING" ⊂ "PARKING").
+     */
+    private val MERCHANT_REJECT_WORDS = listOf(
+        "CCA", "CCC", "BIC", "PIN", "AID", "ARC", "IAC",
+        "TVR", "TSI", "NIF", "CIF"
+    )
+
+    /**
+     * Card issuers / acquiring banks printed as headers on TPV
+     * receipts — a generic class, not receipt-specific data. The
+     * merchant is never the acquirer that processed the payment.
+     * Word-boundary matched ("ING" must not reject "PARKING").
+     */
+    private val ISSUER_WORDS = listOf(
+        "ABANCA", "BBVA", "SANTANDER", "SABADELL", "CAIXA",
+        "BANKINTER", "UNICAJA", "CAJAMAR", "KUTXA", "IBERCAJA",
+        "OPENBANK", "ING", "REVOLUT", "N26", "WISE", "REDSYS",
+        "GETNET", "COMERCIA", "PAYCOMET", "STRIPE", "ADYEN"
+    )
+
+    private fun containsWord(u: String, w: String): Boolean =
+        Regex("""\b""" + Regex.escape(w) + """\b""").containsMatchIn(u)
 
     /**
      * Lines that carry an amount but never name the amount due: subtotal,
@@ -229,7 +256,9 @@ object TicketParser {
                 !AMOUNT.containsMatchIn(l) &&
                 !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
                 !TOTAL_LINES.any { u.contains(it) } &&
-                MERCHANT_REJECT.none { u.contains(it) }
+                MERCHANT_REJECT.none { u.contains(it) } &&
+                MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
+                ISSUER_WORDS.none { containsWord(u, it) }
         }
         val merchantField =
             merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
@@ -253,9 +282,12 @@ object TicketParser {
             val amounts = amountsIn(line)
             val hasNonTotal = NON_TOTAL_LABELS.any { u.contains(it) }
             if (amounts.isEmpty()) {
-                if (!hasNonTotal && labelRanges(u).isNotEmpty()) {
-                    labelPending = true
-                }
+                // A label-only line labels ONLY the first amount on the
+                // IMMEDIATELY following line — an unrelated line in
+                // between ("TOTAL" / "SALDO DISPONIBLE" / "1500,00 EUR")
+                // expires it, so a stray balance can never inherit a
+                // stale total label.
+                labelPending = !hasNonTotal && labelRanges(u).isNotEmpty()
                 continue
             }
             amountLineCurrencies += currenciesIn(line)

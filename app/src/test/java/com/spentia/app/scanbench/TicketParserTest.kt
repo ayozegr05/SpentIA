@@ -451,13 +451,13 @@ class TicketParserTest {
         // merchant; boilerplate must be skipped for the real name.
         val p = TicketParser.parse(
             "COPIA PARA EL ESTABLECIMIENTO" + NL +
-                "PARKING TORVISCAS PLAYA" + NL +
+                "PARKING PUERTO SUR" + NL +
                 "VENTA" + NL +
                 "******5,00EUR" + NL +
                 "12-12-26 10:32",
             today = today
         )
-        assertEquals("PARKING TORVISCAS PLAYA", p.merchant.value)
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
         assertTrue(p.merchant.inferred)
         assertEquals(500L, p.totalCents.value)
         assertEquals(FieldStatus.VALUE, p.totalCents.status)
@@ -565,5 +565,67 @@ class TicketParserTest {
         assertTrue(p.merchant.isUnknown)
         assertNull(p.merchant.value)
         assertEquals(500L, p.totalCents.value)
+    }
+
+    @Test
+    fun `acquirer header and account fields are not merchant`() {
+        // TPV receipts print the acquiring bank as a header plus
+        // account fields ("CCA: <bank>") — neither is the merchant.
+        val p = TicketParser.parse(
+            "SANTANDER" + NL +
+                "CCA: SANTANDER" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "VENTA" + NL +
+                "******5,00EUR" + NL +
+                "12-12-26 10:32",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertEquals("2026-12-12", p.date.value)
+    }
+
+    @Test
+    fun `issuer word boundary does not reject merchant substrings`() {
+        // "ING" the bank must be a standalone word — a merchant whose
+        // name merely contains those letters survives.
+        val p = TicketParser.parse(
+            "ING" + NL +
+                "TALLER PARKING" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("TALLER PARKING", p.merchant.value)
+    }
+
+    @Test
+    fun `pending label cannot cross an unrelated line`() {
+        // "TOTAL" / "SALDO DISPONIBLE" / "1500,00 EUR": the label
+        // only reaches the immediately following line — the balance
+        // must not become the confirmed total.
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "TOTAL" + NL +
+                "SALDO DISPONIBLE" + NL +
+                "1500,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+    }
+
+    @Test
+    fun `pending label still pairs with the immediate next line`() {
+        // Regression guard: the valid split case keeps working.
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "TOTAL" + NL +
+                "39,49 EUR",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
     }
 }
