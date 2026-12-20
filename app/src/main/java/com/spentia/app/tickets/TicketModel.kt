@@ -28,6 +28,12 @@ data class TicketField<T>(
  * are identical across routes so the review dialog can display the same
  * provenance badges regardless of who produced them.
  */
+/** The physical document the OCR text came from. Kind decides which
+ *  parser produced the fields and which review safeguards apply — a
+ *  bank screen whose direction is UNKNOWN requires an explicit type
+ *  choice, unlike a receipt's historical EXPENSE default. */
+enum class DocumentKind { RECEIPT, BANK_SCREEN }
+
 data class ParsedTicket(
     val merchant: TicketField<String> = TicketField.unknown(),
     val totalCents: TicketField<Long> = TicketField.unknown(),
@@ -38,6 +44,7 @@ data class ParsedTicket(
     val payMethod: TicketField<String> = TicketField.unknown(),
     val direction: TicketField<String> = TicketField.unknown(),
     val installment: TicketField<Boolean> = TicketField.unknown(),
+    val documentKind: DocumentKind = DocumentKind.RECEIPT,
     /**
      * Heuristic candidate (largest unlabeled amount) kept for display
      * only — never scored, never prefilled in production: totalCents

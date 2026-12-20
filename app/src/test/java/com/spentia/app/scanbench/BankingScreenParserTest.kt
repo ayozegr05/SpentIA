@@ -107,6 +107,41 @@ class BankingScreenParserTest {
         assertEquals(308L, p.totalCents.value)
     }
 
+    @Test
+    fun `realistic layout - label and value on separate lines`() {
+        // Observed ordering: section headers and labels are their own
+        // rows, values sit on the following line.
+        val p = TicketDocument.parse(
+            "Resumen\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Epic Games\n" +
+                "Total\n" +
+                "3,08 €",
+            today = today
+        )
+        assertEquals("Epic Games", p.merchant.value)
+        assertFalse(p.merchant.inferred)
+        assertEquals(308L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    @Test
+    fun `ui chrome is never the merchant`() {
+        // Without a label or a name-like headline the merchant must
+        // stay UNKNOWN — "Resumen" and friends are screen chrome.
+        val p = TicketDocument.parse(
+            "Resumen\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(308L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
     // ---------- Bizum ----------
 
     @Test
@@ -119,7 +154,9 @@ class BankingScreenParserTest {
                 "Bizum",
             today = today
         )
-        assertEquals("MARIA PEREZ", p.merchant.value)
+        // The explicit "Remitente" label wins over the headline name.
+        assertEquals("Maria Perez", p.merchant.value)
+        assertFalse(p.merchant.inferred)
         assertEquals(2500L, p.totalCents.value)
         assertEquals("EUR", p.currency.value)
         assertEquals("INCOME", p.direction.value)
@@ -187,6 +224,23 @@ class BankingScreenParserTest {
         assertEquals("EXPENSE", p.direction.value)
     }
 
+    @Test
+    fun `saveback label split from its amount is still excluded`() {
+        // "Saveback" on one line, "+0,24 €" on the next — the pair is
+        // secondary and can never reach the total or the direction.
+        val p = TicketDocument.parse(
+            "CAFETERIA NORTE\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Saveback\n" +
+                "+0,24 €\n" +
+                "Total 4,50 €",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
     // ---------- Honesty guards ----------
 
     @Test
@@ -200,6 +254,35 @@ class BankingScreenParserTest {
         )
         assertTrue(p.totalCents.isUnknown)
         assertNull(p.totalCents.value)
+    }
+
+    @Test
+    fun `two different labeled totals stay unknown`() {
+        // A second Total row is a conflict, not a fallback pick.
+        val p = TicketDocument.parse(
+            "TIENDA AZUL\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 4,50 €\n" +
+                "Total 5,00 €",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+    }
+
+    @Test
+    fun `conflicting currencies stay unknown`() {
+        // Same cents in two currencies: the amount survives, the
+        // currency cannot be guessed.
+        val p = TicketDocument.parse(
+            "TIENDA AZUL\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 4.50 USD",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
     }
 
     @Test
@@ -227,7 +310,8 @@ class BankingScreenParserTest {
                 "Total 3,08 €",
             today = today
         )
-        assertEquals("EPIC GAMES", p.merchant.value)
+        assertEquals("Epic Games", p.merchant.value)
+        assertFalse(p.merchant.inferred) // "Comercio X" label is direct evidence
         assertEquals(308L, p.totalCents.value)
         assertEquals("2026-11-29", p.date.value)
         assertEquals("EXPENSE", p.direction.value)

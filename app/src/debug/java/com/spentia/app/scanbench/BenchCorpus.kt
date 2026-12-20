@@ -195,7 +195,7 @@ object BenchCorpus {
             Total 3,08 €
             """.trimIndent(),
             ExpectedFields(
-                merchant = "EPIC GAMES",
+                merchant = "Epic Games",
                 totalCents = 308, currency = "EUR",
                 date = "${today.year}-11-29", time = "01:18",
                 direction = "EXPENSE", installment = false
@@ -358,7 +358,7 @@ object BenchCorpus {
             Bizum
             """.trimIndent(),
             ExpectedFields(
-                merchant = "MARIA PEREZ",
+                merchant = "Maria Perez",
                 totalCents = 2500, currency = "EUR",
                 date = "${today.year}-12-12", time = "18:05",
                 payMethod = "bizum", direction = "INCOME",

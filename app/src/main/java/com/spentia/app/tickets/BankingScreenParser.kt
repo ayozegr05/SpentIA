@@ -78,13 +78,17 @@ object BankingScreenParser {
 
     /**
      * App chrome and entities that can never be the merchant: bank
-     * branding, card labels and the screen's own field labels.
+     * branding, card labels, the screen's own field labels and the
+     * detail screen's section headers ("Resumen", "Detalles"…).
      */
     private val MERCHANT_REJECT = listOf(
         "TRADE REPUBLIC", "SAVEBACK", "VISA", "MASTERCARD", "TARJETA",
         "CARD", "COMERCIO", "REMITENTE", "TOTAL", "PAGO", "BIZUM",
         "GASTADO", "RECIBIDO", "ENVIADO", "TRANSFERENCIA", "INGRESO",
-        "ABONO", "CASHBACK", "INTERES", "COMISION"
+        "ABONO", "CASHBACK", "INTERES", "COMISION",
+        "RESUMEN", "DETALLE", "COMPARTIR", "DESCARGAR", "DOCUMENTO",
+        "DESGLOSE", "INFORMACION", "CONCEPTO", "CATEGORIA",
+        "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.
@@ -97,6 +101,10 @@ object BankingScreenParser {
 
     private val TOTAL_LABEL = Regex("""\bTOTAL\b""")
     private val NON_TOTAL = listOf("SUBTOTAL", "SALDO", "BALANCE")
+
+    /** Bare label words — a line that is ONLY a label delegates its
+     *  value to the following line (the app renders them as rows). */
+    private val LABEL_WORDS = setOf("COMERCIO", "REMITENTE", "TOTAL")
 
     private data class Candidate(val cents: Long, val currency: String, val idx: Int)
 
@@ -112,59 +120,74 @@ object BankingScreenParser {
         val lines = ocrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val uppers = lines.map { TicketParser.stripAccents(it.uppercase()) }
 
+        fun amountOf(i: Int) = NotificationParser.extractAmount(lines[i])
         fun isSecondary(i: Int) =
             SECONDARY_MARKERS.any { uppers[i].contains(it) }
+        /** A secondary label rendered alone on its line ("Saveback")
+         *  makes the amount row below it secondary too. */
+        fun isBareSecondary(i: Int) = isSecondary(i) && amountOf(i) == null
+        fun isBareTotal(i: Int) =
+            TOTAL_LABEL.containsMatchIn(uppers[i]) &&
+                NON_TOTAL.none { uppers[i].contains(it) } &&
+                amountOf(i) == null
+        fun isVerb(i: Int) =
+            (INCOME_VERBS + EXPENSE_VERBS).any { uppers[i].contains(it) }
 
         // ---------- Primary amount ----------
-        // Priority: an explicit "Total" label, then the verb-line
-        // amount, then a signed headline. Distinct values across
-        // sources are conflicting evidence -> UNKNOWN, never a guess.
-        var labeledTotal: Candidate? = null
-        var verbAmount: Candidate? = null
-        var signedAmount: Candidate? = null
+        // EVERY candidate is collected: a later "Total" conflicting
+        // with an earlier one is a conflict, not a fallback — and the
+        // currencies must agree as well. Split rows are honoured both
+        // ways: a bare "Total"/verb label delegates to the amount line
+        // below it, while a bare secondary label marks the amount line
+        // below as secondary — it can never become the total.
+        val candidates = mutableListOf<Candidate>()
         for (i in lines.indices) {
             if (isSecondary(i)) continue
-            val parsed = NotificationParser.extractAmount(lines[i]) ?: continue
-            val cand = Candidate(parsed.cents, parsed.currency, i)
-            val u = uppers[i]
-            if (labeledTotal == null && TOTAL_LABEL.containsMatchIn(u) &&
-                NON_TOTAL.none { u.contains(it) }
-            ) {
-                labeledTotal = cand
-            }
-            if (verbAmount == null &&
-                (INCOME_VERBS + EXPENSE_VERBS).any { u.contains(it) }
-            ) {
-                verbAmount = cand
-            }
-            if (signedAmount == null && signOf(lines[i]) != null) {
-                signedAmount = cand
+            if (i > 0 && isBareSecondary(i - 1)) continue
+            val parsed = amountOf(i) ?: continue
+            val isLabeled = (TOTAL_LABEL.containsMatchIn(uppers[i]) &&
+                NON_TOTAL.none { uppers[i].contains(it) }) ||
+                (i > 0 && isBareTotal(i - 1))
+            val isVerb = isVerb(i) ||
+                (i > 0 && isVerb(i - 1) && amountOf(i - 1) == null)
+            if (isLabeled || isVerb || signOf(lines[i]) != null) {
+                candidates += Candidate(parsed.cents, parsed.currency, i)
             }
         }
-        val primaries = listOfNotNull(labeledTotal, verbAmount, signedAmount)
-        val primary =
-            if (primaries.map { it.cents }.distinct().size == 1) primaries.first()
-            else null
+        val distinctCents = candidates.map { it.cents }.distinct()
+        val distinctCcy = candidates.map { it.currency }.distinct()
 
         // ---------- Direction ----------
-        // Verbs and the sign on the primary line are direct evidence;
+        // Verbs and the sign on candidate lines are direct evidence;
         // income and expense signals together are a conflict -> UNKNOWN.
         val incomeHit = uppers.any { u -> INCOME_VERBS.any { u.contains(it) } } ||
-            primaries.any { signOf(lines[it.idx]) == 1 }
+            candidates.any { signOf(lines[it.idx]) == 1 }
         val expenseHit = uppers.any { u -> EXPENSE_VERBS.any { u.contains(it) } } ||
-            primaries.any { signOf(lines[it.idx]) == -1 }
+            candidates.any { signOf(lines[it.idx]) == -1 }
 
         // ---------- Merchant / sender ----------
-        val labeledMerchant = lines.asSequence()
-            .mapNotNull { l ->
-                COMERCIO_LABEL.find(l)?.groupValues?.get(1)
-                    ?.trim()?.take(40)
-            }.firstOrNull()?.takeIf { it.length >= 2 }
-        val sender = lines.asSequence()
-            .mapNotNull { l ->
-                REMITENTE_LABEL.find(l)?.groupValues?.get(1)
-                    ?.trim()?.take(40)
-            }.firstOrNull()?.takeIf { it.length >= 2 }
+        // Explicit labels are direct evidence (VALUE) and win over the
+        // headline guess. The detail screen also renders label and
+        // value as separate rows ("Comercio" / "Epic Games"), so a
+        // bare label takes the name on the following line.
+        fun nameOnNextLine(i: Int): String? {
+            val n = lines.getOrNull(i + 1) ?: return null
+            val nu = uppers.getOrNull(i + 1) ?: return null
+            if (NotificationParser.extractAmount(n) != null) return null
+            if (nu.trimEnd(':') in LABEL_WORDS) return null
+            return n.trim().take(40).takeIf { it.length >= 2 }
+        }
+        fun labeledName(label: String, re: Regex): String? {
+            for (i in lines.indices) {
+                re.find(lines[i])?.groupValues?.get(1)?.trim()?.take(40)
+                    ?.takeIf { it.length >= 2 }?.let { return it }
+                if (uppers[i].trimEnd(':') == label)
+                    nameOnNextLine(i)?.let { return it }
+            }
+            return null
+        }
+        val labeledMerchant = labeledName("COMERCIO", COMERCIO_LABEL)
+        val sender = labeledName("REMITENTE", REMITENTE_LABEL)
 
         // Headline: first name-like line that is not app chrome — a
         // heuristic, marked INFERRED; labeled "Comercio"/"Remitente"
@@ -187,9 +210,9 @@ object BankingScreenParser {
         }
 
         val merchantField = when {
-            headline != null -> TicketField.inferred(headline.take(40))
-            sender != null -> TicketField.of(sender)
             labeledMerchant != null -> TicketField.of(labeledMerchant)
+            sender != null -> TicketField.of(sender)
+            headline != null -> TicketField.inferred(headline.take(40))
             else -> TicketField.unknown()
         }
 
@@ -214,10 +237,10 @@ object BankingScreenParser {
 
         return ParsedTicket(
             merchant = merchantField,
-            totalCents = primary?.let { TicketField.of(it.cents) }
-                ?: TicketField.unknown(),
-            currency = primary?.let { TicketField.of(it.currency) }
-                ?: TicketField.unknown(),
+            totalCents = if (distinctCents.size == 1)
+                TicketField.of(distinctCents.single()) else TicketField.unknown(),
+            currency = if (distinctCcy.size == 1)
+                TicketField.of(distinctCcy.single()) else TicketField.unknown(),
             date = dateField,
             time = timeField,
             category = category?.let { TicketField.inferred(it) }
@@ -230,6 +253,7 @@ object BankingScreenParser {
                 else -> TicketField.unknown()
             },
             installment = TicketField.inferred(false),
+            documentKind = DocumentKind.BANK_SCREEN,
             totalCandidateCents = null
         )
     }
