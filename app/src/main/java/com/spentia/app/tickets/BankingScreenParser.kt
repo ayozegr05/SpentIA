@@ -88,7 +88,7 @@ object BankingScreenParser {
         "ABONO", "CASHBACK", "INTERES", "COMISION",
         "RESUMEN", "DETALLE", "COMPARTIR", "DESCARGAR", "DOCUMENTO",
         "DESGLOSE", "INFORMACION", "CONCEPTO", "CATEGORIA",
-        "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO"
+        "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO", "BENEFICIARIO"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.
@@ -99,12 +99,20 @@ object BankingScreenParser {
     private val REMITENTE_LABEL =
         Regex("""^REMITENTE\b[:\s]*(.+)$""", RegexOption.IGNORE_CASE)
 
+    /** Recipient labels on outgoing Bizum/transfer screens. */
+    private val RECIPIENT_LABEL = Regex(
+        """^(?:DESTINATARIO|BENEFICIARIO)\b[:\s]*(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val TOTAL_LABEL = Regex("""\bTOTAL\b""")
     private val NON_TOTAL = listOf("SUBTOTAL", "SALDO", "BALANCE")
 
     /** Bare label words — a line that is ONLY a label delegates its
      *  value to the following line (the app renders them as rows). */
-    private val LABEL_WORDS = setOf("COMERCIO", "REMITENTE", "TOTAL")
+    private val LABEL_WORDS = setOf(
+        "COMERCIO", "REMITENTE", "TOTAL", "DESTINATARIO", "BENEFICIARIO"
+    )
 
     private data class Candidate(val cents: Long, val currency: String, val idx: Int)
 
@@ -149,7 +157,8 @@ object BankingScreenParser {
                 NON_TOTAL.none { uppers[i].contains(it) }) ||
                 (i > 0 && isBareTotal(i - 1))
             val isVerb = isVerb(i) ||
-                (i > 0 && isVerb(i - 1) && amountOf(i - 1) == null)
+                (i > 0 && isVerb(i - 1) && !isSecondary(i - 1) &&
+                    amountOf(i - 1) == null)
             if (isLabeled || isVerb || signOf(lines[i]) != null) {
                 candidates += Candidate(parsed.cents, parsed.currency, i)
             }
@@ -160,34 +169,50 @@ object BankingScreenParser {
         // ---------- Direction ----------
         // Verbs and the sign on candidate lines are direct evidence;
         // income and expense signals together are a conflict -> UNKNOWN.
-        val incomeHit = uppers.any { u -> INCOME_VERBS.any { u.contains(it) } } ||
-            candidates.any { signOf(lines[it.idx]) == 1 }
-        val expenseHit = uppers.any { u -> EXPENSE_VERBS.any { u.contains(it) } } ||
-            candidates.any { signOf(lines[it.idx]) == -1 }
+        // Secondary lines never vote: "Has recibido 0,24 € de Saveback"
+        // is a reward figure, not the transaction type.
+        val incomeHit = lines.indices.any { i ->
+            !isSecondary(i) && INCOME_VERBS.any { uppers[i].contains(it) }
+        } || candidates.any { signOf(lines[it.idx]) == 1 }
+        val expenseHit = lines.indices.any { i ->
+            !isSecondary(i) && EXPENSE_VERBS.any { uppers[i].contains(it) }
+        } || candidates.any { signOf(lines[it.idx]) == -1 }
 
         // ---------- Merchant / sender ----------
         // Explicit labels are direct evidence (VALUE) and win over the
-        // headline guess. The detail screen also renders label and
-        // value as separate rows ("Comercio" / "Epic Games"), so a
-        // bare label takes the name on the following line.
-        fun nameOnNextLine(i: Int): String? {
-            val n = lines.getOrNull(i + 1) ?: return null
-            val nu = uppers.getOrNull(i + 1) ?: return null
-            if (NotificationParser.extractAmount(n) != null) return null
-            if (nu.trimEnd(':') in LABEL_WORDS) return null
-            return n.trim().take(40).takeIf { it.length >= 2 }
+        // headline guess — but only when the captured text survives the
+        // same gate as a headline: a label line followed by chrome
+        // ("Comercio" / "Resumen"), a date, an amount or another field
+        // heading yields no VALUE, never a chrome merchant.
+        fun merchantCandidateValue(raw: String): String? {
+            val v = raw.trim().take(40)
+            if (v.length < 2 || v.count { it.isLetter() } < 2) return null
+            val u = TicketParser.stripAccents(v.uppercase())
+            if (u.trimEnd(':') in LABEL_WORDS) return null
+            if (NotificationParser.extractAmount(v) != null) return null
+            if (MERCHANT_REJECT.any { u.contains(it) }) return null
+            if (INCOME_VERBS.any { u.contains(it) }) return null
+            if (EXPENSE_VERBS.any { u.contains(it) }) return null
+            if (SECONDARY_MARKERS.any { u.contains(it) }) return null
+            if (!TicketParser.parseDateAndTime(listOf(v), today).first.isUnknown)
+                return null
+            return v
         }
-        fun labeledName(label: String, re: Regex): String? {
+        fun labeledName(labels: Set<String>, re: Regex): String? {
             for (i in lines.indices) {
-                re.find(lines[i])?.groupValues?.get(1)?.trim()?.take(40)
-                    ?.takeIf { it.length >= 2 }?.let { return it }
-                if (uppers[i].trimEnd(':') == label)
-                    nameOnNextLine(i)?.let { return it }
+                re.find(lines[i])?.groupValues?.get(1)
+                    ?.let { merchantCandidateValue(it) }?.let { return it }
+                if (uppers[i].trimEnd(':') in labels)
+                    lines.getOrNull(i + 1)
+                        ?.let { merchantCandidateValue(it) }?.let { return it }
             }
             return null
         }
-        val labeledMerchant = labeledName("COMERCIO", COMERCIO_LABEL)
-        val sender = labeledName("REMITENTE", REMITENTE_LABEL)
+        val labeledMerchant =
+            labeledName(setOf("COMERCIO"), COMERCIO_LABEL)
+        val sender = labeledName(setOf("REMITENTE"), REMITENTE_LABEL)
+        val recipient =
+            labeledName(setOf("DESTINATARIO", "BENEFICIARIO"), RECIPIENT_LABEL)
 
         // Headline: first name-like line that is not app chrome — a
         // heuristic, marked INFERRED; labeled "Comercio"/"Remitente"
@@ -212,6 +237,7 @@ object BankingScreenParser {
         val merchantField = when {
             labeledMerchant != null -> TicketField.of(labeledMerchant)
             sender != null -> TicketField.of(sender)
+            recipient != null -> TicketField.of(recipient)
             headline != null -> TicketField.inferred(headline.take(40))
             else -> TicketField.unknown()
         }

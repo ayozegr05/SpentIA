@@ -127,6 +127,66 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `label followed by chrome yields no merchant`() {
+        // "Comercio" bare + "Resumen" below: the value fails the same
+        // gate as a headline — no chrome VALUE, no fallback to it.
+        val p = TicketDocument.parse(
+            "Comercio\n" +
+                "Resumen\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+    }
+
+    @Test
+    fun `label-captured chrome never becomes the merchant`() {
+        // "Comercio Resumen" on one line: the captured value is chrome
+        // — the labeled path yields nothing and the real headline wins.
+        val p = TicketDocument.parse(
+            "FLORISTERIA VERDE\n" +
+                "Comercio Resumen\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertEquals("FLORISTERIA VERDE", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+    }
+
+    @Test
+    fun `label followed by a date yields no merchant`() {
+        val p = TicketDocument.parse(
+            "Comercio\n" +
+                "12/03/2026\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+    }
+
+    @Test
+    fun `outgoing bizum uses the destinatario label`() {
+        val p = TicketDocument.parse(
+            "Has enviado 15,00 €\n" +
+                "Bizum\n" +
+                "Destinatario\n" +
+                "Juan Lopez\n" +
+                "Total 15,00 €",
+            today = today
+        )
+        assertEquals("Juan Lopez", p.merchant.value)
+        assertFalse(p.merchant.inferred)
+        assertEquals("EXPENSE", p.direction.value)
+        assertEquals("bizum", p.payMethod.value)
+    }
+
+    @Test
     fun `ui chrome is never the merchant`() {
         // Without a label or a name-like headline the merchant must
         // stay UNKNOWN — "Resumen" and friends are screen chrome.
@@ -283,6 +343,36 @@ class BankingScreenParserTest {
         )
         assertEquals(450L, p.totalCents.value)
         assertTrue(p.currency.isUnknown)
+    }
+
+    @Test
+    fun `saveback received verb never votes on direction`() {
+        // "Has recibido 0,24 € de Saveback" is a reward line — it must
+        // not create an income/expense conflict with the real charge.
+        val p = TicketDocument.parse(
+            "CAFETERIA NORTE\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Has recibido 0,24 € de Saveback\n" +
+                "Total 4,50 €",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    @Test
+    fun `a saveback-only screen yields unknown direction`() {
+        // The only verb lives on a secondary line: nothing votes, so
+        // the direction is honestly UNKNOWN (explicit choice in review).
+        val p = TicketDocument.parse(
+            "SAVEBACK\n" +
+                "Has recibido 0,24 € de Saveback\n" +
+                "Total 0,24 €",
+            today = today
+        )
+        assertEquals(24L, p.totalCents.value)
+        assertTrue(p.direction.isUnknown)
     }
 
     @Test
