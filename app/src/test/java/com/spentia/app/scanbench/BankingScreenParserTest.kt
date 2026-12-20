@@ -203,6 +203,126 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `labels-first ordering resolves the comercio value before the total`() {
+        // Real Adidas screen: ML Kit emitted every label first, then
+        // every value in the same order — the "Comercio" value sits
+        // right above the Total amount, after pay-method chrome.
+        val p = TicketDocument.parse(
+            "8:18\n" +
+                "Has gastado 75,00 €\n" +
+                "27 nov 18:41\n" +
+                "Resumen\n" +
+                "Pago con tarjeta\n" +
+                "Pagado con >\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Beneficios\n" +
+                "Saveback·1%\n" +
+                "Documentos\n" +
+                "S&P 500 Information Tech US...\n" +
+                "Comprobante\n" +
+                "de pago\n" +
+                "Completada\n" +
+                "Google Pay\n" +
+                "ADIDAS SANTA CRUZ\n" +
+                "Ponte en contacto con nosotros para obtener ayuda\n" +
+                "75,00 €\n" +
+                "0,75 €",
+            today = today
+        )
+        assertEquals("ADIDAS SANTA CRUZ", p.merchant.value)
+        assertTrue(p.merchant.inferred) // positional association
+        assertEquals(7500L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+        assertEquals("2026-11-27", p.date.value)
+        assertEquals("18:41", p.time.value)
+    }
+
+    @Test
+    fun `labels-first ordering prefers the full labeled value over the headline`() {
+        // Real Epic screen: OCR split the header into "EPIC"/"GAMES"
+        // while the labeled "Comercio" value "Epic Games" sits intact
+        // in the value block above the total.
+        val p = TicketDocument.parse(
+            "8:18\n" +
+                "EPIC\n" +
+                "GAMES\n" +
+                "Has gastado 3,08 €\n" +
+                "29 nov . 1:18\n" +
+                "Resumen\n" +
+                "Pago con tarjeta\n" +
+                "Pagado con >\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Beneficios\n" +
+                "Saveback·1%\n" +
+                "Documentos\n" +
+                "Comprobante\n" +
+                "de pago\n" +
+                "G Pay\n" +
+                "S&P 500 Information Tech US...\n" +
+                "Completada\n" +
+                "Ponte en contacto con nosotros para obtener ayuda\n" +
+                "Google Pay\n" +
+                "Epic Games\n" +
+                "3,08 €\n" +
+                "0,03 €",
+            today = today
+        )
+        assertEquals("Epic Games", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(308L, p.totalCents.value)
+    }
+
+    @Test
+    fun `labels-first ordering resolves the remitente value above the total`() {
+        // Real Bizum screen: bare "Remitente" label, its value in the
+        // value block before the amount, after status chrome and a
+        // phone row — notes and footers must not win.
+        val p = TicketDocument.parse(
+            "8:17\n" +
+                "27 nov 16:00\n" +
+                "Has recibido 118,50 € de\n" +
+                "Ana Diaz\n" +
+                "Resumen\n" +
+                "Transferencia\n" +
+                "Remitente\n" +
+                "Bizum\n" +
+                "Total\n" +
+                "graciosa\n" +
+                "Ponte en contacto con nosotros para obtener ayuda\n" +
+                "Completada\n" +
+                "Ana Diaz\n" +
+                "+34-600000000\n" +
+                "118,50 €",
+            today = today
+        )
+        assertEquals("Ana Diaz", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(11850L, p.totalCents.value)
+        assertEquals("INCOME", p.direction.value)
+        assertEquals("bizum", p.payMethod.value)
+    }
+
+    @Test
+    fun `truncated product lines never become the merchant`() {
+        // A display-truncated row ("S&P 500 Information Tech US...")
+        // is not a complete merchant name — without a labeled value
+        // the merchant stays UNKNOWN rather than saving clipped text.
+        val p = TicketDocument.parse(
+            "Has gastado 75,00 €\n" +
+                "Pago con tarjeta\n" +
+                "Beneficios\n" +
+                "S&P 500 Information Tech US...\n" +
+                "Saveback·1%\n" +
+                "Total 75,00 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(7500L, p.totalCents.value)
+    }
+
+    @Test
     fun `payment-method row alone leaves the merchant unknown`() {
         // With no credible name at all, "Pagado con >" must surface as
         // UNKNOWN — never as the merchant.

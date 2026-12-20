@@ -96,7 +96,10 @@ object BankingScreenParser {
         // merchant on a real card-payment screen.
         "PAGADO", "EFECTIVO", "GOOGLE PAY", "APPLE PAY",
         "COMPLETADA", "CANCELADA", "PENDIENTE", "BENEFICIOS",
-        "NUMERO", "IBAN"
+        "NUMERO", "IBAN",
+        // Document section labels, the help footer and abbreviated
+        // wallet names seen in real OCR output.
+        "COMPROBANTE", "CONTACTO", "AYUDA", "G PAY"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.
@@ -202,6 +205,13 @@ object BankingScreenParser {
         fun merchantCandidateValue(raw: String): String? {
             val v = raw.trim().take(40)
             if (v.length < 2 || v.count { it.isLetter() } < 2) return null
+            // A display-truncated name ("S&P 500 Information Tech US...")
+            // is not the full merchant — skip it rather than save a
+            // clipped string or a Saveback product label.
+            if (v.endsWith("...") || v.endsWith('…')) return null
+            // Mostly digits ("G 25100)", phone ids) is not a name.
+            if (v.count { it.isDigit() } > v.count { it.isLetter() } / 2)
+                return null
             val u = TicketParser.stripAccents(v.uppercase())
             if (u.trimEnd(':') in LABEL_WORDS) return null
             if (NotificationParser.extractAmount(v) != null) return null
@@ -213,13 +223,48 @@ object BankingScreenParser {
                 return null
             return v
         }
-        fun labeledName(labels: Set<String>, re: Regex): String? {
+
+        /**
+         * First non-secondary amount line after the bare "Total" label —
+         * observed anchor of the value block: ML Kit emits every label
+         * first, then every value in the same order, so the labeled
+         * name sits right above its sibling amount row.
+         */
+        fun labeledAmountAnchor(from: Int): Int? {
+            val bareTotalIdx =
+                (from..lines.lastIndex).firstOrNull { isBareTotal(it) }
+                    ?: return null
+            for (i in bareTotalIdx + 1..lines.lastIndex) {
+                if (isSecondary(i) || (i > 0 && isBareSecondary(i - 1)))
+                    continue
+                if (amountOf(i) != null) return i
+            }
+            return null
+        }
+
+        /** value to `true` when it is direct inline/next-line evidence. */
+        fun labeledName(labels: Set<String>, re: Regex): Pair<String, Boolean>? {
+            var bareIdx = -1
             for (i in lines.indices) {
                 re.find(lines[i])?.groupValues?.get(1)
-                    ?.let { merchantCandidateValue(it) }?.let { return it }
-                if (uppers[i].trimEnd(':') in labels)
+                    ?.let { merchantCandidateValue(it) }
+                    ?.let { return it to true }
+                if (uppers[i].trimEnd(':') in labels) {
+                    if (bareIdx < 0) bareIdx = i
                     lines.getOrNull(i + 1)
-                        ?.let { merchantCandidateValue(it) }?.let { return it }
+                        ?.let { merchantCandidateValue(it) }
+                        ?.let { return it to true }
+                }
+            }
+            // Labels-first ordering (real TR screens): the bare label's
+            // value is the nearest valid name above the Total amount —
+            // positional association, honest INFERRED.
+            if (bareIdx >= 0) {
+                labeledAmountAnchor(bareIdx)?.let { anchor ->
+                    for (j in anchor - 1 downTo bareIdx + 1)
+                        merchantCandidateValue(lines[j])
+                            ?.let { return it to false }
+                }
             }
             return null
         }
@@ -238,6 +283,7 @@ object BankingScreenParser {
             letters >= 3 &&
                 l.count { it.isDigit() } <= letters / 2 &&
                 !l.contains('*') && !l.contains('•') &&
+                !l.endsWith("...") && !l.endsWith('…') &&
                 NotificationParser.extractAmount(l) == null &&
                 !TOTAL_LABEL.containsMatchIn(u) &&
                 !INCOME_VERBS.any { u.contains(it) } &&
@@ -249,10 +295,18 @@ object BankingScreenParser {
                 TicketParser.parseDateAndTime(listOf(l), today).first.isUnknown
         }
 
+        // Inline/next-line label values are VALUE; the positional
+        // value-block match is INFERRED — but still beats the bare
+        // headline guess.
+        val inlineMerchant = labeledMerchant?.takeIf { it.second }?.first
+            ?: sender?.takeIf { it.second }?.first
+            ?: recipient?.takeIf { it.second }?.first
+        val inferredLabeled = labeledMerchant?.first
+            ?: sender?.first ?: recipient?.first
         val merchantField = when {
-            labeledMerchant != null -> TicketField.of(labeledMerchant)
-            sender != null -> TicketField.of(sender)
-            recipient != null -> TicketField.of(recipient)
+            inlineMerchant != null -> TicketField.of(inlineMerchant)
+            inferredLabeled != null ->
+                TicketField.inferred(inferredLabeled.take(40))
             headline != null -> TicketField.inferred(headline.take(40))
             else -> TicketField.unknown()
         }
