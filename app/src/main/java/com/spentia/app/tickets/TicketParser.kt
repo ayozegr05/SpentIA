@@ -283,53 +283,6 @@ object TicketParser {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val upper = stripAccents(raw.uppercase())
 
-        // Amounts explicitly labeled as the total due — used to tell a
-        // bare product price from the receipt total itself: a line
-        // above a bare price is a product description, but when that
-        // price is the labeled total ("COLMADO" / "4,25" / "TOTAL
-        // 4,25 EUR") the line above may be the merchant after all.
-        val labeledTotals = lines.flatMap { l ->
-            val u = stripAccents(l.uppercase())
-            if (NON_TOTAL_LABELS.none { u.contains(it) } &&
-                labelRanges(u).isNotEmpty()
-            ) amountsIn(l) else emptyList()
-        }.toSet()
-
-        // The merchant is a heuristic, not verified text — it is marked
-        // INFERRED so the review dialog flags it as a guess the user
-        // should check. Receipt boilerplate, card/EMV data, masked or
-        // amount-bearing lines, product descriptions (price on the
-        // next line) and street addresses are rejected, and among the
-        // survivors the most NAME-LIKE line wins. The header lines are
-        // tried first; only when they hold pure boilerplate is the
-        // whole text scanned — OCR block order is not reading order:
-        // on a rotated photo of the real TPV ticket the lines came
-        // back bottom-up and the name sat at index 19 of 25.
-        val merchant = lines.indices
-            .filter { i ->
-                val l = lines[i]
-                val u = stripAccents(l.uppercase())
-                val letters = l.count { it.isLetter() }
-                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
-                letters >= 3 &&
-                    l.count { it.isDigit() } <= letters &&
-                    !l.contains('*') &&
-                    !AMOUNT.containsMatchIn(l) &&
-                    !(PRICE_LINE.matches(next) &&
-                        amountsIn(next).none { it in labeledTotals }) &&
-                    !ADDRESS_LINE.containsMatchIn(u) &&
-                    !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
-                    !TOTAL_LINES.any { u.contains(it) } &&
-                    MERCHANT_REJECT.none { u.contains(it) } &&
-                    MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
-                    ISSUER_WORDS.none { containsWord(u, it) }
-            }
-            .let { idx -> idx.filter { it < HEAD_LINES }.ifEmpty { idx } }
-            .map { lines[it] }
-            .maxByOrNull { merchantScore(it) }
-        val merchantField =
-            merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
-
         // Total: only a line explicitly labeled as the amount due counts as
         // confirmed evidence. SUBTOTAL / cash tendered / change lines are
         // excluded. Without a labeled line we fall back to the largest
@@ -423,6 +376,50 @@ object TicketParser {
                 }
             }
         }
+
+        // Amounts explicitly labeled as the total due — used to tell a
+        // bare product price from the receipt total itself: a line
+        // above a bare price is a product description, but when that
+        // price is the labeled total ("COLMADO" / "4,25" / "TOTAL
+        // 4,25 EUR", also with the label on its own line) the line
+        // above may be the merchant after all.
+        val labeledTotals = labeledAmounts.map { it.first }.toSet()
+
+        // The merchant is a heuristic, not verified text — it is marked
+        // INFERRED so the review dialog flags it as a guess the user
+        // should check. Receipt boilerplate, card/EMV data, masked or
+        // amount-bearing lines, product descriptions (price on the
+        // next line) and street addresses are rejected, and among the
+        // survivors the most NAME-LIKE line wins. The header lines are
+        // tried first; only when they hold pure boilerplate is the
+        // whole text scanned — OCR block order is not reading order:
+        // on a rotated photo of the real TPV ticket the lines came
+        // back bottom-up and the name sat at index 19 of 25.
+        val merchant = lines.indices
+            .filter { i ->
+                val l = lines[i]
+                val u = stripAccents(l.uppercase())
+                val letters = l.count { it.isLetter() }
+                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
+                letters >= 3 &&
+                    l.count { it.isDigit() } <= letters &&
+                    !l.contains('*') &&
+                    !AMOUNT.containsMatchIn(l) &&
+                    !(PRICE_LINE.matches(next) &&
+                        amountsIn(next).none { it in labeledTotals }) &&
+                    !ADDRESS_LINE.containsMatchIn(u) &&
+                    !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
+                    !TOTAL_LINES.any { u.contains(it) } &&
+                    MERCHANT_REJECT.none { u.contains(it) } &&
+                    MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
+                    ISSUER_WORDS.none { containsWord(u, it) }
+            }
+            .let { idx -> idx.filter { it < HEAD_LINES }.ifEmpty { idx } }
+            .map { lines[it] }
+            .maxByOrNull { merchantScore(it) }
+        val merchantField =
+            merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
+
         // Multiple labeled totals with DIFFERENT values are conflicting
         // evidence — never silently keep the last one.
         val ambiguousLabeled =
