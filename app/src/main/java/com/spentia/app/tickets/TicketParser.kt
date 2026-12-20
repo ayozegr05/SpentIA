@@ -56,7 +56,7 @@ object TicketParser {
      */
     private val MERCHANT_REJECT_WORDS = listOf(
         "CCA", "CCC", "BIC", "PIN", "AID", "ARC", "IAC",
-        "TVR", "TSI", "NIF", "CIF"
+        "TVR", "TSI", "NIF", "CIF", "FIRMA"
     )
 
     /**

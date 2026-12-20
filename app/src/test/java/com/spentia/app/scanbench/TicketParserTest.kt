@@ -617,6 +617,23 @@ class TicketParserTest {
     }
 
     @Test
+    fun `signature legend and acquirer lines lose to the merchant`() {
+        // Physical receipt shape: acquirer header, account field and
+        // "signature not required" legend precede the real name.
+        val p = TicketParser.parse(
+            "SANTANDER" + NL +
+                "CCA: SANTANDER" + NL +
+                "FIRMA NO NECESARIA" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "VENTA" + NL +
+                "******5,00EUR" + NL +
+                "12-12-26 10:32",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+    }
+
+    @Test
     fun `pending label still pairs with the immediate next line`() {
         // Regression guard: the valid split case keeps working.
         val p = TicketParser.parse(
