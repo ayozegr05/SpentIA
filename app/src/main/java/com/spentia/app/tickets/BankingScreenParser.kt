@@ -132,8 +132,9 @@ object BankingScreenParser {
     /**
      * Free-text field headings ("Nota", "Descripción"…) — the line
      * below them is user prose OWNED by that row, never a merchant,
-     * in either extraction path. Matches the heading alone or as a
-     * row title ("Nota personal").
+     * in either extraction path. Matches the heading alone, as a
+     * row title ("Nota personal") or inline ("Nota: regalo…") —
+     * the inline form also owns the name-run that continues below.
      */
     private val FREETEXT_HEADINGS = setOf(
         "NOTA", "DESCRIPCION", "OBSERVACION", "COMENTARIO",
@@ -142,7 +143,9 @@ object BankingScreenParser {
 
     private fun isFreeTextHeading(upper: String): Boolean {
         val t = upper.trimEnd(':')
-        return FREETEXT_HEADINGS.any { t == it || t.startsWith("$it ") }
+        return FREETEXT_HEADINGS.any {
+            t == it || t.startsWith("$it ") || t.startsWith("$it:")
+        }
     }
 
     private data class Candidate(val cents: Long, val currency: String, val idx: Int)

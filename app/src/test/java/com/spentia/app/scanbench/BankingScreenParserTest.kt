@@ -502,6 +502,25 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `inline note heading owns its continuation lines`() {
+        // Audit repro: "Nota: <content>" heading — the colon-inline
+        // form must be recognized as a free-text heading so its
+        // continuation lines cannot reach the headline fallback.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Nota: Regalo de cumpleaños\n" +
+                "Para mamá\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "39,49 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
     fun `note block after the amount is never the merchant`() {
         // The same standalone block after the value region: still
         // owned by its heading in every path.
