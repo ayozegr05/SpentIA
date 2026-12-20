@@ -26,8 +26,27 @@ object TicketParser {
         """CADUC|VENC|EXPIR|VALID|VALIDA|VALIDEZ|THRU|EXP\b"""
     )
 
-    /** Labels that name the amount due. */
-    private val TOTAL_LINES = listOf("TOTAL A PAGAR", "A PAGAR", "IMPORTE", "TOTAL")
+    /** Labels that name the amount due. "VENTA" heads the amount on
+     * payment-terminal (TPV) receipts. */
+    private val TOTAL_LINES =
+        listOf("TOTAL A PAGAR", "A PAGAR", "IMPORTE", "TOTAL", "VENTA")
+
+    /**
+     * Receipt boilerplate and terminal metadata that can never be the
+     * merchant name: copy legends ("PARA EL ESTABLECIMIENTO"), card
+     * network/EMV data, terminal fields and courtesy footers. Without
+     * it the first-lines heuristic grabs the copy legend when OCR
+     * reorders blocks.
+     */
+    private val MERCHANT_REJECT = listOf(
+        "COPIA", "DUPLICAD", "ESTABLECIMIENTO", "TITULAR",
+        "CONSERVE", "GRACIAS", "AUTORIZAC", "OPERACION", "COMPROBANTE",
+        "VISA", "MASTERCARD", "MAESTRO", "TARJETA", "DEBIT", "DEBITO",
+        "CREDIT", "CREDITO", "CONTACTLESS", "CHIP", "AID", "ARC",
+        "IAC", "TVR", "TSI", "PIN", "FIRMA", "NIF", "CIF",
+        "ENTIDAD", "TERMINAL", "PERIODO", "LOTE", "REFERENCIA",
+        "APROBAD", "DENEGAD", "FECHA", "HORA", "TICKET", "FACTURA"
+    )
 
     /**
      * Lines that carry an amount but never name the amount due: subtotal,
@@ -199,11 +218,18 @@ object TicketParser {
 
         // The merchant is a first-lines heuristic, not verified text —
         // it is marked INFERRED so the review dialog flags it as a
-        // guess the user should check.
-        val merchant = lines.take(4).firstOrNull { l ->
-            l.count { it.isLetter() } >= 3 &&
+        // guess the user should check. Receipt boilerplate, card/EMV
+        // data and masked or amount-bearing lines are rejected.
+        val merchant = lines.take(8).firstOrNull { l ->
+            val u = stripAccents(l.uppercase())
+            val letters = l.count { it.isLetter() }
+            letters >= 3 &&
+                l.count { it.isDigit() } <= letters &&
+                !l.contains('*') &&
+                !AMOUNT.containsMatchIn(l) &&
                 !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
-                !TOTAL_LINES.any { stripAccents(l.uppercase()).contains(it) }
+                !TOTAL_LINES.any { u.contains(it) } &&
+                MERCHANT_REJECT.none { u.contains(it) }
         }
         val merchantField =
             merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
@@ -218,47 +244,84 @@ object TicketParser {
         val unlabeledAmounts = mutableListOf<Long>()
         val amountLineCurrencies = mutableSetOf<String>()
         val boundElsewhereCurrencies = mutableSetOf<String>()
+        // OCR/terminals often print the label and its amount on
+        // SEPARATE lines ("TOTAL" \n "39,49 EUR"): a label-only line
+        // labels the first amount on the next amount-bearing line.
+        var labelPending = false
         for (line in lines) {
             val u = stripAccents(line.uppercase())
             val amounts = amountsIn(line)
-            if (amounts.isEmpty()) continue
+            val hasNonTotal = NON_TOTAL_LABELS.any { u.contains(it) }
+            if (amounts.isEmpty()) {
+                if (!hasNonTotal && labelRanges(u).isNotEmpty()) {
+                    labelPending = true
+                }
+                continue
+            }
             amountLineCurrencies += currenciesIn(line)
-            if (NON_TOTAL_LABELS.any { u.contains(it) }) continue
+            if (hasNonTotal) { labelPending = false; continue }
             val labels = labelRanges(u)
+            val matches = AMOUNT.findAll(line).toList()
+            val labeledIdxs = mutableSetOf<Int>()
+            var lineHadLabel = false
             if (labels.isNotEmpty()) {
                 // Every label names the amount that follows it ("PAGASTE
                 // 15,00", "TOTAL 43,20") — a line may carry several
                 // labeled totals ("TOTAL 39,49 USD TOTAL 42,00 EUR") and
                 // ALL are collected; conflicting ones resolve to UNKNOWN.
-                val matches = AMOUNT.findAll(line).toList()
-                val labeledIdxs = mutableSetOf<Int>()
+                labelPending = false
                 for (labelRange in labels) {
                     val labeled = matches.withIndex().firstOrNull {
                         it.value.range.first >= labelRange.last + 1
                     } ?: continue
                     labeledIdxs += labeled.index
-                    toCents(
-                        labeled.value.groupValues[1],
-                        labeled.value.groupValues[2]
-                    )?.let { cents ->
-                        labeledAmounts += cents to currenciesAroundAmount(
-                            line, matches, labeled.index, labelRange.last + 1
-                        )
-                    }
                 }
-                // A currency attached to a NON-labeled amount belongs to
-                // that other figure ("TOTAL 39,49 SALDO 1500,00 €" → the
-                // € is the balance's): it is conflicting context, not
-                // inferable evidence for the total.
-                matches.forEachIndexed { i, _ ->
-                    if (i !in labeledIdxs) {
+                lineHadLabel = labeledIdxs.isNotEmpty()
+            } else if (labelPending) {
+                // The label sat on the previous line: its amount is the
+                // first figure here. Repeated matching lines ("TARJETA
+                // 39,49" echoing "TOTAL 39,49") stay consistent — equal
+                // values never conflict, different ones resolve to
+                // UNKNOWN.
+                labeledIdxs += 0
+                labelPending = false
+                lineHadLabel = true
+            }
+            // A masked amount ("******5,00EUR" — terminal emphasis on
+            // the amount due) is labeled evidence on its own.
+            for ((i, m) in matches.withIndex()) {
+                if (i !in labeledIdxs &&
+                    line.substring(0, m.range.first).trimEnd().endsWith("*")
+                ) {
+                    labeledIdxs += i
+                    lineHadLabel = true
+                }
+            }
+            for (i in labeledIdxs) {
+                toCents(
+                    matches[i].groupValues[1],
+                    matches[i].groupValues[2]
+                )?.let { cents ->
+                    labeledAmounts += cents to currenciesAroundAmount(
+                        line, matches, i, 0
+                    )
+                }
+            }
+            // A currency attached to a NON-labeled amount ON A LABELED
+            // LINE belongs to that other figure ("TOTAL 39,49 SALDO
+            // 1500,00 €" → the € is the balance's): it is conflicting
+            // context, not inferable evidence for the total. Currencies
+            // on fully unlabeled lines stay context — a single one is
+            // inferred ("PAGADO CON TARJETA 39,49 €").
+            matches.forEachIndexed { i, _ ->
+                if (i !in labeledIdxs) {
+                    unlabeledAmounts += amounts[i]
+                    if (lineHadLabel) {
                         boundElsewhereCurrencies += currenciesAroundAmount(
                             line, matches, i, 0
                         )
                     }
                 }
-            } else {
-                unlabeledAmounts += amounts
             }
         }
         // Multiple labeled totals with DIFFERENT values are conflicting
