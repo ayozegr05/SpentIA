@@ -5,7 +5,6 @@ import com.spentia.app.tickets.TicketParser
 import com.spentia.app.tickets.TicketField
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -214,9 +213,9 @@ class ScanBenchActivity : ComponentActivity() {
     private suspend fun decodeBitmap(uri: Uri): Bitmap? =
         withContext(Dispatchers.IO) {
             runCatching {
-                contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it)
-                }
+                com.spentia.app.ui.dashboard.decodeOrientedBitmap(
+                    this@ScanBenchActivity, uri
+                )
             }.getOrNull()
         }
 
