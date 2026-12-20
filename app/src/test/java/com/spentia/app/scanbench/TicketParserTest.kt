@@ -634,6 +634,32 @@ class TicketParserTest {
     }
 
     @Test
+    fun `multi word merchant outranks a single clean word`() {
+        // OCR order is not visual order: a lone clean word surfacing
+        // first must lose to the more credible multi-word name.
+        val p = TicketParser.parse(
+            "KIOSKO" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+    }
+
+    @Test
+    fun `ocr mangled legend loses to a clean name`() {
+        // Digit noise and case-breaks mark an OCR-garbled line that
+        // survives the reject lists; a clean name still scores higher.
+        val p = TicketParser.parse(
+            "C0MPROBANTE ERR0R" + NL +
+                "PANADERIA DEL SUR" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("PANADERIA DEL SUR", p.merchant.value)
+    }
+
+    @Test
     fun `pending label still pairs with the immediate next line`() {
         // Regression guard: the valid split case keeps working.
         val p = TicketParser.parse(

@@ -46,7 +46,7 @@ object TicketParser {
         "ENTIDAD", "TERMINAL", "PERIODO", "LOTE", "REFERENCIA",
         "APROBAD", "DENEGAD", "FECHA", "HORA", "TICKET", "FACTURA",
         // Account/bank metadata fields on terminal receipts.
-        "BANCO", "BANK", "IBAN", "SWIFT"
+        "BANCO", "BANK", "IBAN", "SWIFT", "VERIF", "DISPOSITIV"
     )
 
     /**
@@ -56,7 +56,7 @@ object TicketParser {
      */
     private val MERCHANT_REJECT_WORDS = listOf(
         "CCA", "CCC", "BIC", "PIN", "AID", "ARC", "IAC",
-        "TVR", "TSI", "NIF", "CIF", "FIRMA"
+        "TVR", "TSI", "NIF", "CIF", "FIRMA", "COMERCIO"
     )
 
     /**
@@ -74,6 +74,27 @@ object TicketParser {
 
     private fun containsWord(u: String, w: String): Boolean =
         Regex("""\b""" + Regex.escape(w) + """\b""").containsMatchIn(u)
+
+    /**
+     * How credible a surviving line is as a business name. Real names
+     * are multi-word and consistently cased; OCR-mangled legends show
+     * mid-token case breaks ("DISPOsITIV") and dots joining
+     * multi-letter fragments ("VERIF.EN").
+     */
+    private fun merchantScore(l: String): Int {
+        var score = 0
+        for (tok in l.split(Regex("""\s+"""))) {
+            if (tok.count { it.isLetter() } >= 2) score += 2
+            if (tok.zipWithNext().any { (a, b) -> a.isLowerCase() && b.isUpperCase() }) {
+                score -= 5
+            }
+            if (Regex("""[A-Za-z]{2,}\.[A-Za-z]{2,}""").containsMatchIn(tok)) {
+                score -= 5
+            }
+            if (tok.any { it.isDigit() }) score -= 3
+        }
+        return score
+    }
 
     /**
      * Lines that carry an amount but never name the amount due: subtotal,
@@ -246,20 +267,25 @@ object TicketParser {
         // The merchant is a first-lines heuristic, not verified text —
         // it is marked INFERRED so the review dialog flags it as a
         // guess the user should check. Receipt boilerplate, card/EMV
-        // data and masked or amount-bearing lines are rejected.
-        val merchant = lines.take(8).firstOrNull { l ->
-            val u = stripAccents(l.uppercase())
-            val letters = l.count { it.isLetter() }
-            letters >= 3 &&
-                l.count { it.isDigit() } <= letters &&
-                !l.contains('*') &&
-                !AMOUNT.containsMatchIn(l) &&
-                !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
-                !TOTAL_LINES.any { u.contains(it) } &&
-                MERCHANT_REJECT.none { u.contains(it) } &&
-                MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
-                ISSUER_WORDS.none { containsWord(u, it) }
-        }
+        // data and masked or amount-bearing lines are rejected, and
+        // among the survivors the most NAME-LIKE line wins — OCR
+        // reorders blocks, so a mangled footer legend can surface
+        // before the real name.
+        val merchant = lines.take(8)
+            .filter { l ->
+                val u = stripAccents(l.uppercase())
+                val letters = l.count { it.isLetter() }
+                letters >= 3 &&
+                    l.count { it.isDigit() } <= letters &&
+                    !l.contains('*') &&
+                    !AMOUNT.containsMatchIn(l) &&
+                    !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
+                    !TOTAL_LINES.any { u.contains(it) } &&
+                    MERCHANT_REJECT.none { u.contains(it) } &&
+                    MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
+                    ISSUER_WORDS.none { containsWord(u, it) }
+            }
+            .maxByOrNull { merchantScore(it) }
         val merchantField =
             merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
 
