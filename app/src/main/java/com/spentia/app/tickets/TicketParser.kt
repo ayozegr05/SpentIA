@@ -11,12 +11,20 @@ object TicketParser {
     private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
     // The optional year must not be followed by ':' — a clock sitting
     // next to a month name ("27 nov 16:02") is a time, not year 16.
+    // The token is captured whole ("20266", "202x") so malformed years
+    // can be rejected instead of silently dropped.
     private val DATE_TEXT = Regex(
         """\b(\d{1,2})\s+(?:DE\s+)?""" +
             """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
             """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
             """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
-            """(?:\s+(?:DE(?:L)?\s+)?(\d{2,4})(?!\s*:))?\b"""
+            """(?:\s+(?:DE(?:L)?\s+)?(\d+[A-Z0-9]*)(?![\dA-Z])(?!\s*:))?\b"""
+    )
+    /** A numeric date-ish token whose year run could not be validated
+     *  ("27/11/20266"). Once present, the line is poisoned — the short
+     *  pattern must not reinterpret "27/11" as a fresh date. */
+    private val NUMERIC_DATE_YEAR_RUN = Regex(
+        """\b\d{1,2}[/.-]\d{1,2}[/.-](\d+[A-Z0-9]*)\b"""
     )
     private val MONTHS = mapOf(
         "ENE" to 1, "FEB" to 2, "MAR" to 3, "ABR" to 4, "MAY" to 5,
@@ -549,9 +557,26 @@ object TicketParser {
                 if (date != null) { dateInferred = inferred; dateLineIdx = idx; break }
             }
             if (date == null) {
+                // A numeric date-ish token that failed the full-date
+                // check ("27/11/20266") poisons the line — re-reading
+                // "27/11" as a short date would silently reinterpret a
+                // malformed year.
+                if (NUMERIC_DATE_YEAR_RUN.containsMatchIn(u)) continue
+                var malformedYear = false
                 for (m in DATE_TEXT.findAll(u)) {
                     val mon = MONTHS[m.groupValues[2].take(3)] ?: continue
                     val yearText = m.groupValues[3]
+                    // A year token must be exactly 2 or 4 digits —
+                    // anything else ("20266", "202x", "824") is OCR
+                    // noise: the date stays UNKNOWN for manual review
+                    // rather than falling back to the current year.
+                    if (yearText.isNotEmpty() &&
+                        !(yearText.all { it.isDigit() } &&
+                            (yearText.length == 2 || yearText.length == 4))
+                    ) {
+                        malformedYear = true
+                        break
+                    }
                     var y = yearText.takeIf { it.isNotEmpty() }?.toInt()
                     val inferred = y == null || y <= 99
                     if (y != null && y <= 99) {
@@ -568,6 +593,7 @@ object TicketParser {
                         break
                     }
                 }
+                if (malformedYear) continue
             }
             if (date == null) {
                 for (m in DATE_SHORT.findAll(line)) {

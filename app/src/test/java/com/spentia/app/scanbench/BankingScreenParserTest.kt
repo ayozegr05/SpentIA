@@ -235,10 +235,15 @@ class BankingScreenParserTest {
     }
 
     @Test
-    fun `junk explicit years stay unknown`() {
-        // A 3- or pre-1900 4-digit "year" next to a month is OCR noise,
-        // not a historical date.
-        for (line in listOf("27 nov 1602", "27 nov 824")) {
+    fun `malformed explicit years stay unknown`() {
+        // Codex review: a malformed year token must never be dropped
+        // silently (current-year inference) nor reinterpreted through
+        // the short-date fallback — the date stays UNKNOWN for manual
+        // review.
+        for (line in listOf(
+            "27 nov 20266", "27 nov 202x", "27/11/20266",
+            "27 nov 1602", "27 nov 824", "27/11/0824"
+        )) {
             val p = TicketDocument.parse(
                 "Has recibido 118,50 € de Remitente X\n" +
                     "$line\n" +
@@ -249,11 +254,36 @@ class BankingScreenParserTest {
             )
             assertTrue("line=$line", p.date.isUnknown)
         }
-        // A numeric date with a garbage year still yields its real
-        // day/month — the year is then honestly INFERRED, never 0824.
-        val p = TicketDocument.parse(
+    }
+
+    @Test
+    fun `legitimate year forms are preserved`() {
+        // Explicit historical year: VALUE, no inference.
+        var p = TicketDocument.parse(
             "Has recibido 118,50 € de Remitente X\n" +
-                "27/11/0824\n" +
+                "27 nov 2016\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 118,50 €",
+            today = today
+        )
+        assertEquals("2016-11-27", p.date.value)
+        assertFalse(p.date.inferred)
+        // Genuinely absent year: honest inference to the current year.
+        p = TicketDocument.parse(
+            "Has recibido 118,50 € de Remitente X\n" +
+                "27 nov\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 118,50 €",
+            today = today
+        )
+        assertEquals("2026-11-27", p.date.value)
+        assertTrue(p.date.inferred)
+        // A word after the month is not a malformed year.
+        p = TicketDocument.parse(
+            "Has recibido 118,50 € de Remitente X\n" +
+                "27 nov completada\n" +
                 "Remitente Ana Lopez\n" +
                 "Bizum\n" +
                 "Total 118,50 €",
