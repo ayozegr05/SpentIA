@@ -85,7 +85,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.InstallmentEntity
-import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import com.spentia.app.tickets.TicketExtraction
+import com.spentia.app.tickets.TicketRoute
 import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.MonthlyBarChart
@@ -115,8 +116,6 @@ fun DashboardScreen(
     onAddExpenseOpened: () -> Unit = {},
     sharedImages: List<Pair<Uri, Uri>>? = null,
     onSharedImageConsumed: () -> Unit = {},
-    sharedPendingConsent: List<Uri>? = null,
-    onSharedConsentAnswer: (Boolean) -> Unit = {},
     pendingMonthOffset: Long? = null,
     onMonthOffsetConsumed: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel()
@@ -193,9 +192,14 @@ fun DashboardScreen(
     }
 
     var showTicketChooser by remember { mutableStateOf(false) }
-    var showScanConsent by remember { mutableStateOf(false) }
+    var showImproveConsent by remember { mutableStateOf(false) }
     var scanningTicket by remember { mutableStateOf(false) }
-    var scannedAnalysis by remember { mutableStateOf<TicketAnalysis?>(null) }
+    // El borrador editable de revisión vive en la sesión, no en el
+    // `remember` del diálogo: sobrevive a que el diálogo se cierre y
+    // recree (re-análisis en nube, aviso de consentimiento, revocación).
+    val scanSession = remember {
+        TicketScanSession { e -> TicketDraft(e, state.categoryList) }
+    }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var scannedSourceUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -215,36 +219,74 @@ fun DashboardScreen(
     }
 
     fun processTicketImage(uri: Uri) {
-        // Segunda puerta: si el consentimiento se revocó entre la
-        // entrada y este punto, nada se lee ni se envía.
-        if (!viewModel.ticketScanConsent.value) return
+        // LOCAL-FIRST: todo ticket se lee primero en el dispositivo.
+        // La nube solo se usa si el usuario la pide expresamente desde
+        // el diálogo de revisión (reanalyzeWithCloud).
         scanJob = scope.launch {
             scanningTicket = true
             val base64 = encodeTicketImage(context, uri)
+            scanSession.onEncoded(base64)
             // La copia en cache ya no hace falta: se borra al instante.
             deleteCachedCopy(uri)
-            // Revocación durante la codificación: no se llama a Gemini.
-            if (!viewModel.ticketScanConsent.value) {
-                scanningTicket = false
-                return@launch
-            }
             val result = base64?.let { viewModel.analyzeTicket(it, "image/jpeg") }
             scanningTicket = false
-            // Revocación mientras la llamada ya enviada volvía: la
-            // petición no se puede retirar, pero el resultado se
-            // descarta (no se muestra el diálogo de confirmación).
-            if (!viewModel.ticketScanConsent.value) return@launch
-            result?.onSuccess { scannedAnalysis = it }
+            result?.onSuccess { scanSession.onLocalResult(it) }
                 ?.onFailure {
-                    if (it !is TicketScanNotConsented) {
-                        Toast.makeText(
-                            context,
-                            "No se pudo analizar el ticket: ${it.localizedMessage}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    Toast.makeText(
+                        context,
+                        "No se pudo analizar el ticket: ${it.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } ?: Toast.makeText(context, "No se pudo leer la imagen", Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * Elección explícita del usuario: re-analizar el MISMO ticket por
+     * la ruta nube. Sin consentimiento se pide primero — la petición
+     * solo sale si se acepta en el aviso. La respuesta de Gemini es
+     * una SUGERENCIA que el usuario aplica o descarta expresamente;
+     * el borrador con sus ediciones no se toca. Si la nube falla, se
+     * vuelve a la extracción local ya mostrada.
+     */
+    fun runCloudReanalysis(base64: String) {
+        scanSession.beginCloudReanalysis()
+        scanJob = scope.launch {
+            scanningTicket = true
+            val result = viewModel.analyzeTicket(
+                base64, "image/jpeg", preferCloud = true
+            )
+            scanningTicket = false
+            // Revocación mientras la llamada cloud ya enviada volvía:
+            // la petición no se puede retirar, pero el resultado se
+            // descarta.
+            val extraction = result.getOrNull()
+            if (extraction != null &&
+                extraction.route == TicketRoute.CLOUD_GEMINI &&
+                !viewModel.ticketScanConsent.value
+            ) {
+                scanSession.onConsentRevoked()
+                return@launch
+            }
+            result.onSuccess { scanSession.onCloudResult(it) }
+                .onFailure {
+                    scanSession.onCloudFailure()
+                    Toast.makeText(
+                        context,
+                        "No se pudo analizar en la nube: ${it.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+        }
+    }
+
+    fun reanalyzeWithCloud() {
+        val b64 = scanSession.base64 ?: return
+        if (!viewModel.ticketScanConsent.value) {
+            showImproveConsent = true
+            return
+        }
+        runCloudReanalysis(b64)
     }
 
     // Imagen compartida a la app desde otra app (p.ej. captura de un
@@ -258,10 +300,11 @@ fun DashboardScreen(
     }
 
     // Cola de imágenes a escanear (multi-selección de galería): se
-    // confirman una a una en orden. `ScanQueue` aplica la puerta de
-    // consentimiento — revocar la vacía.
+    // confirman una a una en orden. La ruta local/nube se decide por
+    // elemento al analizar — revocar el consentimiento vacía la cola
+    // desde el LaunchedEffect de abajo.
     // Cada elemento: (imagen a analizar, original a mandar a papelera).
-    val scanQueue = remember { ScanQueue { viewModel.ticketScanConsent.value } }
+    val scanQueue = remember { ScanQueue() }
     var scanTotal by remember { mutableStateOf(0) }
     var scanIndex by remember { mutableStateOf(0) }
     var scanSaved by remember { mutableStateOf(0) }
@@ -355,12 +398,10 @@ fun DashboardScreen(
         scanTotal = 0
         scanSaved = 0
         scanTrashed = 0
+        scanSession.onReset()
     }
 
     fun enqueueImages(items: List<Pair<Uri, Uri>>) {
-        // Consentimiento revocado entre la selección y el encolado:
-        // ScanQueue devuelve null — las URIs se descartan y las copias
-        // temporales en caché (de imágenes compartidas) se borran.
         val first = scanQueue.enqueue(items) ?: run {
             items.forEach { deleteCachedCopy(it.first) }
             return
@@ -384,19 +425,23 @@ fun DashboardScreen(
         }
     }
 
-    // Revocación del consentimiento: se cancela el análisis en curso y
-    // se descarta la cola (las copias temporales en caché se borran).
-    // Una petición ya enviada a Gemini no se puede retirar — su
-    // respuesta se descarta en processTicketImage.
+    // Revocación del consentimiento de nube: se cancela el análisis en
+    // curso y se descarta la cola (las copias temporales en caché se
+    // borran). Una petición ya enviada a Gemini no se puede retirar —
+    // su respuesta se descarta en runCloudReanalysis. La revisión
+    // local con su borrador editado se restaura — revocar la nube no
+    // tira el trabajo manual del usuario.
     LaunchedEffect(ticketScanConsent) {
         if (!ticketScanConsent) {
             scanJob?.cancel()
             scanQueue.remaining.forEach { deleteCachedCopy(it.first) }
             scanQueue.clear()
-            scannedAnalysis = null
+            scanSession.onConsentRevoked()
             scannedSourceUri = null
             scanningTicket = false
-            finishScan()
+            scanTotal = 0
+            scanSaved = 0
+            scanTrashed = 0
         }
     }
 
@@ -440,8 +485,10 @@ fun DashboardScreen(
                         Icon(Icons.Default.Flight, contentDescription = "Viajes")
                     }
                     IconButton(onClick = {
-                        if (ticketScanConsent) showTicketChooser = true
-                        else showScanConsent = true
+                        // El escáner siempre arranca en local — la nube
+                        // es una elección explícita en el diálogo de
+                        // revisión ("Mejorar con IA"), nunca por defecto.
+                        showTicketChooser = true
                     }) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = "Escanear ticket")
                     }
@@ -787,20 +834,16 @@ fun DashboardScreen(
 
     // Aviso de consentimiento al primer uso del escáner (icono de
     // cámara) y para imágenes compartidas desde otra app.
-    if (showScanConsent) {
+    if (showImproveConsent) {
+        // El usuario pidió la nube sin consentimiento previo: solo
+        // aceptar aquí habilita la petición a Gemini.
         TicketConsentDialog(
             onAccept = {
                 viewModel.setTicketScanConsent(true)
-                showScanConsent = false
-                showTicketChooser = true
+                showImproveConsent = false
+                scanSession.base64?.let { runCloudReanalysis(it) }
             },
-            onReject = { showScanConsent = false }
-        )
-    }
-    if (sharedPendingConsent != null) {
-        TicketConsentDialog(
-            onAccept = { onSharedConsentAnswer(true) },
-            onReject = { onSharedConsentAnswer(false) }
+            onReject = { showImproveConsent = false }
         )
     }
 
@@ -932,23 +975,48 @@ fun DashboardScreen(
         if (sourceUri == null || !requestTrash(sourceUri)) advanceImageQueue()
     }
 
-    scannedAnalysis?.let { analysis ->
+    // Resultado de Gemini = sugerencia, nunca sobrescritura silenciosa:
+    // el usuario aplica (sustituye el borrador, con su consentimiento
+    // explícito) o descarta (su extracción local y sus ediciones quedan).
+    scanSession.suggestion?.let { sug ->
+        AlertDialog(
+            onDismissRequest = { scanSession.onDismissSuggestion() },
+            title = { Text("Gemini sugiere") },
+            text = { Text(cloudSuggestionSummary(sug, scanSession.draft)) },
+            confirmButton = {
+                TextButton(onClick = { scanSession.onApplySuggestion() }) {
+                    Text("Aplicar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { scanSession.onDismissSuggestion() }) {
+                    Text("Descartar")
+                }
+            }
+        )
+    }
+
+    val analysis = scanSession.displayed
+    val draft = scanSession.draft
+    if (analysis != null && draft != null) {
         TicketConfirmDialog(
-            analysis = analysis,
+            extraction = analysis,
+            draft = draft,
+            onImproveWithCloud = { reanalyzeWithCloud() },
             categories = state.categoryList,
             trips = state.trips,
             recurringMerchants = recurringMerchants,
             remainingCount = scanQueue.remaining.size,
             noteSuggestions = state.noteSuggestions,
             onDismiss = {
-                scannedAnalysis = null
+                scanSession.onDismissReview()
                 scannedSourceUri = null
                 advanceImageQueue()
             },
             onSave = { merchant, cents, currency, categoryId, timestamp, source, installmentNo, chargeDay, type, note, tripId, tripManual ->
                 val imageUri = scannedSourceUri
                 scannedSourceUri = null
-                scannedAnalysis = null
+                scanSession.onDismissReview()
                 scope.launch {
                     if (viewModel.isDuplicateExpense(merchant, cents, timestamp, currency)) {
                         pendingDupImageUri = imageUri
@@ -1017,5 +1085,69 @@ private fun MonthNavigator(
         IconButton(onClick = onNext, enabled = canGoForward) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
         }
+    }
+}
+
+/**
+ * Resumen de campos extraídos por Gemini para el aviso de sugerencia:
+ * solo los valores que el modelo devolvió, tal cual — el usuario decide
+ * si los aplica sobre su borrador.
+ */
+private fun cloudSuggestionSummary(
+    e: TicketExtraction,
+    draft: TicketDraft?
+): String {
+    val t = e.ticket
+    val parts = mutableListOf<String>()
+    // Every suggested field states what it replaces — the user knows
+    // exactly which edits apply before accepting.
+    fun line(label: String, value: String, current: String?) {
+        parts += if (current.isNullOrBlank()) {
+            "$label: $value"
+        } else {
+            "$label: $value  (reemplaza \"$current\")"
+        }
+    }
+    t.merchant.value?.let { line("Comercio", it, draft?.merchant) }
+    // Amount+currency is a linked pair: Apply swaps them only
+    // TOGETHER and only when the suggested currency normalizes to a
+    // supported one — the preview must match the apply path exactly.
+    val sugCents = t.totalCents.value
+    val sugCurrency = t.currency.value?.let { normalizeTicketCurrency(it) }
+    if (sugCents != null && sugCurrency != null) {
+        val amount = String.format(
+            java.util.Locale("es", "ES"), "%.2f", sugCents / 100.0)
+        val current = draft?.amountText?.takeIf { it.isNotBlank() }
+            ?.let { it + (draft.currency?.let { c -> " $c" } ?: "") }
+        line("Importe", "$amount $sugCurrency", current)
+    }
+    t.direction.value?.let { dir ->
+        line("Tipo", if (dir.equals("INCOME", true)) "Ingreso" else "Gasto",
+            draft?.type?.let { if (it == ExpenseType.INCOME) "Ingreso" else "Gasto" })
+    }
+    t.date.value?.let { parts += "Fecha: $it" }
+    t.time.value?.let { parts += "Hora: $it" }
+    t.category.value?.let { line("Categoría", it, draft?.selectedCategory?.name) }
+    // Método EFECTIVO tras aplicar: un pago a plazos fuerza PayPal
+    // aunque payMethod sugiera otra cosa — mismo cálculo que el apply.
+    val effSrc = effectiveSuggestedSource(t)
+    effSrc?.let { src ->
+        line("Pago", sourceLabel(src), draft?.source?.let { sourceLabel(it) })
+    }
+    // Plazos EFECTIVOS: explícito gana; un cambio a fuente no-PayPal
+    // los desactiva — el aviso muestra el resultado real de Aplicar.
+    val effInst = effectiveSuggestedInstallment(t, draft?.installmentOn ?: false)
+    if (t.installment.value != null || effInst != draft?.installmentOn) {
+        line(
+            "Plazos",
+            if (effInst) "Sí" else "No",
+            draft?.installmentOn?.let { if (it) "Sí" else "No" }
+        )
+    }
+    return if (parts.isEmpty()) {
+        "Gemini no extrajo campos. Tu borrador no cambiará."
+    } else {
+        parts.joinToString("\n") +
+            "\n\nSustituirá solo los campos listados; tu nota, viaje y demás ediciones se conservan."
     }
 }

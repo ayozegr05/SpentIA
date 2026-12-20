@@ -1,5 +1,8 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketField
+import com.spentia.app.tickets.TicketParser
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,7 +38,7 @@ class TicketScorerTest {
                 "c", "x",
                 ExpectedFields(merchant = "MERCADONA")
             ),
-            ParsedTicket(merchant = BenchField.of("MERCADNOA"))
+            ParsedTicket(merchant = TicketField.of("MERCADNOA"))
         )
         assertEquals(FieldOutcome.APPROX, field(res, "merchant").outcome)
     }
@@ -44,7 +47,7 @@ class TicketScorerTest {
     fun `exact normalized merchant is a hit`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(merchant = "Mercadona S.A.")),
-            ParsedTicket(merchant = BenchField.of("MERCADONA S.A."))
+            ParsedTicket(merchant = TicketField.of("MERCADONA S.A."))
         )
         assertEquals(FieldOutcome.HIT, field(res, "merchant").outcome)
     }
@@ -53,7 +56,7 @@ class TicketScorerTest {
     fun `expected null plus unknown is correct abstention`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(date = null)),
-            ParsedTicket(date = BenchField.unknown())
+            ParsedTicket(date = TicketField.unknown())
         )
         assertEquals(FieldOutcome.CORRECT_UNKNOWN, field(res, "date").outcome)
     }
@@ -62,7 +65,7 @@ class TicketScorerTest {
     fun `expected null plus value is unsupported`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = null)),
-            ParsedTicket(totalCents = BenchField.of(100L))
+            ParsedTicket(totalCents = TicketField.of(100L))
         )
         assertEquals(FieldOutcome.UNSUPPORTED, field(res, "totalCents").outcome)
     }
@@ -71,7 +74,7 @@ class TicketScorerTest {
     fun `expected null plus inferred is reported as inferred`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = null)),
-            ParsedTicket(totalCents = BenchField.inferred(340L))
+            ParsedTicket(totalCents = TicketField.inferred(340L))
         )
         val f = field(res, "totalCents")
         assertEquals(FieldOutcome.INFERRED, f.outcome)
@@ -82,7 +85,7 @@ class TicketScorerTest {
     fun `expected value plus unknown is missed extraction`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 4320L)),
-            ParsedTicket(totalCents = BenchField.unknown())
+            ParsedTicket(totalCents = TicketField.unknown())
         )
         assertEquals(FieldOutcome.MISS, field(res, "totalCents").outcome)
     }
@@ -91,7 +94,7 @@ class TicketScorerTest {
     fun `expected value plus wrong actual is incorrect extraction`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 4320L)),
-            ParsedTicket(totalCents = BenchField.of(1000L))
+            ParsedTicket(totalCents = TicketField.of(1000L))
         )
         assertEquals(FieldOutcome.WRONG_VALUE, field(res, "totalCents").outcome)
     }
@@ -100,7 +103,7 @@ class TicketScorerTest {
     fun `inferred correct value hits but tallies separately`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 340L)),
-            ParsedTicket(totalCents = BenchField.inferred(340L))
+            ParsedTicket(totalCents = TicketField.inferred(340L))
         )
         val f = field(res, "totalCents")
         assertEquals(FieldOutcome.HIT, f.outcome)
@@ -114,7 +117,7 @@ class TicketScorerTest {
     fun `inferred wrong value stays an error`() {
         val res = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 340L)),
-            ParsedTicket(totalCents = BenchField.inferred(999L))
+            ParsedTicket(totalCents = TicketField.inferred(999L))
         )
         val f = field(res, "totalCents")
         assertEquals(FieldOutcome.WRONG_VALUE, f.outcome)
@@ -127,7 +130,7 @@ class TicketScorerTest {
     fun `unprocessed cases do not pollute field stats`() {
         val completed = TicketScorer.scoreCase(
             BenchCase("c", "x", ExpectedFields(totalCents = 100L)),
-            ParsedTicket(totalCents = BenchField.of(100L))
+            ParsedTicket(totalCents = TicketField.of(100L))
         )
         val skipped = TicketScorer.unprocessed(
             "nano_case", CaseStatus.UNAVAILABLE, "UNAVAILABLE"

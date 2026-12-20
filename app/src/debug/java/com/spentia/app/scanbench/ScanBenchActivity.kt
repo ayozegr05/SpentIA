@@ -1,7 +1,10 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketParser
+import com.spentia.app.tickets.TicketField
+
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -210,9 +213,9 @@ class ScanBenchActivity : ComponentActivity() {
     private suspend fun decodeBitmap(uri: Uri): Bitmap? =
         withContext(Dispatchers.IO) {
             runCatching {
-                contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it)
-                }
+                com.spentia.app.ui.dashboard.decodeOrientedBitmap(
+                    this@ScanBenchActivity, uri
+                )
             }.getOrNull()
         }
 
@@ -271,7 +274,7 @@ class ScanBenchActivity : ComponentActivity() {
     private fun printSideBySide(
         append: (String) -> Unit, ocr: ParsedTicket, nano: ParsedTicket?
     ) {
-        fun <T> row(name: String, a: BenchField<T>, b: BenchField<T>?) {
+        fun <T> row(name: String, a: TicketField<T>, b: TicketField<T>?) {
             append(
                 "  $name: ocr=${TicketScorer.formatField(a)} | nano=" +
                     (b?.let { TicketScorer.formatField(it) } ?: "n/a")

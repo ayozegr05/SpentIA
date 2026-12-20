@@ -4,16 +4,18 @@ import android.content.Intent
 import android.net.Uri
 import androidx.room.Room
 import com.spentia.app.core.ScanQueue
-import com.spentia.app.core.SharedImageGate
 import com.spentia.app.core.sharedImageUris
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
-import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.data.repository.TripRepository
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketExtraction
+import com.spentia.app.tickets.TicketField
+import com.spentia.app.tickets.TicketRoute
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,14 +27,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Consent gate for the ticket scanner. All image routes (camera,
- * gallery multi-pick, ACTION_SEND/SEND_MULTIPLE share) funnel through
- * `DashboardViewModel.analyzeTicket`, so a fake analyzer that counts
- * invocations proves zero calls happen without consent — no real
+ * Route selection for the ticket scanner — LOCAL-FIRST.
+ * `ticketScanConsent` is a cloud opt-in only: every scan starts
+ * on-device (ML Kit + deterministic parser), and the cloud is used
+ * solely when the user explicitly asks for it on that analysis
+ * (`preferCloud`) AND consent is granted. Persisted consent alone
+ * never routes an image out. Fake extractors count invocations to
+ * prove no cloud call happens without an explicit request — no real
  * tickets, no network, no credentials. Fully synthetic.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -41,7 +45,8 @@ class TicketConsentTest {
     private lateinit var db: SpentIADatabase
     private lateinit var settings: SettingsRepository
     private lateinit var vm: DashboardViewModel
-    private val analyzerCalls = AtomicInteger(0)
+    private val localCalls = AtomicInteger(0)
+    private val cloudCalls = AtomicInteger(0)
 
     @Before
     fun setUp() {
@@ -59,10 +64,26 @@ class TicketConsentTest {
         )
         // Aislamiento: cada test arranca SIN consentimiento.
         settings.setTicketScanConsent(false)
-        analyzerCalls.set(0)
-        vm.ticketAnalyzer = { _, _, _ ->
-            analyzerCalls.incrementAndGet()
-            Result.success(TicketAnalysis(merchant = "FakeMart", total = 1.0))
+        localCalls.set(0)
+        cloudCalls.set(0)
+        vm.localTicketExtractor = { _, _, _ ->
+            localCalls.incrementAndGet()
+            Result.success(
+                TicketExtraction(
+                    TicketRoute.LOCAL_OCR,
+                    ParsedTicket(merchant = TicketField.of("LocalMart"))
+                )
+            )
+        }
+        vm.cloudTicketExtractor = { _, _, _ ->
+            cloudCalls.incrementAndGet()
+            Result.success(
+                TicketExtraction(
+                    TicketRoute.CLOUD_GEMINI,
+                    ParsedTicket(merchant = TicketField.of("CloudMart")),
+                    modelUsed = "fake-model"
+                )
+            )
         }
     }
 
@@ -74,35 +95,47 @@ class TicketConsentTest {
     }
 
     @Test
-    fun `sin consentimiento el analizador nunca es llamado`() = runBlocking {
+    fun `sin consentimiento se usa la ruta local y la nube nunca es llamada`() = runBlocking {
         assertFalse(settings.ticketScanConsent.value)
-        val result = vm.analyzeTicket("QUJD", "image/jpeg")
-        assertTrue(result.exceptionOrNull() is TicketScanNotConsented)
-        assertEquals(0, analyzerCalls.get())
-    }
-
-    @Test
-    fun `aceptar habilita el analisis`() = runBlocking {
-        vm.setTicketScanConsent(true)
         val result = vm.analyzeTicket("QUJD", "image/jpeg")
         assertTrue(result.isSuccess)
-        assertEquals("FakeMart", result.getOrNull()?.merchant)
-        assertEquals(1, analyzerCalls.get())
+        assertEquals(TicketRoute.LOCAL_OCR, result.getOrNull()?.route)
+        assertEquals("LocalMart", result.getOrNull()?.ticket?.merchant?.value)
+        assertEquals(1, localCalls.get())
+        assertEquals(0, cloudCalls.get())
     }
 
     @Test
-    fun `rechazar no deja el consentimiento activado`() {
-        // Rechazar el aviso = no escribir nada: el consentimiento sigue
-        // desactivado (default) y el gate sigue bloqueando.
+    fun `la ruta local es el default aunque el consentimiento esté concedido`() = runBlocking {
+        // Consent persistido ≠ auto-nube: un análisis normal sigue
+        // saliendo por local.
+        vm.setTicketScanConsent(true)
+        val result = vm.analyzeTicket("QUJD", "image/jpeg")
+        assertEquals(TicketRoute.LOCAL_OCR, result.getOrNull()?.route)
+        assertEquals(1, localCalls.get())
+        assertEquals(0, cloudCalls.get())
+    }
+
+    @Test
+    fun `la nube solo entra con elección explícita y consentimiento`() = runBlocking {
+        vm.setTicketScanConsent(true)
+        val result = vm.analyzeTicket("QUJD", "image/jpeg", preferCloud = true)
+        assertTrue(result.isSuccess)
+        assertEquals(TicketRoute.CLOUD_GEMINI, result.getOrNull()?.route)
+        assertEquals("CloudMart", result.getOrNull()?.ticket?.merchant?.value)
+        assertEquals("fake-model", result.getOrNull()?.modelUsed)
+        assertEquals(1, cloudCalls.get())
+        assertEquals(0, localCalls.get())
+    }
+
+    @Test
+    fun `pedir la nube sin consentimiento cae a local — nunca hay egress`() = runBlocking {
         assertFalse(settings.ticketScanConsent.value)
-        assertFalse(vm.ticketScanConsent.value)
-        runBlocking {
-            assertTrue(
-                vm.analyzeTicket("QUJD", "image/jpeg")
-                    .exceptionOrNull() is TicketScanNotConsented
-            )
-        }
-        assertEquals(0, analyzerCalls.get())
+        val result = vm.analyzeTicket("QUJD", "image/jpeg", preferCloud = true)
+        assertTrue(result.isSuccess)
+        assertEquals(TicketRoute.LOCAL_OCR, result.getOrNull()?.route)
+        assertEquals(1, localCalls.get())
+        assertEquals(0, cloudCalls.get())
     }
 
     @Test
@@ -117,58 +150,55 @@ class TicketConsentTest {
     }
 
     @Test
-    fun `revocar durante la cola impide procesar el siguiente elemento`() {
-        // Cola REAL (la misma clase que usa DashboardScreen): 3 imágenes,
-        // la primera se procesa con consentimiento; al revocar a media
-        // cola el siguiente elemento no sale ni llega al analizador.
-        val uriA = Uri.parse("content://test/img/a")
-        val uriB = Uri.parse("content://test/img/b")
-        val uriC = Uri.parse("content://test/img/c")
-        val queue = ScanQueue { settings.ticketScanConsent.value }
-
+    fun `revocar a mitad de uso impide cualquier llamada a la nube`() = runBlocking {
+        // Con consentimiento + petición explícita va a la nube; al
+        // revocar, la MISMA petición explícita cae a la ruta local —
+        // el consentimiento se evalúa en cada llamada.
         vm.setTicketScanConsent(true)
-        val first = queue.enqueue(listOf(uriA to uriA, uriB to uriB, uriC to uriC))
-        assertEquals(uriA, first?.first)
-        runBlocking { vm.analyzeTicket("QUJD", "image/jpeg") }
-        assertEquals(1, analyzerCalls.get())
+        assertEquals(
+            TicketRoute.CLOUD_GEMINI,
+            vm.analyzeTicket("QUJD", "image/jpeg", preferCloud = true)
+                .getOrNull()?.route
+        )
+        assertEquals(1, cloudCalls.get())
 
-        // Revocación con dos elementos pendientes.
         vm.setTicketScanConsent(false)
-        assertNull(queue.advance())
-        assertTrue(queue.remaining.isEmpty())
-        assertNull(queue.advance())
-        assertEquals(1, analyzerCalls.get())
+        assertEquals(
+            TicketRoute.LOCAL_OCR,
+            vm.analyzeTicket("QUJD", "image/jpeg", preferCloud = true)
+                .getOrNull()?.route
+        )
+        assertEquals(1, cloudCalls.get())
+        assertEquals(1, localCalls.get())
     }
 
     @Test
-    fun `la cola respeta el consentimiento al encolar`() {
-        val uri = Uri.parse("content://test/img/1")
-        val queue = ScanQueue { settings.ticketScanConsent.value }
-        assertNull(queue.enqueue(listOf(uri to uri)))
-        assertTrue(queue.remaining.isEmpty())
+    fun `la cola procesa siempre y respeta el orden`() {
+        // Cola REAL (la misma clase que usa DashboardScreen): sin
+        // consentimiento también encola — la lectura en el dispositivo
+        // no envía nada.
+        val uri1 = Uri.parse("content://test/img/1")
+        val uri2 = Uri.parse("content://test/img/2")
+        val queue = ScanQueue()
+        assertEquals(uri1, queue.enqueue(listOf(uri1 to uri1, uri2 to uri2))?.first)
+        assertEquals(uri2, queue.advance()?.first)
+        assertNull(queue.advance())
     }
 
     @Test
-    fun `ACTION_SEND sin consentimiento retiene solo la referencia del URI`() {
-        // La extracción del intent solo lee extras; la importación (que
-        // lee/copia contenido) no se ejecuta sin consentimiento.
+    fun `ACTION_SEND extrae solo referencias — nunca abre el contenido`() {
+        // La extracción del intent solo lee extras; la importación que
+        // lee/copia contenido es un paso separado y siempre local.
         val uri = Uri.parse("content://other.app/photos/1")
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
         }
-        val sources = sharedImageUris(intent)
-        assertEquals(listOf(uri), sources)
-
-        val importCalls = AtomicInteger(0)
-        val gate = productionGate { importCalls.incrementAndGet() }
-        gate.onSharedImages(sources)
-        assertEquals(0, importCalls.get())
-        assertEquals(listOf(uri), gate.pendingConsent)
+        assertEquals(listOf(uri), sharedImageUris(intent))
     }
 
     @Test
-    fun `ACTION_SEND_MULTIPLE sin consentimiento no importa ninguna imagen`() {
+    fun `ACTION_SEND_MULTIPLE extrae todas las referencias`() {
         val uris = arrayListOf(
             Uri.parse("content://other.app/photos/1"),
             Uri.parse("content://other.app/photos/2")
@@ -177,77 +207,6 @@ class TicketConsentTest {
             type = "image/*"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         }
-        val sources = sharedImageUris(intent)
-        assertEquals(2, sources.size)
-
-        val importCalls = AtomicInteger(0)
-        val gate = productionGate { importCalls.incrementAndGet() }
-        gate.onSharedImages(sources)
-        assertEquals(0, importCalls.get())
-        assertEquals(sources, gate.pendingConsent)
-    }
-
-    /**
-     * Gate cableado EXACTAMENTE como en MainActivity: consent y
-     * grantConsent van contra el SettingsRepository real. Así el test
-     * ejercita el callback de producción completo (persistir →
-     * importar), no una simulación.
-     */
-    private fun productionGate(import: (List<Uri>) -> Unit) = SharedImageGate(
-        consent = { settings.ticketScanConsent.value },
-        grantConsent = { settings.setTicketScanConsent(true) },
-        import = import
-    )
-
-    @Test
-    fun `aceptar tras compartir persiste consentimiento e importa`() {
-        val captured = mutableListOf<List<Uri>>()
-        val gate = productionGate { captured += it }
-        val uris = listOf(Uri.parse("content://other.app/photos/1"))
-
-        gate.onSharedImages(uris)
-        assertEquals(0, captured.size)
-        assertFalse(settings.ticketScanConsent.value)
-
-        // Aceptar el diálogo = onConsentAnswer(true): la aceptación debe
-        // persistir el consentimiento ANTES de importar, o la cola
-        // descartaría las imágenes recién copiadas.
-        gate.onConsentAnswer(true)
-        assertTrue(settings.ticketScanConsent.value)
-        assertEquals(listOf(uris), captured)
-        assertNull(gate.pendingConsent)
-
-        // La cola real acepta el primer elemento: no se pierde nada.
-        val queue = ScanQueue { settings.ticketScanConsent.value }
-        val pair = uris.first() to uris.first()
-        assertEquals(pair, queue.enqueue(listOf(pair)))
-    }
-
-    @Test
-    fun `rechazar tras compartir no importa y deja el consentimiento apagado`() {
-        val importCalls = AtomicInteger(0)
-        val gate = productionGate { importCalls.incrementAndGet() }
-        gate.onSharedImages(listOf(Uri.parse("content://other.app/photos/1")))
-
-        gate.onConsentAnswer(false)
-        assertEquals(0, importCalls.get())
-        assertNull(gate.pendingConsent)
-        assertFalse(settings.ticketScanConsent.value)
-
-        // Y la cola sigue rechazando: las referencias no llegan a nada.
-        val queue = ScanQueue { settings.ticketScanConsent.value }
-        val pair = Uri.parse("content://x/1") to Uri.parse("content://x/1")
-        assertNull(queue.enqueue(listOf(pair)))
-    }
-
-    @Test
-    fun `compartir con consentimiento previo importa directamente`() {
-        val imported = mutableListOf<List<Uri>>()
-        val gate = productionGate { imported += it }
-        vm.setTicketScanConsent(true)
-        val uris = listOf(Uri.parse("content://other.app/photos/9"))
-        gate.onSharedImages(uris)
-        assertEquals(listOf(uris), imported)
-        assertNull(gate.pendingConsent)
+        assertEquals(uris.toList(), sharedImageUris(intent))
     }
 }

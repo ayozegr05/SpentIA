@@ -6,10 +6,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 
 /**
- * Aviso de consentimiento del escáner de tickets. Se muestra la
- * primera vez que se intenta escanear o compartir una imagen, y al
- * activar el ajuste: el consentimiento solo se guarda si la persona
- * acepta aquí.
+ * Aviso de consentimiento CLOUD del escáner de tickets. Se muestra
+ * cuando el usuario pide expresamente la ruta nube ("Mejorar con IA"
+ * en el diálogo de revisión) sin consentimiento previo, y al activar
+ * el ajuste: el consentimiento solo se guarda si la persona acepta
+ * aquí. La lectura en el dispositivo nunca lo necesita — nada sale
+ * del teléfono sin esta aceptación.
  */
 @Composable
 fun TicketConsentDialog(
@@ -21,13 +23,13 @@ fun TicketConsentDialog(
         title = { Text("Escanear tickets con IA") },
         text = {
             Text(
-                "Para leer el ticket automáticamente, SpentIA envía la " +
-                    "imagen a Google Gemini. La imagen puede contener " +
-                    "datos personales o financieros (comercio, importe, " +
-                    "tarjeta).\n\nSi aceptas, el escáner quedará activado " +
-                    "y podrás desactivarlo cuando quieras en Ajustes. Si " +
-                    "prefieres no enviarla, siempre puedes añadir el " +
-                    "gasto a mano."
+                "Para leer el ticket con más precisión, SpentIA puede " +
+                    "enviar la imagen a Google Gemini. La imagen puede " +
+                    "contener datos personales o financieros (comercio, " +
+                    "importe, tarjeta).\n\nSin enviar nada, SpentIA también " +
+                    "puede leer el ticket aquí, en tu dispositivo.\n\nSi " +
+                    "aceptas, el envío a Gemini quedará activado y podrás " +
+                    "desactivarlo cuando quieras en Ajustes."
             )
         },
         confirmButton = {

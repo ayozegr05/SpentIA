@@ -2,6 +2,8 @@ package com.spentia.app.ui.dashboard
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.layout.height
@@ -54,13 +56,50 @@ internal fun createTicketImageUri(context: android.content.Context): Uri {
 }
 
 
-/** Decodifica la imagen, la reduce a máx. 1280px y la pasa a JPEG+Base64. */
-internal fun encodeTicketImage(context: android.content.Context, uri: Uri): String? {
+/**
+ * Decodes a content:// bitmap honouring EXIF orientation. Camera photos
+ * are often stored rotated; decoding without EXIF hands ML Kit a
+ * sideways image where line/block ordering no longer follows the
+ * printed layout (footer legends surfaced before the merchant name).
+ */
+internal fun decodeOrientedBitmap(context: android.content.Context, uri: Uri): Bitmap? {
     val bitmap = context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it)
     } ?: return null
+    val degrees = context.contentResolver.openInputStream(uri)?.use {
+        runCatching { exifDegrees(ExifInterface(it)) }.getOrDefault(0)
+    } ?: 0
+    return rotateBitmap(bitmap, degrees)
+}
 
-    val maxDim = 1280
+internal fun exifDegrees(exif: ExifInterface): Int =
+    when (
+        exif.getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+        )
+    ) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+        else -> 0
+    }
+
+internal fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap =
+    if (degrees == 0) bitmap
+    else Bitmap.createBitmap(
+        bitmap, 0, 0, bitmap.width, bitmap.height,
+        Matrix().apply { postRotate(degrees.toFloat()) }, true
+    )
+
+
+/** Decodifica la imagen, la reduce a máx. 2560px y la pasa a JPEG+Base64. */
+internal fun encodeTicketImage(context: android.content.Context, uri: Uri): String? {
+    val bitmap = decodeOrientedBitmap(context, uri) ?: return null
+
+    // Small-in-frame receipts need the extra resolution: at 1280px a
+    // hand-held ticket's name line dropped below OCR reliability while
+    // the JPEG-85 roundtrip flipped marginal fields (masked totals).
+    val maxDim = 2560
     val biggest = maxOf(bitmap.width, bitmap.height)
     val scaled = if (biggest > maxDim) {
         val ratio = maxDim.toFloat() / biggest
@@ -73,6 +112,6 @@ internal fun encodeTicketImage(context: android.content.Context, uri: Uri): Stri
     } else bitmap
 
     val out = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
     return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }

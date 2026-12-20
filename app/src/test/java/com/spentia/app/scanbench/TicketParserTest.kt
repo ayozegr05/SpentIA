@@ -1,5 +1,7 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.FieldStatus
+import com.spentia.app.tickets.TicketParser
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -293,5 +295,494 @@ class TicketParserTest {
         assertEquals(2500L, p.totalCents.value)
         assertFalse(p.totalCents.inferred)
         assertEquals("INCOME", p.direction.value)
+    }
+
+    @Test
+    fun `merchant heuristic is marked inferred not verified`() {
+        val p = TicketParser.parse(
+            "SUPERMERCADO LUNA\nTOTAL 10,00 €",
+            today = today
+        )
+        assertEquals("SUPERMERCADO LUNA", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+    }
+
+    @Test
+    fun `currency on a different amount line does not attach to the total`() {
+        // The labeled amount names its own currency (USD); the EUR on
+        // the balance line must NOT be attached to it.
+        val p = TicketParser.parse(
+            "Saldo disponible 1.500,00 €\nImporte 39,49 USD",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `single context currency without labeled evidence is inferred`() {
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49\nPAGADO CON TARJETA 39,49 €",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertTrue(p.currency.inferred)
+    }
+
+    @Test
+    fun `conflicting currencies force user choice`() {
+        // EUR and USD both appear on amount-bearing lines and the
+        // labeled total names neither — ambiguous: must stay UNKNOWN
+        // so the review dialog makes the user pick.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49\n10,00 €\n5,00 $",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `currency on the labeled total line is direct evidence`() {
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 USD\nOTRA LINEA 1.500,00 €",
+            today = today
+        )
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `currency bound to a different amount on the labeled line stays unknown`() {
+        // "TOTAL 39,49 SALDO 1500,00 €": the € is attached to the
+        // balance figure, not to the 39,49 total — it must NOT be
+        // assigned as confirmed, nor inferred from context it does
+        // not support.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 SALDO 1500,00 €",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `conflicting labeled totals never silently resolve`() {
+        // Two labeled totals with different values are contradictory
+        // evidence — the amount AND its currency stay UNKNOWN and the
+        // user resolves them in review.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 39,49 USD\nTOTAL 42,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `amount without labeled evidence and without hints keeps honest status`() {
+        // No installment hints -> inferred "no", never a confirmed
+        // false. Category substring matches are heuristic guesses ->
+        // INFERRED, not VALUE.
+        val p = TicketParser.parse(
+            "TIENDA\nTOTAL 10,00 €",
+            categories = listOf("Ocio"),
+            today = today
+        )
+        assertEquals(false, p.installment.value)
+        assertTrue(p.installment.inferred)
+    }
+
+    private val NL = "\n"
+
+    @Test
+    fun `two labeled totals on the same line conflict`() {
+        // "TOTAL 39,49 USD TOTAL 42,00 EUR": each TOTAL labels its own
+        // amount — contradictory evidence, both fields UNKNOWN.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "TOTAL 39,49 USD TOTAL 42,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `amount before the label cannot leak its currency onto the total`() {
+        // "1500,00 € SALDO TOTAL 39,49 USD": the € binds to the balance
+        // figure BEFORE the label — the labeled total keeps its own USD.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "1500,00 € SALDO TOTAL 39,49 USD",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertEquals("USD", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `amount before the label without labeled currency stays unknown`() {
+        // Same shape but the labeled total names no currency — the
+        // balance's € is bound to another figure: UNKNOWN, not inferred.
+        val p = TicketParser.parse(
+            "TIENDA" + NL + "1500,00 € SALDO TOTAL 39,49",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    // ---- Terminal-receipt findings from physical acceptance ----
+
+    @Test
+    fun `terminal receipt boilerplate is rejected as merchant`() {
+        // Copy legend came first in OCR order and was picked as the
+        // merchant; boilerplate must be skipped for the real name.
+        val p = TicketParser.parse(
+            "COPIA PARA EL ESTABLECIMIENTO" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "VENTA" + NL +
+                "******5,00EUR" + NL +
+                "12-12-26 10:32",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(500L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertEquals("EUR", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+        assertEquals("2026-12-12", p.date.value)
+        assertTrue(p.date.inferred) // 2-digit year — honestly inferred
+        assertEquals("10:32", p.time.value)
+    }
+
+    @Test
+    fun `masked terminal total without a label is labeled evidence`() {
+        val p = TicketParser.parse(
+            "COMERCIO SUR" + NL + "******5,00EUR",
+            today = today
+        )
+        assertEquals(500L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertEquals("EUR", p.currency.value)
+    }
+
+    @Test
+    fun `masked amount keeps its attached currency code`() {
+        val p = TicketParser.parse(
+            "COMERCIO SUR" + NL + "******5,00USD",
+            today = today
+        )
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("USD", p.currency.value)
+    }
+
+    @Test
+    fun `label and amount on separate lines still extract the total`() {
+        // ML Kit splits "TOTAL        39,49 EUR" into two lines —
+        // the label-only line labels the next amount line.
+        val p = TicketParser.parse(
+            "SUPERMERCADO EJEMPLO S.L." + NL +
+                "PAN BARRA 1,10" + NL +
+                "LECHE 1,35" + NL +
+                "TOTAL" + NL +
+                "39,49 EUR" + NL +
+                "TARJETA" + NL +
+                "39,49",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals(FieldStatus.VALUE, p.totalCents.status)
+        assertEquals("EUR", p.currency.value)
+        assertEquals(FieldStatus.VALUE, p.currency.status)
+    }
+
+    @Test
+    fun `separated labels with different amounts stay unknown`() {
+        // TOTAL and IMPORTE naming different figures on following
+        // lines is genuinely ambiguous — never pick one.
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "TOTAL" + NL +
+                "39,49 EUR" + NL +
+                "IMPORTE" + NL +
+                "42,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+        assertTrue(p.currency.isUnknown)
+        assertNull(p.currency.value)
+    }
+
+    @Test
+    fun `conflicting masked totals stay unknown`() {
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "******5,00EUR" + NL +
+                "******7,00EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+    }
+
+    @Test
+    fun `card and terminal metadata lines are not merchant`() {
+        val p = TicketParser.parse(
+            "NIF B12345678" + NL +
+                "VISA DEBIT" + NL +
+                "AID A0000000031010" + NL +
+                "MERCADO SUR" + NL +
+                "TOTAL" + NL +
+                "5,00 EUR",
+            today = today
+        )
+        assertEquals("MERCADO SUR", p.merchant.value)
+    }
+
+    @Test
+    fun `boilerplate only receipt leaves merchant unknown`() {
+        val p = TicketParser.parse(
+            "COPIA PARA EL ESTABLECIMIENTO" + NL +
+                "DUPLICADO" + NL +
+                "TOTAL" + NL +
+                "5,00 EUR",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertNull(p.merchant.value)
+        assertEquals(500L, p.totalCents.value)
+    }
+
+    @Test
+    fun `acquirer header and account fields are not merchant`() {
+        // TPV receipts print the acquiring bank as a header plus
+        // account fields ("CCA: <bank>") — neither is the merchant.
+        val p = TicketParser.parse(
+            "SANTANDER" + NL +
+                "CCA: SANTANDER" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "VENTA" + NL +
+                "******5,00EUR" + NL +
+                "12-12-26 10:32",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+        assertEquals("2026-12-12", p.date.value)
+    }
+
+    @Test
+    fun `issuer word boundary does not reject merchant substrings`() {
+        // "ING" the bank must be a standalone word — a merchant whose
+        // name merely contains those letters survives.
+        val p = TicketParser.parse(
+            "ING" + NL +
+                "TALLER PARKING" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("TALLER PARKING", p.merchant.value)
+    }
+
+    @Test
+    fun `pending label cannot cross an unrelated line`() {
+        // "TOTAL" / "SALDO DISPONIBLE" / "1500,00 EUR": the label
+        // only reaches the immediately following line — the balance
+        // must not become the confirmed total.
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "TOTAL" + NL +
+                "SALDO DISPONIBLE" + NL +
+                "1500,00 EUR",
+            today = today
+        )
+        assertTrue(p.totalCents.isUnknown)
+        assertNull(p.totalCents.value)
+    }
+
+    @Test
+    fun `signature legend and acquirer lines lose to the merchant`() {
+        // Physical receipt shape: acquirer header, account field and
+        // "signature not required" legend precede the real name.
+        val p = TicketParser.parse(
+            "SANTANDER" + NL +
+                "CCA: SANTANDER" + NL +
+                "FIRMA NO NECESARIA" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "VENTA" + NL +
+                "******5,00EUR" + NL +
+                "12-12-26 10:32",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+    }
+
+    @Test
+    fun `multi word merchant outranks a single clean word`() {
+        // OCR order is not visual order: a lone clean word surfacing
+        // first must lose to the more credible multi-word name.
+        val p = TicketParser.parse(
+            "KIOSKO" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+    }
+
+    @Test
+    fun `ocr mangled legend loses to a clean name`() {
+        // Digit noise and case-breaks mark an OCR-garbled line that
+        // survives the reject lists; a clean name still scores higher.
+        val p = TicketParser.parse(
+            "C0MPROBANTE ERR0R" + NL +
+                "PANADERIA DEL SUR" + NL +
+                "TOTAL 5,00 EUR",
+            today = today
+        )
+        assertEquals("PANADERIA DEL SUR", p.merchant.value)
+    }
+
+    @Test
+    fun `pending label still pairs with the immediate next line`() {
+        // Regression guard: the valid split case keeps working.
+        val p = TicketParser.parse(
+            "TIENDA" + NL +
+                "TOTAL" + NL +
+                "39,49 EUR",
+            today = today
+        )
+        assertEquals(3949L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+    }
+
+    @Test
+    fun `merchant survives an OCR line order that is bottom up`() {
+        // Observed on a rotated photo of a real TPV ticket: ML Kit
+        // returned the blocks bottom-up and the name sat at index 19
+        // of 25 — outside any fixed head window. All lines must be
+        // considered and the most name-like survivor must win.
+        val p = TicketParser.parse(
+            "DUPLICADO" + NL +
+                "AID: A0000000031010" + NL +
+                "FIRMA NO NECESARIA" + NL +
+                "VERIF.EN DISPOSITIV" + NL +
+                "******5,00EUR" + NL +
+                "16-12-26 10:32" + NL +
+                "VENTA" + NL +
+                "AUT:137072" + NL +
+                "REF:991971540497" + NL +
+                "EURO6000 - BANCO: 2080" + NL +
+                "VISA" + NL +
+                "ADEJE" + NL +
+                "PARKING PUERTO SUR" + NL +
+                "CCA: SANTANDER" + NL +
+                "SANTANDER",
+            today = today
+        )
+        assertEquals("PARKING PUERTO SUR", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(500L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
+    }
+
+    @Test
+    fun `product description with price on next line is not the merchant`() {
+        // Supermarket layout: a single-word merchant in the header
+        // competes with longer product descriptions whose prices sit
+        // on their own lines — the description must not outscore it.
+        val p = TicketParser.parse(
+            "VERDULERIA" + NL +
+                "TOMATE PERA SUELTO" + NL +
+                "1,25" + NL +
+                "PAN BARRA" + NL +
+                "0,60" + NL +
+                "TOTAL 1,85",
+            today = today
+        )
+        assertEquals("VERDULERIA", p.merchant.value)
+        assertEquals(185L, p.totalCents.value)
+    }
+
+    @Test
+    fun `long street address does not outscore a short name`() {
+        // Header addresses are multi-word and score well — they are
+        // where the shop is, never what it is called.
+        val p = TicketParser.parse(
+            "FRUTERIA SOL" + NL +
+                "AV DE LA CONSTITUCION 45" + NL +
+                "TOTAL 3,40",
+            today = today
+        )
+        assertEquals("FRUTERIA SOL", p.merchant.value)
+    }
+
+    @Test
+    fun `standalone price matching the labeled total keeps the merchant`() {
+        // "COLMADO" / "4,25" / "TOTAL 4,25 EUR": the bare price IS the
+        // total, not a product price — the line above must not be
+        // discarded solely because a standalone price follows.
+        val p = TicketParser.parse(
+            "COLMADO" + NL +
+                "4,25" + NL +
+                "TOTAL 4,25 EUR",
+            today = today
+        )
+        assertEquals("COLMADO", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(425L, p.totalCents.value)
+    }
+
+    @Test
+    fun `product rejection survives a split labeled total`() {
+        // Guard: a bare price that is NOT the labeled total keeps the
+        // product-line rejection even when the label sits on its own
+        // line ("TOTAL" / "1,60").
+        val p = TicketParser.parse(
+            "COLMADO" + NL +
+                "LECHE ENTERA BRICK" + NL +
+                "1,10" + NL +
+                "PAN" + NL +
+                "0,50" + NL +
+                "TOTAL" + NL +
+                "1,60",
+            today = today
+        )
+        assertEquals("COLMADO", p.merchant.value)
+        assertEquals(160L, p.totalCents.value)
+    }
+
+    @Test
+    fun `bare price matching a split labeled total keeps the merchant`() {
+        // "COLMADO" / "4,25" / "TOTAL" / "4,25 EUR": the bare price is
+        // labeled by the pending "TOTAL" — the line above must not be
+        // discarded solely because a standalone price follows.
+        val p = TicketParser.parse(
+            "COLMADO" + NL +
+                "4,25" + NL +
+                "TOTAL" + NL +
+                "4,25 EUR",
+            today = today
+        )
+        assertEquals("COLMADO", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(425L, p.totalCents.value)
+        assertEquals("EUR", p.currency.value)
     }
 }

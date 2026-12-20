@@ -1,5 +1,10 @@
 package com.spentia.app.scanbench
 
+import com.spentia.app.tickets.FieldStatus
+import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketParser
+import com.spentia.app.tickets.TicketField
+
 import java.time.LocalDate
 
 object TicketScorer {
@@ -61,7 +66,7 @@ object TicketScorer {
     private fun verdict(
         field: String,
         expectedPresent: Boolean,
-        actual: BenchField<*>,
+        actual: TicketField<*>,
         onCompare: () -> FieldResult
     ): FieldResult {
         if (!expectedPresent) {
@@ -85,7 +90,7 @@ object TicketScorer {
     }
 
     private fun scoreString(
-        field: String, expected: String?, actual: BenchField<String>,
+        field: String, expected: String?, actual: TicketField<String>,
         normalize: (String) -> String = { it.trim().lowercase() }
     ): FieldResult = verdict(field, expected != null, actual) {
         val e = normalize(expected!!)
@@ -111,7 +116,7 @@ object TicketScorer {
     }
 
     private fun <T> scoreExact(
-        field: String, expected: T?, actual: BenchField<T>
+        field: String, expected: T?, actual: TicketField<T>
     ): FieldResult = verdict(field, expected != null, actual) {
         if (expected == actual.value) {
             FieldResult(
@@ -177,7 +182,7 @@ object TicketScorer {
     fun unprocessed(caseName: String, status: CaseStatus, detail: String) =
         CaseResult(caseName, status, detail)
 
-    fun formatField(f: BenchField<*>): String = when (f.status) {
+    fun formatField(f: TicketField<*>): String = when (f.status) {
         FieldStatus.UNKNOWN -> "desconocido"
         FieldStatus.INFERRED -> "${f.value} (inferido)"
         FieldStatus.VALUE -> "${f.value}"

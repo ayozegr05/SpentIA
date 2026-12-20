@@ -43,108 +43,77 @@ import com.spentia.app.core.TripLinker
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.money.MoneyParser
 import com.spentia.app.ui.util.amountErrorMessage
-import com.spentia.app.data.repository.GeminiRepository.TicketAnalysis
+import com.spentia.app.tickets.TicketExtraction
+import com.spentia.app.tickets.TicketRoute
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
+
+/**
+ * Provenance line shown under the dialog title: which route produced
+ * the extraction (and model, for cloud) plus the fields that were
+ * INFERRED rather than directly read — so the user knows what needs
+ * a second look. UNKNOWN fields surface as empty inputs.
+ */
+private fun extractionProvenanceLabel(extraction: TicketExtraction): String {
+    val route = when (extraction.route) {
+        TicketRoute.LOCAL_OCR -> "Leído en el dispositivo"
+        TicketRoute.CLOUD_GEMINI -> "Leído con Gemini" +
+            (extraction.modelUsed?.let { " ($it)" } ?: "")
+    }
+    val ticket = extraction.ticket
+    val inferred = listOfNotNull(
+        if (ticket.merchant.inferred) "comercio" else null,
+        if (ticket.totalCents.inferred) "importe" else null,
+        if (ticket.currency.inferred) "moneda" else null,
+        if (ticket.date.inferred) "fecha" else null,
+        if (ticket.time.inferred) "hora" else null,
+        if (ticket.direction.inferred) "tipo" else null
+    )
+    return route +
+        if (inferred.isEmpty()) "" else " · inferido: " + inferred.joinToString(", ")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TicketConfirmDialog(
-    analysis: TicketAnalysis,
+    extraction: TicketExtraction,
+    draft: TicketDraft,
     categories: List<CategoryEntity>,
     trips: List<TripEntity> = emptyList(),
     recurringMerchants: Set<String> = emptySet(),
     remainingCount: Int = 0,
     noteSuggestions: List<String> = emptyList(),
+    onImproveWithCloud: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (merchant: String, amountCents: Long, currency: String, categoryId: Long?, timestamp: Long, source: String, installmentNo: Int?, chargeDay: Int?, type: String, note: String?, tripId: Long?, tripManual: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    var merchant by remember { mutableStateOf(analysis.merchant ?: "") }
-    var noteText by remember { mutableStateOf("") }
-    var type by remember {
-        mutableStateOf(
-            if (analysis.direction.equals(ExpenseType.INCOME, true)) ExpenseType.INCOME
-            else ExpenseType.EXPENSE
-        )
-    }
-    var amountText by remember {
-        mutableStateOf(
-            analysis.total?.let { String.format(Locale("es", "ES"), "%.2f", it) } ?: ""
-        )
-    }
+    // Provenance: every field may be extracted (VALUE), filled by a
+    // documented inference rule (INFERRED) or honestly UNKNOWN — an
+    // unknown field starts empty and is never silently invented.
+    // Editable values live in [draft] (outside this composition) so a
+    // cloud re-analysis can hide + recreate this dialog without losing
+    // manual edits.
     var amountError by remember { mutableStateOf<String?>(null) }
-    // Moneda del ticket: solo se preselecciona si el análisis la
-    // reconoció. Desconocida o ausente -> el usuario la elige antes
-    // de guardar (nunca se guarda EUR en silencio por un código
-    // extraño como CHF).
-    var currency by remember {
-        mutableStateOf(
-            when (analysis.currency?.uppercase()?.trim()) {
-                "EUR", "€", "EURO", "EUROS" -> "EUR"
-                "USD", "$", "US$", "DOLARES", "DÓLARES" -> "USD"
-                "GBP", "£", "LIBRAS" -> "GBP"
-                else -> null
-            }
-        )
-    }
     var currencyMenuOpen by remember { mutableStateOf(false) }
     var currencyError by remember { mutableStateOf<String?>(null) }
-    var selectedCategory by remember {
-        mutableStateOf(categories.firstOrNull { it.name.equals(analysis.category, true) })
-    }
     var expanded by remember { mutableStateOf(false) }
-    var selectedDateMillis by remember {
-        mutableStateOf(
-            (runCatching {
-                val date = analysis.date?.let {
-                    runCatching { LocalDate.parse(it) }.getOrNull()
-                        ?: runCatching {
-                            LocalDate.parse(
-                                it, DateTimeFormatter.ofPattern("dd/MM/yyyy")
-                            )
-                        }.getOrNull()
-                }
-                val time = analysis.time?.let { LocalTime.parse(it) }
-                date?.atTime(time ?: LocalTime.now())
-                    ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
-            }.getOrNull() ?: System.currentTimeMillis())
-                .coerceAtMost(System.currentTimeMillis())
-        )
-    }
-    var source by remember {
-        mutableStateOf(
-            if (analysis.installment == true) "paypal"
-            else analysis.payMethod?.takeIf { pm ->
-                TICKET_SOURCE_OPTIONS.any { it.value == pm }
-            } ?: "ticket-scan"
-        )
-    }
-    var installmentOn by remember { mutableStateOf(analysis.installment == true) }
-    var installmentNo by remember { mutableStateOf(1) }
-    var chargeDayText by remember { mutableStateOf("") }
     var pickingDate by remember { mutableStateOf(false) }
-    var tripOff by remember { mutableStateOf(false) }
-    var tripForced by remember { mutableStateOf(false) }
-    var tripPickedId by remember { mutableStateOf<Long?>(null) }
     var tripMenuOpen by remember { mutableStateOf(false) }
-    val dateLabel = Instant.ofEpochMilli(selectedDateMillis)
+    val dateLabel = Instant.ofEpochMilli(draft.selectedDateMillis)
         .atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-    val tripForDate = trips.firstOrNull { selectedDateMillis in it.startDate..it.endDate }
-    val selectedTrip = trips.firstOrNull { it.id == tripPickedId } ?: tripForDate
+    val tripForDate = trips.firstOrNull { draft.selectedDateMillis in it.startDate..it.endDate }
+    val selectedTrip = trips.firstOrNull { it.id == draft.tripPickedId } ?: tripForDate
     // Motivo de exclusión automática: PayPal/recurrente se puede forzar
     // con el chip (off por defecto); ingresos y plazos nunca enlazan.
     val tripExclusion = when {
-        type == ExpenseType.INCOME -> TripLinker.Exclusion.INCOME
-        installmentOn -> TripLinker.Exclusion.INSTALLMENT
-        source == "paypal" -> TripLinker.Exclusion.PAYPAL
-        merchant.trim().lowercase() in recurringMerchants ->
+        draft.type == ExpenseType.INCOME -> TripLinker.Exclusion.INCOME
+        draft.installmentOn -> TripLinker.Exclusion.INSTALLMENT
+        draft.source == "paypal" -> TripLinker.Exclusion.PAYPAL
+        draft.merchant.trim().lowercase() in recurringMerchants ->
             TripLinker.Exclusion.RECURRING
         else -> null
     }
@@ -154,8 +123,8 @@ internal fun TicketConfirmDialog(
     // plazos no muestran la fila.
     val tripChecked = when {
         tripExclusion != null && !tripOverridable -> false
-        tripOverridable -> tripForced
-        else -> !tripOff
+        tripOverridable -> draft.tripForced
+        else -> !draft.tripOff
     }
     val effTripId = if (tripChecked) selectedTrip?.id else null
     val effTripManual = tripOverridable && effTripId != null
@@ -163,43 +132,68 @@ internal fun TicketConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                "Ticket escaneado" +
-                    if (remainingCount > 0) " (+$remainingCount)" else "",
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Ticket escaneado" +
+                        if (remainingCount > 0) " (+$remainingCount)" else "",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+                // Provenance: the route that produced this extraction
+                // plus the fields filled by inference rules, so the
+                // user knows what to double-check before saving.
+                Text(
+                    extractionProvenanceLabel(extraction),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
         },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                // Nube = elección explícita del usuario sobre ESTE
+                // ticket ya leído en el dispositivo. Solo se ofrece
+                // cuando la extracción fue local.
+                if (extraction.route == TicketRoute.LOCAL_OCR &&
+                    onImproveWithCloud != null
+                ) {
+                    TextButton(
+                        onClick = onImproveWithCloud,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Mejorar con IA (Gemini)") }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     FilterChip(
-                        selected = type == ExpenseType.EXPENSE,
-                        onClick = { type = ExpenseType.EXPENSE },
+                        selected = draft.type == ExpenseType.EXPENSE,
+                        onClick = { draft.type = ExpenseType.EXPENSE },
                         label = { Text("Gasto") }
                     )
                     FilterChip(
-                        selected = type == ExpenseType.INCOME,
-                        onClick = { type = ExpenseType.INCOME },
+                        selected = draft.type == ExpenseType.INCOME,
+                        onClick = { draft.type = ExpenseType.INCOME },
                         label = { Text("Ingreso") }
                     )
                 }
-                SourceCardRow(TICKET_SOURCE_OPTIONS, source) { source = it }
+                // selectSource keeps source+installments consistent: a
+                // non-PayPal pick disables a hidden active plan.
+                SourceCardRow(TICKET_SOURCE_OPTIONS, draft.source) { draft.selectSource(it) }
                 OutlinedTextField(
-                    value = merchant,
-                    onValueChange = { merchant = it },
-                    label = { Text(if (type == ExpenseType.INCOME) "Remitente" else "Comercio") },
+                    value = draft.merchant,
+                    onValueChange = { draft.merchant = it },
+                    label = { Text(if (draft.type == ExpenseType.INCOME) "Remitente" else "Comercio") },
                     singleLine = true
                 )
                 OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it; amountError = null },
+                    value = draft.amountText,
+                    onValueChange = { draft.amountText = it; amountError = null },
                     label = { Text("Importe") },
                     singleLine = true,
                     isError = amountError != null,
@@ -211,7 +205,7 @@ internal fun TicketConfirmDialog(
                     onExpandedChange = { currencyMenuOpen = it }
                 ) {
                     OutlinedTextField(
-                        value = currency ?: "",
+                        value = draft.currency ?: "",
                         onValueChange = {},
                         readOnly = true,
                         label = { Text("Moneda") },
@@ -234,7 +228,7 @@ internal fun TicketConfirmDialog(
                             DropdownMenuItem(
                                 text = { Text(code) },
                                 onClick = {
-                                    currency = code
+                                    draft.currency = code
                                     currencyError = null
                                     currencyMenuOpen = false
                                 }
@@ -247,7 +241,7 @@ internal fun TicketConfirmDialog(
                     onExpandedChange = { expanded = it }
                 ) {
                     OutlinedTextField(
-                        value = selectedCategory?.name ?: "Sin categoría",
+                        value = draft.selectedCategory?.name ?: "Sin categoría",
                         onValueChange = {},
                         readOnly = true,
                         label = { Text("Categoría") },
@@ -264,7 +258,7 @@ internal fun TicketConfirmDialog(
                         DropdownMenuItem(
                             text = { Text("Sin categoría") },
                             onClick = {
-                                selectedCategory = null
+                                draft.selectedCategory = null
                                 expanded = false
                             }
                         )
@@ -272,7 +266,7 @@ internal fun TicketConfirmDialog(
                             DropdownMenuItem(
                                 text = { Text(category.name) },
                                 onClick = {
-                                    selectedCategory = category
+                                    draft.selectedCategory = category
                                     expanded = false
                                 }
                             )
@@ -297,8 +291,8 @@ internal fun TicketConfirmDialog(
                     )
                 }
                 NoteAutocompleteField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
+                    value = draft.noteText,
+                    onValueChange = { draft.noteText = it },
                     label = "Nota (opcional)",
                     suggestions = noteSuggestions
                 )
@@ -311,9 +305,9 @@ internal fun TicketConfirmDialog(
                             .fillMaxWidth()
                             .clickable {
                                 if (tripOverridable) {
-                                    tripForced = !tripForced
+                                    draft.tripForced = !draft.tripForced
                                 } else {
-                                    tripOff = !tripOff
+                                    draft.tripOff = !draft.tripOff
                                 }
                             }
                     ) {
@@ -321,9 +315,9 @@ internal fun TicketConfirmDialog(
                             checked = tripChecked,
                             onCheckedChange = { checked ->
                                 if (tripOverridable) {
-                                    tripForced = checked
+                                    draft.tripForced = checked
                                 } else {
-                                    tripOff = !checked
+                                    draft.tripOff = !checked
                                 }
                             }
                         )
@@ -353,7 +347,7 @@ internal fun TicketConfirmDialog(
                                 modifier = Modifier.exposedDropdownSize()
                             ) {
                                 trips.forEach { t ->
-                                    val covers = selectedDateMillis in
+                                    val covers = draft.selectedDateMillis in
                                         t.startDate..t.endDate
                                     DropdownMenuItem(
                                         text = {
@@ -367,7 +361,7 @@ internal fun TicketConfirmDialog(
                                         enabled =
                                             covers || t.id == selectedTrip.id,
                                         onClick = {
-                                            tripPickedId = t.id
+                                            draft.tripPickedId = t.id
                                             tripMenuOpen = false
                                         }
                                     )
@@ -376,44 +370,44 @@ internal fun TicketConfirmDialog(
                         }
                     }
                 }
-                if (source == "paypal" && type == ExpenseType.EXPENSE) {
+                if (draft.source == "paypal" && draft.type == ExpenseType.EXPENSE) {
                     InstallmentSection(
-                        installmentOn, { installmentOn = it },
-                        installmentNo, { installmentNo = it },
-                        chargeDayText, { chargeDayText = it },
-                        amountText, selectedDateMillis
+                        draft.installmentOn, { draft.installmentOn = it },
+                        draft.installmentNo, { draft.installmentNo = it },
+                        draft.chargeDayText, { draft.chargeDayText = it },
+                        draft.amountText, draft.selectedDateMillis
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val parsed = MoneyParser.parseTransactionAmount(amountText)
+                val parsed = MoneyParser.parseTransactionAmount(draft.amountText)
                 val cents = (parsed as? MoneyParser.Result.Valid)?.cents
                 if (cents == null || cents <= 0) {
                     amountError = if (cents != null)
                         "Introduce un importe mayor que cero"
                     else amountErrorMessage(parsed)
-                } else if (currency == null) {
+                } else if (draft.currency == null) {
                     currencyError = "Selecciona la moneda del ticket"
                     Toast.makeText(
                         context, "Selecciona la moneda", Toast.LENGTH_SHORT
                     ).show()
                 } else {
-                    val timestamp = selectedDateMillis
+                    val timestamp = draft.selectedDateMillis
                     onSave(
-                        merchant,
+                        draft.merchant,
                         cents,
-                        currency!!,
-                        selectedCategory?.id,
+                        draft.currency!!,
+                        draft.selectedCategory?.id,
                         timestamp,
-                        source,
-                        if (installmentOn && type == ExpenseType.EXPENSE) installmentNo else null,
-                        if (installmentOn && type == ExpenseType.EXPENSE)
-                            chargeDayText.toIntOrNull()?.coerceIn(1, 31)
+                        draft.source,
+                        if (draft.installmentOn && draft.type == ExpenseType.EXPENSE) draft.installmentNo else null,
+                        if (draft.installmentOn && draft.type == ExpenseType.EXPENSE)
+                            draft.chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null,
-                        type,
-                        noteText.trim().ifBlank { null }?.let {
+                        draft.type,
+                        draft.noteText.trim().ifBlank { null }?.let {
                             noteSuggestions.firstOrNull { s ->
                                 s.equals(it, ignoreCase = true)
                             } ?: it
@@ -431,21 +425,21 @@ internal fun TicketConfirmDialog(
 
     if (pickingDate) {
         SingleDatePickerDialog(
-            initialMillis = selectedDateMillis,
+            initialMillis = draft.selectedDateMillis,
             onDismiss = { pickingDate = false },
             onSelected = {
                 it?.let { millis ->
-                    selectedDateMillis = mergeDateKeepingTime(millis, selectedDateMillis)
+                    draft.selectedDateMillis = mergeDateKeepingTime(millis, draft.selectedDateMillis)
                     // Si el viaje elegido ya no cubre la nueva fecha se
                     // suelta la selección (y el override manual con
                     // ella): otro viaje que sí cubra se elige en el
                     // desplegable.
-                    val picked = trips.firstOrNull { t -> t.id == tripPickedId }
+                    val picked = trips.firstOrNull { t -> t.id == draft.tripPickedId }
                     if (picked != null &&
-                        selectedDateMillis !in picked.startDate..picked.endDate
+                        draft.selectedDateMillis !in picked.startDate..picked.endDate
                     ) {
-                        tripPickedId = null
-                        tripForced = false
+                        draft.tripPickedId = null
+                        draft.tripForced = false
                     }
                 }
                 pickingDate = false

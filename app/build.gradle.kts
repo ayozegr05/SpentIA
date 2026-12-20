@@ -120,6 +120,9 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    // On-device OCR for the local ticket scanner (S1+S2).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
@@ -129,7 +132,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     // Local scanner bench (F1-05e PoC): debug-only, never shipped in
     // dist/release builds.
-    debugImplementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("com.google.mlkit:genai-prompt:1.0.0")
 }
 
