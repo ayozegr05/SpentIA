@@ -283,6 +283,18 @@ object TicketParser {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val upper = stripAccents(raw.uppercase())
 
+        // Amounts explicitly labeled as the total due — used to tell a
+        // bare product price from the receipt total itself: a line
+        // above a bare price is a product description, but when that
+        // price is the labeled total ("COLMADO" / "4,25" / "TOTAL
+        // 4,25 EUR") the line above may be the merchant after all.
+        val labeledTotals = lines.flatMap { l ->
+            val u = stripAccents(l.uppercase())
+            if (NON_TOTAL_LABELS.none { u.contains(it) } &&
+                labelRanges(u).isNotEmpty()
+            ) amountsIn(l) else emptyList()
+        }.toSet()
+
         // The merchant is a heuristic, not verified text — it is marked
         // INFERRED so the review dialog flags it as a guess the user
         // should check. Receipt boilerplate, card/EMV data, masked or
@@ -298,11 +310,13 @@ object TicketParser {
                 val l = lines[i]
                 val u = stripAccents(l.uppercase())
                 val letters = l.count { it.isLetter() }
+                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
                 letters >= 3 &&
                     l.count { it.isDigit() } <= letters &&
                     !l.contains('*') &&
                     !AMOUNT.containsMatchIn(l) &&
-                    !PRICE_LINE.matches(lines.getOrNull(i + 1)?.trim().orEmpty()) &&
+                    !(PRICE_LINE.matches(next) &&
+                        amountsIn(next).none { it in labeledTotals }) &&
                     !ADDRESS_LINE.containsMatchIn(u) &&
                     !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
                     !TOTAL_LINES.any { u.contains(it) } &&

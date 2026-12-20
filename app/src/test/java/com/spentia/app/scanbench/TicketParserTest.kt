@@ -732,4 +732,37 @@ class TicketParserTest {
         )
         assertEquals("FRUTERIA SOL", p.merchant.value)
     }
+
+    @Test
+    fun `standalone price matching the labeled total keeps the merchant`() {
+        // "COLMADO" / "4,25" / "TOTAL 4,25 EUR": the bare price IS the
+        // total, not a product price — the line above must not be
+        // discarded solely because a standalone price follows.
+        val p = TicketParser.parse(
+            "COLMADO" + NL +
+                "4,25" + NL +
+                "TOTAL 4,25 EUR",
+            today = today
+        )
+        assertEquals("COLMADO", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(425L, p.totalCents.value)
+    }
+
+    @Test
+    fun `product rejection survives a split labeled total`() {
+        // Guard: a bare price that is not the labeled total keeps the
+        // product-line rejection — here the total label sits on its
+        // own line ("TOTAL" / "1,10").
+        val p = TicketParser.parse(
+            "COLMADO" + NL +
+                "LECHE ENTERA BRICK" + NL +
+                "1,10" + NL +
+                "TOTAL" + NL +
+                "1,10",
+            today = today
+        )
+        assertEquals("COLMADO", p.merchant.value)
+        assertEquals(110L, p.totalCents.value)
+    }
 }
