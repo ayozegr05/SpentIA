@@ -92,11 +92,14 @@ internal fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap =
     )
 
 
-/** Decodifica la imagen, la reduce a máx. 1280px y la pasa a JPEG+Base64. */
+/** Decodifica la imagen, la reduce a máx. 2560px y la pasa a JPEG+Base64. */
 internal fun encodeTicketImage(context: android.content.Context, uri: Uri): String? {
     val bitmap = decodeOrientedBitmap(context, uri) ?: return null
 
-    val maxDim = 1280
+    // Small-in-frame receipts need the extra resolution: at 1280px a
+    // hand-held ticket's name line dropped below OCR reliability while
+    // the JPEG-85 roundtrip flipped marginal fields (masked totals).
+    val maxDim = 2560
     val biggest = maxOf(bitmap.width, bitmap.height)
     val scaled = if (biggest > maxDim) {
         val ratio = maxDim.toFloat() / biggest
@@ -109,6 +112,6 @@ internal fun encodeTicketImage(context: android.content.Context, uri: Uri): Stri
     } else bitmap
 
     val out = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
     return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }
