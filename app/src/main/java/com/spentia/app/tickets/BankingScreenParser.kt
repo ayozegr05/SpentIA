@@ -129,6 +129,22 @@ object BankingScreenParser {
         "COMERCIO", "REMITENTE", "TOTAL", "DESTINATARIO", "BENEFICIARIO"
     )
 
+    /**
+     * Free-text field headings ("Nota", "Descripción"…) — the line
+     * below them is user prose OWNED by that row, never a merchant,
+     * in either extraction path. Matches the heading alone or as a
+     * row title ("Nota personal").
+     */
+    private val FREETEXT_HEADINGS = setOf(
+        "NOTA", "DESCRIPCION", "OBSERVACION", "COMENTARIO",
+        "MENSAJE", "ASUNTO", "REFERENCIA", "MOTIVO", "CONCEPTO"
+    )
+
+    private fun isFreeTextHeading(upper: String): Boolean {
+        val t = upper.trimEnd(':')
+        return FREETEXT_HEADINGS.any { t == it || t.startsWith("$it ") }
+    }
+
     private data class Candidate(val cents: Long, val currency: String, val idx: Int)
 
     /** Sign adjacent to a decimal amount: "+" → incoming, else outgoing. */
@@ -268,6 +284,10 @@ object BankingScreenParser {
                 labeledAmountAnchor(bareIdx)?.let { anchor ->
                     for (j in anchor - 1 downTo bareIdx + 1) {
                         if (uppers[j].trimEnd(':') in LABEL_WORDS) break
+                        // Owned by a free-text heading row ("Nota" /
+                        // "Regalo de cumpleaños") — skip it, it is not
+                        // this label's value.
+                        if (isFreeTextHeading(uppers[j - 1])) continue
                         merchantCandidateValue(lines[j])
                             ?.let { return it to false }
                     }
@@ -284,13 +304,17 @@ object BankingScreenParser {
         // Headline: first name-like line that is not app chrome — a
         // heuristic, marked INFERRED; labeled "Comercio"/"Remitente"
         // lines are direct evidence (VALUE) used only as fallback.
-        val headline = lines.firstOrNull { l ->
-            val u = TicketParser.stripAccents(l.uppercase())
+        val headline = lines.indices.firstOrNull { idx ->
+            val l = lines[idx]
+            val u = uppers[idx]
             val letters = l.count { it.isLetter() }
             letters >= 3 &&
                 l.count { it.isDigit() } <= letters / 2 &&
                 !l.contains('*') && !l.contains('•') &&
                 !l.endsWith("...") && !l.endsWith('…') &&
+                // Content owned by a free-text heading is user prose,
+                // not a headline merchant.
+                (idx == 0 || !isFreeTextHeading(uppers[idx - 1])) &&
                 NotificationParser.extractAmount(l) == null &&
                 !TOTAL_LABEL.containsMatchIn(u) &&
                 !INCOME_VERBS.any { u.contains(it) } &&
@@ -300,7 +324,7 @@ object BankingScreenParser {
                 !COMERCIO_LABEL.containsMatchIn(u) &&
                 !REMITENTE_LABEL.containsMatchIn(u) &&
                 TicketParser.parseDateAndTime(listOf(l), today).first.isUnknown
-        }
+        }?.let { lines[it] }
 
         // Inline/next-line label values are VALUE; the positional
         // value-block match is INFERRED — but still beats the bare

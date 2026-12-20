@@ -362,6 +362,45 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `note content below its heading is never the merchant`() {
+        // Audit repro: "Nota" owns "Regalo de cumpleaños" — a line
+        // under a free-text heading is not Comercio's value, and it
+        // must not surface through the headline path either.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Nota\n" +
+                "Regalo de cumpleaños\n" +
+                "39,49 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
+    fun `note row and its content do not shadow a real merchant`() {
+        // A complete note row sits between the merchant value and the
+        // amount: both its heading and its content are skipped and the
+        // labeled value still resolves, honestly INFERRED.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "ADIDAS SANTA CRUZ\n" +
+                "Nota\n" +
+                "Regalo de cumpleaños\n" +
+                "39,49 €",
+            today = today
+        )
+        assertEquals("ADIDAS SANTA CRUZ", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+    }
+
+    @Test
     fun `note never wins over an inline labeled merchant`() {
         // Coexistence: an inline label is direct evidence and the note
         // line beside the amount is simply ignored.
