@@ -269,6 +269,19 @@ class BankingScreenParserTest {
         )
         assertEquals("2016-11-27", p.date.value)
         assertFalse(p.date.inferred)
+        // A four-digit year followed by ':' is still a year — only a
+        // two-digit token before ':' is a clock hour.
+        p = TicketDocument.parse(
+            "Has recibido 118,50 € de Remitente X\n" +
+                "27 nov 2016: 16:02\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 118,50 €",
+            today = today
+        )
+        assertEquals("2016-11-27", p.date.value)
+        assertFalse(p.date.inferred)
+        assertEquals("16:02", p.time.value)
         // Genuinely absent year: honest inference to the current year.
         p = TicketDocument.parse(
             "Has recibido 118,50 € de Remitente X\n" +

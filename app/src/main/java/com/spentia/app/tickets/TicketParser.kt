@@ -9,16 +9,16 @@ object TicketParser {
     private val DATE_FULL = Regex("""\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b""")
     private val DATE_ISO = Regex("""\b(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\b""")
     private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
-    // The optional year must not be followed by ':' — a clock sitting
-    // next to a month name ("27 nov 16:02") is a time, not year 16.
-    // The token is captured whole ("20266", "202x") so malformed years
-    // can be rejected instead of silently dropped.
+    // The year token is captured whole ("20266", "202x") so malformed
+    // years can be rejected instead of silently dropped. Whether a
+    // trailing ':' disqualifies it is decided on the token's shape —
+    // a two-digit "16:02" is a clock, a four-digit "2016:" is not.
     private val DATE_TEXT = Regex(
         """\b(\d{1,2})\s+(?:DE\s+)?""" +
             """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
             """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
             """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
-            """(?:\s+(?:DE(?:L)?\s+)?(\d+[A-Z0-9]*)(?![\dA-Z])(?!\s*:))?\b"""
+            """(?:\s+(?:DE(?:L)?\s+)?(\d+[A-Z0-9]*)(?![\dA-Z]))?\b"""
     )
     /** A numeric date-ish token whose year run could not be validated
      *  ("27/11/20266"). Once present, the line is poisoned — the short
@@ -577,7 +577,17 @@ object TicketParser {
                         malformedYear = true
                         break
                     }
+                    // A two-digit token immediately followed by ':' is
+                    // a clock hour ("27 nov 16:02"), not a year — the
+                    // year is absent, honestly inferred. A four-digit
+                    // token is never a clock ("2016: 16:02" stays a
+                    // valid explicit year).
                     var y = yearText.takeIf { it.isNotEmpty() }?.toInt()
+                    if (y != null && yearText.length == 2 &&
+                        u.drop(m.range.last + 1).trimStart().startsWith(':')
+                    ) {
+                        y = null
+                    }
                     val inferred = y == null || y <= 99
                     if (y != null && y <= 99) {
                         val yy = today.year % 100
