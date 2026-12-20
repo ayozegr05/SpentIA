@@ -401,6 +401,47 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `labels-first note content at block end is not the merchant`() {
+        // Audit repro: the "Nota" heading sits inside the label
+        // cluster — its content is the LAST value of the block
+        // ("Regalo de cumpleaños"), while "ADIDAS SANTA CRUZ" is the
+        // value stacked above the Total amount. The note must never
+        // win through either path.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Nota\n" +
+                "ADIDAS SANTA CRUZ\n" +
+                "39,49 €\n" +
+                "Regalo de cumpleaños",
+            today = today
+        )
+        assertEquals("ADIDAS SANTA CRUZ", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
+    fun `labels-first note without a merchant stays unknown`() {
+        // Same arrangement without a real merchant: the note content
+        // is identified and excluded, not promoted — UNKNOWN is the
+        // honest answer.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Nota\n" +
+                "39,49 €\n" +
+                "Regalo de cumpleaños",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+    }
+
+    @Test
     fun `note never wins over an inline labeled merchant`() {
         // Coexistence: an inline label is direct evidence and the note
         // line beside the amount is simply ignored.

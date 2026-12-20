@@ -262,6 +262,34 @@ object BankingScreenParser {
             return null
         }
 
+        /**
+         * End of the label cluster in labels-first ordering: the first
+         * line after `from` that is a plausible value or an amount.
+         */
+        fun labelClusterEnd(from: Int): Int {
+            for (i in from + 1 until lines.size)
+                if (amountOf(i) != null ||
+                    merchantCandidateValue(lines[i]) != null)
+                    return i
+            return lines.size
+        }
+
+        /**
+         * Lines identified as free-text note content. In labels-first
+         * ordering a note heading inside the label cluster pairs with
+         * the LAST name-like value of the block — that content can
+         * never be promoted to merchant through any fallback.
+         */
+        fun noteContentIndices(bareIdx: Int, clusterEnd: Int): Set<Int> {
+            if (bareIdx < 0) return emptySet()
+            if ((bareIdx until clusterEnd).none { isFreeTextHeading(uppers[it]) })
+                return emptySet()
+            val idx = (clusterEnd until lines.size).lastOrNull {
+                merchantCandidateValue(lines[it]) != null
+            } ?: return emptySet()
+            return setOf(idx)
+        }
+
         /** value to `true` when it is direct inline/next-line evidence. */
         fun labeledName(labels: Set<String>, re: Regex): Pair<String, Boolean>? {
             var bareIdx = -1
@@ -281,13 +309,18 @@ object BankingScreenParser {
             // positional association, honest INFERRED. The scan stops
             // at another bare label: values never cross field headings.
             if (bareIdx >= 0) {
+                val labelClusterEnd = labelClusterEnd(bareIdx)
+                val noteContentIdx = noteContentIndices(bareIdx, labelClusterEnd)
                 labeledAmountAnchor(bareIdx)?.let { anchor ->
                     for (j in anchor - 1 downTo bareIdx + 1) {
                         if (uppers[j].trimEnd(':') in LABEL_WORDS) break
-                        // Owned by a free-text heading row ("Nota" /
-                        // "Regalo de cumpleaños") — skip it, it is not
-                        // this label's value.
-                        if (isFreeTextHeading(uppers[j - 1])) continue
+                        if (j in noteContentIdx) continue
+                        // A free-text heading inside the VALUE block
+                        // owns the line below it — that content is not
+                        // this label's value. (Inside the label cluster
+                        // the next line is another row's value.)
+                        if (j - 1 >= labelClusterEnd &&
+                            isFreeTextHeading(uppers[j - 1])) continue
                         merchantCandidateValue(lines[j])
                             ?.let { return it to false }
                     }
@@ -304,6 +337,11 @@ object BankingScreenParser {
         // Headline: first name-like line that is not app chrome — a
         // heuristic, marked INFERRED; labeled "Comercio"/"Remitente"
         // lines are direct evidence (VALUE) used only as fallback.
+        val headlineBare = lines.indices.firstOrNull {
+            uppers[it].trimEnd(':') in LABEL_WORDS
+        } ?: -1
+        val headlineNoteIdx =
+            noteContentIndices(headlineBare, labelClusterEnd(headlineBare))
         val headline = lines.indices.firstOrNull { idx ->
             val l = lines[idx]
             val u = uppers[idx]
@@ -312,6 +350,7 @@ object BankingScreenParser {
                 l.count { it.isDigit() } <= letters / 2 &&
                 !l.contains('*') && !l.contains('•') &&
                 !l.endsWith("...") && !l.endsWith('…') &&
+                idx !in headlineNoteIdx &&
                 // Content owned by a free-text heading is user prose,
                 // not a headline merchant.
                 (idx == 0 || !isFreeTextHeading(uppers[idx - 1])) &&
