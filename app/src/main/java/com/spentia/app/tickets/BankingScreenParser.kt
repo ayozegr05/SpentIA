@@ -89,7 +89,14 @@ object BankingScreenParser {
         "RESUMEN", "DETALLE", "COMPARTIR", "DESCARGAR", "DOCUMENTO",
         "DESGLOSE", "INFORMACION", "CONCEPTO", "CATEGORIA",
         "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO", "BENEFICIARIO",
-        "INICIO", "IMPORTE", "SALDO", "DISPONIBLE"
+        "INICIO", "IMPORTE", "SALDO", "DISPONIBLE",
+        // Payment-method and status rows ("Pagado con → Google Pay",
+        // "Efectivo", "Completada") — "PAGO" alone cannot cover them:
+        // it is not a substring of "PAGADO". Seen leaking into the
+        // merchant on a real card-payment screen.
+        "PAGADO", "EFECTIVO", "GOOGLE PAY", "APPLE PAY",
+        "COMPLETADA", "CANCELADA", "PENDIENTE", "BENEFICIOS",
+        "NUMERO", "IBAN"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.

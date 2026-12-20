@@ -9,12 +9,14 @@ object TicketParser {
     private val DATE_FULL = Regex("""\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b""")
     private val DATE_ISO = Regex("""\b(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\b""")
     private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
+    // The optional year must not be followed by ':' — a clock sitting
+    // next to a month name ("27 nov 16:02") is a time, not year 16.
     private val DATE_TEXT = Regex(
         """\b(\d{1,2})\s+(?:DE\s+)?""" +
             """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
             """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
             """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
-            """(?:\s+(?:DE(?:L)?\s+)?(\d{2,4}))?\b"""
+            """(?:\s+(?:DE(?:L)?\s+)?(\d{2,4})(?!\s*:))?\b"""
     )
     private val MONTHS = mapOf(
         "ENE" to 1, "FEB" to 2, "MAR" to 3, "ABR" to 4, "MAY" to 5,
@@ -606,7 +608,7 @@ object TicketParser {
     }
 
     private fun validDate(y: Int, m: Int, d: Int, today: LocalDate): String? {
-        if (m !in 1..12 || d !in 1..31) return null
+        if (y < 1900 || m !in 1..12 || d !in 1..31) return null
         val date = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return null
         if (date.isAfter(today)) return null
         return date.toString()

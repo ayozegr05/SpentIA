@@ -178,6 +178,109 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `payment-method rows never become the merchant`() {
+        // Real card-payment screen (Adidas): the "Pagado con → …" row
+        // passed every gate because "PAGO" is not a substring of
+        // "PAGADO" — it must be rejected in both extraction paths.
+        val p = TicketDocument.parse(
+            "Resumen\n" +
+                "Pago con tarjeta\n" +
+                "Pagado con → Google Pay\n" +
+                "Comercio\n" +
+                "ADIDAS SANTA CRUZ\n" +
+                "Total\n" +
+                "75,00 €\n" +
+                "Beneficios\n" +
+                "S&P 500 Information Tech US\n" +
+                "Saveback - 1%\n" +
+                "0,75 €",
+            today = today
+        )
+        assertEquals("ADIDAS SANTA CRUZ", p.merchant.value)
+        assertFalse(p.merchant.inferred)
+        assertEquals(7500L, p.totalCents.value) // Saveback excluded
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    @Test
+    fun `payment-method row alone leaves the merchant unknown`() {
+        // With no credible name at all, "Pagado con >" must surface as
+        // UNKNOWN — never as the merchant.
+        val p = TicketDocument.parse(
+            "Pagado con >\n" +
+                "Has gastado 75,00 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 75,00 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+    }
+
+    @Test
+    fun `clock digits after a textual month are not the year`() {
+        // Real Bizum screen: "27 nov · 16:02" reached OCR as
+        // "27 NOV 16:02" — the hour must not become year 2016.
+        val p = TicketDocument.parse(
+            "Has recibido 118,50 € de Remitente X\n" +
+                "27 nov 16:02\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 118,50 €",
+            today = today
+        )
+        assertEquals("2026-11-27", p.date.value)
+        assertTrue(p.date.inferred) // no explicit year on screen
+        assertEquals("16:02", p.time.value)
+        assertEquals("INCOME", p.direction.value)
+    }
+
+    @Test
+    fun `junk explicit years stay unknown`() {
+        // A 3- or pre-1900 4-digit "year" next to a month is OCR noise,
+        // not a historical date.
+        for (line in listOf("27 nov 1602", "27 nov 824")) {
+            val p = TicketDocument.parse(
+                "Has recibido 118,50 € de Remitente X\n" +
+                    "$line\n" +
+                    "Remitente Ana Lopez\n" +
+                    "Bizum\n" +
+                    "Total 118,50 €",
+                today = today
+            )
+            assertTrue("line=$line", p.date.isUnknown)
+        }
+        // A numeric date with a garbage year still yields its real
+        // day/month — the year is then honestly INFERRED, never 0824.
+        val p = TicketDocument.parse(
+            "Has recibido 118,50 € de Remitente X\n" +
+                "27/11/0824\n" +
+                "Remitente Ana Lopez\n" +
+                "Bizum\n" +
+                "Total 118,50 €",
+            today = today
+        )
+        assertEquals("2026-11-27", p.date.value)
+        assertTrue(p.date.inferred)
+    }
+
+    @Test
+    fun `a wrapped merchant line is consumed verbatim - no joining`() {
+        // Real Epic Games screen: OCR emitted "EPIC" alone — the parser
+        // returns the line as read and never concatenates a second
+        // name line speculatively.
+        val p = TicketDocument.parse(
+            "EPIC\n" +
+                "GAMES\n" +
+                "Has gastado 3,08 €\n" +
+                "Pago con tarjeta\n" +
+                "Total 3,08 €",
+            today = today
+        )
+        assertEquals("EPIC", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+    }
+
+    @Test
     fun `label followed by a date yields no merchant`() {
         val p = TicketDocument.parse(
             "Comercio\n" +
