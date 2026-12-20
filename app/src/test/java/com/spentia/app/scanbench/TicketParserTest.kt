@@ -701,4 +701,35 @@ class TicketParserTest {
         assertEquals(500L, p.totalCents.value)
         assertEquals("EUR", p.currency.value)
     }
+
+    @Test
+    fun `product description with price on next line is not the merchant`() {
+        // Supermarket layout: a single-word merchant in the header
+        // competes with longer product descriptions whose prices sit
+        // on their own lines — the description must not outscore it.
+        val p = TicketParser.parse(
+            "VERDULERIA" + NL +
+                "TOMATE PERA SUELTO" + NL +
+                "1,25" + NL +
+                "PAN BARRA" + NL +
+                "0,60" + NL +
+                "TOTAL 1,85",
+            today = today
+        )
+        assertEquals("VERDULERIA", p.merchant.value)
+        assertEquals(185L, p.totalCents.value)
+    }
+
+    @Test
+    fun `long street address does not outscore a short name`() {
+        // Header addresses are multi-word and score well — they are
+        // where the shop is, never what it is called.
+        val p = TicketParser.parse(
+            "FRUTERIA SOL" + NL +
+                "AV DE LA CONSTITUCION 45" + NL +
+                "TOTAL 3,40",
+            today = today
+        )
+        assertEquals("FRUTERIA SOL", p.merchant.value)
+    }
 }

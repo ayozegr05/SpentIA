@@ -75,6 +75,25 @@ object TicketParser {
     private fun containsWord(u: String, w: String): Boolean =
         Regex("""\b""" + Regex.escape(w) + """\b""").containsMatchIn(u)
 
+    /** Lines scanned first for the merchant — on upright receipts the
+     * name sits in the header. */
+    private const val HEAD_LINES = 8
+
+    /** A line holding only a price ("4,25", "1,25 EUR") — the line
+     * directly above it is a product description, never the name. */
+    private val PRICE_LINE =
+        Regex("""^[+*.]*\s*\d{1,4}[.,]\d{2}\s*([€$£]|EUR|USD|GBP)?\s*$""")
+
+    /**
+     * Street-address openings on receipt headers ("C/ MAYOR 12",
+     * "AV. DE LA PAZ") — they describe where the shop is, and a long
+     * address must not outscore a short real name.
+     */
+    private val ADDRESS_LINE = Regex(
+        """^(C/|C\.|CL\.?\s|CALLE\s|AV\.?\s|AVDA\.?\s|PLAZA\s|PZA\.?\s|""" +
+            """URB\.?\s|CTRA\.?\s|CARRETERA\s|CAMINO\s)"""
+    )
+
     /**
      * How credible a surviving line is as a business name. Real names
      * are multi-word and consistently cased; OCR-mangled legends show
@@ -266,26 +285,33 @@ object TicketParser {
 
         // The merchant is a heuristic, not verified text — it is marked
         // INFERRED so the review dialog flags it as a guess the user
-        // should check. Receipt boilerplate, card/EMV data and masked
-        // or amount-bearing lines are rejected, and among the survivors
-        // the most NAME-LIKE line wins. All lines are considered: OCR
-        // block order is not reading order — on a rotated photo of the
-        // real TPV ticket the lines came back bottom-up and the name
-        // sat at index 19 of 25.
-        val merchant = lines
-            .filter { l ->
+        // should check. Receipt boilerplate, card/EMV data, masked or
+        // amount-bearing lines, product descriptions (price on the
+        // next line) and street addresses are rejected, and among the
+        // survivors the most NAME-LIKE line wins. The header lines are
+        // tried first; only when they hold pure boilerplate is the
+        // whole text scanned — OCR block order is not reading order:
+        // on a rotated photo of the real TPV ticket the lines came
+        // back bottom-up and the name sat at index 19 of 25.
+        val merchant = lines.indices
+            .filter { i ->
+                val l = lines[i]
                 val u = stripAccents(l.uppercase())
                 val letters = l.count { it.isLetter() }
                 letters >= 3 &&
                     l.count { it.isDigit() } <= letters &&
                     !l.contains('*') &&
                     !AMOUNT.containsMatchIn(l) &&
+                    !PRICE_LINE.matches(lines.getOrNull(i + 1)?.trim().orEmpty()) &&
+                    !ADDRESS_LINE.containsMatchIn(u) &&
                     !DATE_FULL.containsMatchIn(l) && !DATE_ISO.containsMatchIn(l) &&
                     !TOTAL_LINES.any { u.contains(it) } &&
                     MERCHANT_REJECT.none { u.contains(it) } &&
                     MERCHANT_REJECT_WORDS.none { containsWord(u, it) } &&
                     ISSUER_WORDS.none { containsWord(u, it) }
             }
+            .let { idx -> idx.filter { it < HEAD_LINES }.ifEmpty { idx } }
+            .map { lines[it] }
             .maxByOrNull { merchantScore(it) }
         val merchantField =
             merchant?.let { TicketField.inferred(it) } ?: TicketField.unknown()
