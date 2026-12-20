@@ -284,21 +284,22 @@ object BankingScreenParser {
             if (bareIdx < 0) return emptySet()
             if ((bareIdx until clusterEnd).none { isFreeTextHeading(uppers[it]) })
                 return emptySet()
-            val excluded = mutableSetOf<Int>()
-            // Multiline note block: every name-like line AFTER the
-            // labeled Total amount — the label's own value always
-            // sits above it, so these belong to the note.
-            labeledAmountAnchor(bareIdx)?.let { anchor ->
-                for (i in anchor + 1 until lines.size)
-                    if (merchantCandidateValue(lines[i]) != null)
-                        excluded += i
-            }
-            // And the last name-like value overall — a lone note row
-            // stacked above the amount.
-            (clusterEnd until lines.size).lastOrNull {
+            val names = (clusterEnd until lines.size).filter {
                 merchantCandidateValue(lines[it]) != null
-            }?.let { excluded += it }
-            return excluded
+            }
+            if (names.isEmpty()) return emptySet()
+            val anchor = labeledAmountAnchor(bareIdx)
+            val above = if (anchor == null) emptyList()
+                else names.filter { it < anchor }
+            val below = if (anchor == null) names
+                else names.filter { it > anchor }
+            // Every name below the Total amount is note content. Above
+            // it, a SINGLE name is the label's value only when the
+            // note content is already accounted for below — any other
+            // arrangement is ambiguous ownership, never a merchant.
+            val eligible = if (above.size == 1 && below.isNotEmpty())
+                setOf(above.single()) else emptySet()
+            return names.toSet() - eligible
         }
 
         /** value to `true` when it is direct inline/next-line evidence. */
