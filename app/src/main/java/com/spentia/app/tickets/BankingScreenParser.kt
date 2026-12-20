@@ -99,7 +99,11 @@ object BankingScreenParser {
         "NUMERO", "IBAN",
         // Document section labels, the help footer and abbreviated
         // wallet names seen in real OCR output.
-        "COMPROBANTE", "CONTACTO", "AYUDA", "G PAY"
+        "COMPROBANTE", "CONTACTO", "AYUDA", "G PAY",
+        // Field headings and free-text note rows — never the merchant,
+        // whether they follow a bare label or sit beside the amount.
+        "NOTA", "DESCRIPCION", "OBSERVACION", "COMENTARIO",
+        "MENSAJE", "ASUNTO", "REFERENCIA", "MOTIVO"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.
@@ -258,12 +262,15 @@ object BankingScreenParser {
             }
             // Labels-first ordering (real TR screens): the bare label's
             // value is the nearest valid name above the Total amount —
-            // positional association, honest INFERRED.
+            // positional association, honest INFERRED. The scan stops
+            // at another bare label: values never cross field headings.
             if (bareIdx >= 0) {
                 labeledAmountAnchor(bareIdx)?.let { anchor ->
-                    for (j in anchor - 1 downTo bareIdx + 1)
+                    for (j in anchor - 1 downTo bareIdx + 1) {
+                        if (uppers[j].trimEnd(':') in LABEL_WORDS) break
                         merchantCandidateValue(lines[j])
                             ?.let { return it to false }
+                    }
                 }
             }
             return null

@@ -323,6 +323,62 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `field heading after comercio is not its value`() {
+        // Audit repro: a bare "Comercio" followed by another field
+        // heading ("Nota", "Descripción") yields no merchant at all —
+        // containing letters is not enough to be the value.
+        for (heading in listOf("Nota", "Descripción")) {
+            val p = TicketDocument.parse(
+                "Has gastado 39,49 €\n" +
+                    "Pago con tarjeta\n" +
+                    "Comercio\n" +
+                    "$heading\n" +
+                    "Total\n" +
+                    "39,49 €",
+                today = today
+            )
+            assertTrue("heading=$heading", p.merchant.isUnknown)
+        }
+    }
+
+    @Test
+    fun `note row beside the amount does not shadow the real merchant`() {
+        // Audit repro: a free-text note sits between the merchant value
+        // and the amount — the note is rejected and the labeled value
+        // still resolves, honestly INFERRED.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "ADIDAS SANTA CRUZ\n" +
+                "Nota personal\n" +
+                "39,49 €",
+            today = today
+        )
+        assertEquals("ADIDAS SANTA CRUZ", p.merchant.value)
+        assertTrue(p.merchant.inferred)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
+    fun `note never wins over an inline labeled merchant`() {
+        // Coexistence: an inline label is direct evidence and the note
+        // line beside the amount is simply ignored.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio Adidas Store\n" +
+                "Total\n" +
+                "Nota personal\n" +
+                "39,49 €",
+            today = today
+        )
+        assertEquals("Adidas Store", p.merchant.value)
+        assertFalse(p.merchant.inferred)
+    }
+
+    @Test
     fun `payment-method row alone leaves the merchant unknown`() {
         // With no credible name at all, "Pagado con >" must surface as
         // UNKNOWN — never as the merchant.
