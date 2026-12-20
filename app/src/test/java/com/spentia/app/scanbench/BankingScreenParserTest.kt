@@ -158,6 +158,26 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `label values reject field rows and nav chrome`() {
+        // "Importe 39,49", "Saldo disponible 1.500,00", "Inicio" —
+        // none of these can ever be a merchant, whatever label they
+        // sit under.
+        for (value in listOf(
+            "Importe 39,49", "Saldo disponible 1.500,00", "Inicio"
+        )) {
+            val p = TicketDocument.parse(
+                "Comercio\n" +
+                    "$value\n" +
+                    "Has gastado 3,08 €\n" +
+                    "Pago con tarjeta\n" +
+                    "Total 3,08 €",
+                today = today
+            )
+            assertTrue("value=$value", p.merchant.isUnknown)
+        }
+    }
+
+    @Test
     fun `label followed by a date yields no merchant`() {
         val p = TicketDocument.parse(
             "Comercio\n" +
@@ -354,6 +374,23 @@ class BankingScreenParserTest {
                 "Has gastado 4,50 €\n" +
                 "Pago con tarjeta\n" +
                 "Has recibido 0,24 € de Saveback\n" +
+                "Total 4,50 €",
+            today = today
+        )
+        assertEquals(450L, p.totalCents.value)
+        assertEquals("EXPENSE", p.direction.value)
+    }
+
+    @Test
+    fun `split verb above a saveback amount does not vote`() {
+        // "Has recibido" alone on its row, the Saveback amount below:
+        // verb and figure form one secondary pair — no income vote.
+        val p = TicketDocument.parse(
+            "CAFETERIA NORTE\n" +
+                "Has gastado 4,50 €\n" +
+                "Pago con tarjeta\n" +
+                "Has recibido\n" +
+                "0,24 € de Saveback\n" +
                 "Total 4,50 €",
             today = today
         )

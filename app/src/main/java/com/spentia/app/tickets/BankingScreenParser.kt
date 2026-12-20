@@ -88,7 +88,8 @@ object BankingScreenParser {
         "ABONO", "CASHBACK", "INTERES", "COMISION",
         "RESUMEN", "DETALLE", "COMPARTIR", "DESCARGAR", "DOCUMENTO",
         "DESGLOSE", "INFORMACION", "CONCEPTO", "CATEGORIA",
-        "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO", "BENEFICIARIO"
+        "MOVIMIENTO", "ESTADO", "FECHA", "DESTINATARIO", "BENEFICIARIO",
+        "INICIO", "IMPORTE", "SALDO", "DISPONIBLE"
     )
 
     /** "Comercio Epic Games" / "Remitente Ana" — labeled entity lines.
@@ -169,13 +170,20 @@ object BankingScreenParser {
         // ---------- Direction ----------
         // Verbs and the sign on candidate lines are direct evidence;
         // income and expense signals together are a conflict -> UNKNOWN.
-        // Secondary lines never vote: "Has recibido 0,24 € de Saveback"
-        // is a reward figure, not the transaction type.
+        // Secondary lines never vote — and a BARE verb line delegating
+        // to a secondary amount row below it ("Has recibido" /
+        // "0,24 € de Saveback") belongs to that secondary figure, so
+        // it cannot vote either.
+        fun isBareVerbToSecondary(i: Int) =
+            isVerb(i) && amountOf(i) == null &&
+                i + 1 < lines.size && isSecondary(i + 1)
         val incomeHit = lines.indices.any { i ->
-            !isSecondary(i) && INCOME_VERBS.any { uppers[i].contains(it) }
+            !isSecondary(i) && !isBareVerbToSecondary(i) &&
+                INCOME_VERBS.any { uppers[i].contains(it) }
         } || candidates.any { signOf(lines[it.idx]) == 1 }
         val expenseHit = lines.indices.any { i ->
-            !isSecondary(i) && EXPENSE_VERBS.any { uppers[i].contains(it) }
+            !isSecondary(i) && !isBareVerbToSecondary(i) &&
+                EXPENSE_VERBS.any { uppers[i].contains(it) }
         } || candidates.any { signOf(lines[it.idx]) == -1 }
 
         // ---------- Merchant / sender ----------
