@@ -280,6 +280,43 @@ object BankingScreenParser {
          * the LAST name-like value of the block — that content can
          * never be promoted to merchant through any fallback.
          */
+        fun isLabelLikeLine(i: Int): Boolean =
+            amountOf(i) == null && merchantCandidateValue(lines[i]) == null
+
+        /** Inside a contiguous run of label-like lines that contains
+         *  a bare LABEL_WORDS label — i.e. part of the label cluster. */
+        fun inLabelCluster(h: Int): Boolean {
+            var a = h
+            while (a - 1 >= 0 && isLabelLikeLine(a - 1)) a--
+            var b = h
+            while (b + 1 < lines.size && isLabelLikeLine(b + 1)) b++
+            return (a..b).any { uppers[it].trimEnd(':') in LABEL_WORDS }
+        }
+
+        /**
+         * Lines owned by STANDALONE free-text blocks anywhere in the
+         * input — before, between or after the labels. A heading
+         * outside the label cluster owns the contiguous run of
+         * name-like lines below it; that content can never reach a
+         * merchant fallback. Cluster headings are handled by the
+         * labels-first pairing in [noteContentIndices] instead.
+         */
+        fun standaloneNoteContent(): Set<Int> {
+            val owned = mutableSetOf<Int>()
+            for (h in lines.indices) {
+                if (!isFreeTextHeading(uppers[h]) || inLabelCluster(h))
+                    continue
+                var j = h + 1
+                while (j < lines.size &&
+                    merchantCandidateValue(lines[j]) != null) {
+                    owned += j
+                    j++
+                }
+            }
+            return owned
+        }
+        val ownedContent = standaloneNoteContent()
+
         fun noteContentIndices(bareIdx: Int, clusterEnd: Int): Set<Int> {
             if (bareIdx < 0) return emptySet()
             if ((bareIdx until clusterEnd).none { isFreeTextHeading(uppers[it]) })
@@ -326,7 +363,8 @@ object BankingScreenParser {
                 labeledAmountAnchor(bareIdx)?.let { anchor ->
                     for (j in anchor - 1 downTo bareIdx + 1) {
                         if (uppers[j].trimEnd(':') in LABEL_WORDS) break
-                        if (j in noteContentIdx) continue
+                        if (j in noteContentIdx || j in ownedContent)
+                            continue
                         // A free-text heading inside the VALUE block
                         // owns the line below it — that content is not
                         // this label's value. (Inside the label cluster
@@ -363,8 +401,9 @@ object BankingScreenParser {
                 !l.contains('*') && !l.contains('•') &&
                 !l.endsWith("...") && !l.endsWith('…') &&
                 idx !in headlineNoteIdx &&
-                // Content owned by a free-text heading is user prose,
-                // not a headline merchant.
+                // Content owned by a free-text block — anywhere in the
+                // input — is user prose, not a headline merchant.
+                idx !in ownedContent &&
                 (idx == 0 || !isFreeTextHeading(uppers[idx - 1])) &&
                 NotificationParser.extractAmount(l) == null &&
                 !TOTAL_LABEL.containsMatchIn(u) &&

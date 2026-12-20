@@ -482,6 +482,44 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `note block before comercio is never the merchant`() {
+        // Audit repro: a standalone free-text block precedes the
+        // labels — both content lines are owned by the note heading
+        // and cannot reach either fallback.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Nota\n" +
+                "Regalo de cumpleaños\n" +
+                "Para mamá\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "39,49 €",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
+    fun `note block after the amount is never the merchant`() {
+        // The same standalone block after the value region: still
+        // owned by its heading in every path.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "39,49 €\n" +
+                "Nota\n" +
+                "Regalo de cumpleaños\n" +
+                "Para mamá",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+    }
+
+    @Test
     fun `note never wins over an inline labeled merchant`() {
         // Coexistence: an inline label is direct evidence and the note
         // line beside the amount is simply ignored.
