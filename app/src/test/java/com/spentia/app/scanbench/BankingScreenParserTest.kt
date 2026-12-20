@@ -442,6 +442,26 @@ class BankingScreenParserTest {
     }
 
     @Test
+    fun `multiline note content is never the merchant`() {
+        // Audit repro: a two-line note after the amount — every
+        // name-like line below the Total belongs to the note block,
+        // not just the last one.
+        val p = TicketDocument.parse(
+            "Has gastado 39,49 €\n" +
+                "Pago con tarjeta\n" +
+                "Comercio\n" +
+                "Total\n" +
+                "Nota\n" +
+                "39,49 €\n" +
+                "Regalo de cumpleaños\n" +
+                "Para mamá",
+            today = today
+        )
+        assertTrue(p.merchant.isUnknown)
+        assertEquals(3949L, p.totalCents.value)
+    }
+
+    @Test
     fun `note never wins over an inline labeled merchant`() {
         // Coexistence: an inline label is direct evidence and the note
         // line beside the amount is simply ignored.

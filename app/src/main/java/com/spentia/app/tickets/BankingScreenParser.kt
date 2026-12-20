@@ -284,10 +284,21 @@ object BankingScreenParser {
             if (bareIdx < 0) return emptySet()
             if ((bareIdx until clusterEnd).none { isFreeTextHeading(uppers[it]) })
                 return emptySet()
-            val idx = (clusterEnd until lines.size).lastOrNull {
+            val excluded = mutableSetOf<Int>()
+            // Multiline note block: every name-like line AFTER the
+            // labeled Total amount — the label's own value always
+            // sits above it, so these belong to the note.
+            labeledAmountAnchor(bareIdx)?.let { anchor ->
+                for (i in anchor + 1 until lines.size)
+                    if (merchantCandidateValue(lines[i]) != null)
+                        excluded += i
+            }
+            // And the last name-like value overall — a lone note row
+            // stacked above the amount.
+            (clusterEnd until lines.size).lastOrNull {
                 merchantCandidateValue(lines[it]) != null
-            } ?: return emptySet()
-            return setOf(idx)
+            }?.let { excluded += it }
+            return excluded
         }
 
         /** value to `true` when it is direct inline/next-line evidence. */
