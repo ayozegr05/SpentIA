@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Auto Backup rules (API <31). The automatic local backups written by
+    AutoBackups must never leave the device through platform backup:
+    the auto_backups directory is excluded from cloud backup. Manual
+    export remains the user-controlled way to move data off-device.
+-->
+<full-backup-content>
+    <exclude domain="file" path="auto_backups/" />
+</full-backup-content>

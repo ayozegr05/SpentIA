@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Data extraction rules (API 31+). The automatic local backups
+    written by AutoBackups are excluded from cloud backup so they are
+    never uploaded through platform backup settings. Device-to-device
+    transfer is left enabled: moving to a new phone locally is not an
+    upload and keeps the snapshots useful.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="auto_backups/" />
+    </cloud-backup>
+</data-extraction-rules>
