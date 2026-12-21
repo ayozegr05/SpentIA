@@ -963,4 +963,51 @@ class LocalAssistantTest {
         val a = resolve("compara mis gastos en ocio este mes y el anterior")
         assertTrue(a is AssistantAnswer.Ambiguous)
     }
+
+    // ---- "el anterior" resolves against its period context ----
+
+    @Test
+    fun `este ano y el anterior comparan el año actual contra el previo`() {
+        // Nieve cruza el año: Forfait 45,00 en dic-2024, Refugio
+        // 78,00 en ene-2025 — totales distintos por lado.
+        val a = resolve(
+            "compara mis gastos en el viaje de Nieve de este año y el anterior"
+        ) as AssistantAnswer.Compare
+        assertEquals("en 2024", a.first.label)
+        assertEquals("en 2025", a.second.label)
+        assertEquals(4_500L, a.first.totals.knownCents)
+        assertEquals(7_800L, a.second.totals.knownCents)
+        assertEquals(3_300L, a.diffCents)
+    }
+
+    @Test
+    fun `este mes y el anterior siguen siendo meses`() {
+        // Gasolina: 30,00 en nov-2025 y 75,00 en dic-2025.
+        val a = resolve(
+            "compara mis gastos en gasolina de este mes y el anterior"
+        ) as AssistantAnswer.Compare
+        assertEquals("en noviembre de 2025", a.first.label)
+        assertEquals("en diciembre de 2025", a.second.label)
+        assertEquals(30_00L, a.first.totals.knownCents)
+        assertEquals(75_00L, a.second.totals.knownCents)
+    }
+
+    @Test
+    fun `ano explicito y el anterior resuelven el año previo a ese`() {
+        // "el anterior" se ancla a 2024 → 2023, no al año pasado.
+        val a = resolve("compara mis gastos de 2024 y el anterior")
+            as AssistantAnswer.Compare
+        assertEquals("en 2023", a.first.label)
+        assertEquals("en 2024", a.second.label)
+        assertEquals(0L, a.first.totals.knownCents)
+        assertEquals(36_320L, a.second.totals.knownCents)
+    }
+
+    @Test
+    fun `el anterior sin periodo de referencia pide clarificacion`() {
+        assertTrue(resolve("¿cuánto gasté el anterior?")
+            is AssistantAnswer.Clarify)
+        assertTrue(resolve("compara mis gastos del anterior")
+            is AssistantAnswer.Clarify)
+    }
 }

@@ -232,6 +232,15 @@ class LocalAssistant @Inject constructor(
                     "\"compara diciembre 2025 y enero 2026\"."
             )
         }
+        // "el anterior" without a sibling period is never guessed:
+        // neither a month nor a year is silently substituted.
+        if (periodParse.ambiguousRelative) {
+            return AssistantAnswer.Clarify(
+                "¿El anterior con respecto a qué periodo? Escríbelo " +
+                    "junto a otro periodo, por ejemplo \"este mes y " +
+                    "el anterior\" o \"este año y el anterior\"."
+            )
+        }
 
         // Every entity kind is matched separately so a collision is a
         // clarification, never a silent pick.
@@ -638,7 +647,10 @@ class LocalAssistant @Inject constructor(
         /** A month could not be bound to a year while year tokens
          *  exist in the question — the association needs the user's
          *  clarification instead of a guess. */
-        val ambiguousYear: Boolean = false
+        val ambiguousYear: Boolean = false,
+        /** "el anterior" had no sibling period to resolve its
+         *  granularity against — clarify instead of guessing. */
+        val ambiguousRelative: Boolean = false
     )
 
     /** (end position, month number, bound year?) for every month
@@ -667,13 +679,17 @@ class LocalAssistant @Inject constructor(
         Regex("\\beste\\s+mes\\b").findAll(q).forEach {
             found += it.range.first to monthPeriod(YearMonth.from(today))
         }
-        // "el anterior" must follow a month context — a bare
-        // "anterior" would wrongly catch "año anterior".
-        Regex("\\bmes\\s+(pasado|anterior)\\b|\\bel\\s+anterior\\b")
-            .findAll(q).forEach {
-                found += it.range.first to
-                    monthPeriod(YearMonth.from(today).minusMonths(1))
-            }
+        // "el anterior" defers to the period it pairs with: it is
+        // resolved below once every sibling anchor is known — a bare
+        // "anterior" would wrongly catch "año anterior" anyway.
+        val deferredAnterior = mutableListOf<Int>()
+        Regex("\\bmes\\s+(pasado|anterior)\\b").findAll(q).forEach {
+            found += it.range.first to
+                monthPeriod(YearMonth.from(today).minusMonths(1))
+        }
+        Regex("\\b(?:el|del)\\s+anterior\\b").findAll(q).forEach {
+            deferredAnterior += it.range.first
+        }
         Regex("\\beste\\s+ano\\b").findAll(q).forEach {
             found += it.range.first to yearPeriod(today.year)
         }
@@ -714,13 +730,32 @@ class LocalAssistant @Inject constructor(
                 found += it.range.first to yearPeriod(it.value.toInt())
             }
         }
+        // "el anterior" copies the granularity of its closest anchor:
+        // a year anchor makes it the previous year ("este año y el
+        // anterior"), a month anchor the previous month. Without an
+        // anchor there is nothing honest to resolve → clarify.
+        var unresolvedRelative = false
+        deferredAnterior.forEach { pos ->
+            val sibling = found.filter { it.first < pos }
+                .maxByOrNull { it.first }?.second
+                ?: found.minByOrNull { it.first }?.second
+            when {
+                sibling?.year != null ->
+                    found += pos to yearPeriod(sibling.year - 1)
+                sibling?.yearMonth != null ->
+                    found += pos to
+                        monthPeriod(sibling.yearMonth.minusMonths(1))
+                else -> unresolvedRelative = true
+            }
+        }
         return PeriodParse(
             periods = found
                 .distinctBy { it.second.from }
                 .sortedBy { it.first }
                 .map { it.second }
                 .take(2),
-            ambiguousYear = ambiguous
+            ambiguousYear = ambiguous,
+            ambiguousRelative = unresolvedRelative
         )
     }
 
