@@ -7,6 +7,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
+import com.spentia.app.core.RestoreRecovery
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
@@ -41,6 +42,8 @@ class AjustesViewModel @Inject constructor(
 
     suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
 
+    fun recoveryStatus(): RestoreRecovery.Status = RestoreRecovery.status(context)
+
     suspend fun restoreBackup(
         json: String,
         confirmLegacy: Boolean = false
@@ -49,43 +52,66 @@ class AjustesViewModel @Inject constructor(
         // generation bump is durable BEFORE the destructive replace, so
         // a crash can never leave restored rows exposed to stale intents
         // — at worst, pre-issued actions die against preserved data.
+        // BAK-02b: the same pre-write hook captures the validated
+        // recovery snapshot — if it cannot be persisted the restore is
+        // aborted and the current data is preserved.
         return InstallmentReminders.withRestoreLock {
             val result = BackupManager.restore(db, json, confirmLegacy) {
-                InstallmentReminders.bumpGeneration(context)
+                InstallmentReminders.bumpGeneration(context) &&
+                    RestoreRecovery.capture(context, db)
             }
-            when (result) {
-                is BackupManager.RestoreResult.Success -> {
-                    // FX-01: los marcadores se limpian SOLO en éxito —
-                    // las categorías restauradas pueden reutilizar ids y
-                    // un marcador residual silenciaría una alerta.
-                    settings.clearBudgetAlertMarkers()
-                    // FX-01 audit r1: la restauración es un trigger de
-                    // revalidación — la caché de tipos se reemplazó y
-                    // las fechas restauradas pueden necesitar tipos.
-                    fxRates.afterExternalEvent(
-                        db.expenseDao().getAll()
-                            .filter { it.currency != "EUR" }
-                            .mapTo(mutableSetOf()) {
-                                com.spentia.app.data.money.FxDates.of(it)
-                            }
-                    )
-                    SpentIAWidget.updateAll(context)
-                    // Previously issued notifications reference rows the
-                    // restore replaced; drop them and re-issue whatever
-                    // is actually due under the new generation.
-                    cancelNotifications()
-                    InstallmentReminders.checkDueLocked(context, db)
-                }
-                is BackupManager.RestoreResult.Failed -> {
-                    // Invalidation may already have happened: drop
-                    // stale prompts and regenerate applicable ones for
-                    // the preserved database.
-                    cancelNotifications()
-                    InstallmentReminders.checkDueLocked(context, db)
-                }
-                else -> {}
-            }
+            afterRestore(result)
             result
+        }
+    }
+
+    /**
+     * BAK-02b undo: restores the pre-restore snapshot through the same
+     * validated path and generation lock. The slot is NOT rewritten
+     * during undo (the state being undone must not overwrite it) and
+     * is only consumed after the restore succeeds — a failed or
+     * cancelled undo keeps recovery available.
+     */
+    suspend fun undoRestore(): BackupManager.RestoreResult {
+        return InstallmentReminders.withRestoreLock {
+            val result = RestoreRecovery.undo(context, db)
+            afterRestore(result)
+            result
+        }
+    }
+
+    private suspend fun afterRestore(result: BackupManager.RestoreResult) {
+        when (result) {
+            is BackupManager.RestoreResult.Success -> {
+                // FX-01: los marcadores se limpian SOLO en éxito —
+                // las categorías restauradas pueden reutilizar ids y
+                // un marcador residual silenciaría una alerta.
+                settings.clearBudgetAlertMarkers()
+                // FX-01 audit r1: la restauración es un trigger de
+                // revalidación — la caché de tipos se reemplazó y
+                // las fechas restauradas pueden necesitar tipos.
+                fxRates.afterExternalEvent(
+                    db.expenseDao().getAll()
+                        .filter { it.currency != "EUR" }
+                        .mapTo(mutableSetOf()) {
+                            com.spentia.app.data.money.FxDates.of(it)
+                        }
+                )
+                SpentIAWidget.updateAll(context)
+                // Previously issued notifications reference rows the
+                // restore replaced; drop them and re-issue whatever
+                // is actually due under the new generation.
+                cancelNotifications()
+                InstallmentReminders.checkDueLocked(context, db)
+            }
+            is BackupManager.RestoreResult.Failed -> {
+                // Invalidation may already have happened: drop
+                // stale prompts and regenerate applicable ones for
+                // the preserved database.
+                cancelNotifications()
+                InstallmentReminders.checkDueLocked(context, db)
+            }
+            else -> {}
         }
     }
 

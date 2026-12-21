@@ -114,7 +114,8 @@ object BackupManager {
      * [beforeDestructiveWrite] runs after full validation (and legacy
      * acceptance) but BEFORE the destructive transaction. Callers use it
      * to durably invalidate external state referencing the old database
-     * (e.g. the notification-action generation): if it returns false the
+     * (e.g. the notification-action generation) and to capture the
+     * BAK-02b pre-restore recovery snapshot: if it returns false the
      * restore is aborted with [RestoreResult.Failed] and nothing is
      * written. Ordering matters — a crash after the transaction commits
      * but before invalidation persisted would leave restored rows
@@ -125,7 +126,7 @@ object BackupManager {
         db: SpentIADatabase,
         json: String,
         confirmLegacy: Boolean = false,
-        beforeDestructiveWrite: () -> Boolean = { true }
+        beforeDestructiveWrite: suspend () -> Boolean = { true }
     ): RestoreResult {
         val parsed = when (val r = BackupValidator.parse(json)) {
             is BackupValidator.Result.Ok -> r.data

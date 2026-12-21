@@ -72,6 +72,10 @@ fun AjustesScreen(
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showLegacyConfirm by remember { mutableStateOf(false) }
+    var showUndoConfirm by remember { mutableStateOf(false) }
+    var recoveryStatus by remember {
+        mutableStateOf(viewModel.recoveryStatus())
+    }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
 
@@ -349,6 +353,26 @@ fun AjustesScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (recoveryStatus.available) {
+                    val undoWhen = java.time.Instant.ofEpochMilli(recoveryStatus.createdMs)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(
+                            java.time.format.DateTimeFormatter.ofPattern(
+                                "d MMM yyyy, HH:mm", java.util.Locale("es", "ES")
+                            )
+                        )
+                    Text(
+                        "Hay una copia de seguridad previa a la última restauración ($undoWhen).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { showUndoConfirm = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Deshacer restauración")
+                    }
+                }
             }
 
             item {
@@ -449,6 +473,7 @@ fun AjustesScreen(
                                 BackupManager.RestoreResult.Failed ->
                                     toast("Error al restaurar el backup")
                             }
+                            recoveryStatus = viewModel.recoveryStatus()
                         }
                     }
                 }) { Text("Restaurar") }
@@ -494,6 +519,7 @@ fun AjustesScreen(
                                 BackupManager.RestoreResult.Failed ->
                                     toast("Error al restaurar el backup")
                             }
+                            recoveryStatus = viewModel.recoveryStatus()
                         }
                     }
                 }) { Text("Restaurar") }
@@ -503,6 +529,37 @@ fun AjustesScreen(
                     showLegacyConfirm = false
                     pendingImport = null
                 }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showUndoConfirm) {
+        AlertDialog(
+            onDismissRequest = { showUndoConfirm = false },
+            title = { Text("Deshacer restauración") },
+            text = {
+                Text(
+                    "Se restaurará la copia de seguridad que se guardó justo antes de la " +
+                        "última restauración. Los cambios que hayas hecho después de esa " +
+                        "restauración se reemplazarán. ¿Continuar?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUndoConfirm = false
+                    scope.launch {
+                        when (viewModel.undoRestore()) {
+                            is BackupManager.RestoreResult.Success ->
+                                toast("Restauración deshecha")
+                            else ->
+                                toast("No se pudo deshacer la restauración")
+                        }
+                        recoveryStatus = viewModel.recoveryStatus()
+                    }
+                }) { Text("Deshacer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUndoConfirm = false }) { Text("Cancelar") }
             }
         )
     }
