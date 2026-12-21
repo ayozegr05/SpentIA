@@ -314,6 +314,36 @@ fun AjustesScreen(
                         Text("Restaurar")
                     }
                 }
+                val autoStatus = com.spentia.app.core.AutoBackups.status(context)
+                Text(
+                    when {
+                        !autoStatus.attempted ->
+                            "Copia automática: pendiente de la primera ejecución"
+                        else -> {
+                            val whenStr = java.time.Instant.ofEpochMilli(autoStatus.lastAttemptMs)
+                                .atZone(java.time.ZoneId.systemDefault())
+                                .format(
+                                    java.time.format.DateTimeFormatter.ofPattern(
+                                        "d MMM yyyy, HH:mm", java.util.Locale("es", "ES")
+                                    )
+                                )
+                            val outcome = when (autoStatus.lastResult) {
+                                com.spentia.app.core.AutoBackups.ResultCode.WRITTEN -> "guardada"
+                                com.spentia.app.core.AutoBackups.ResultCode.UNCHANGED ->
+                                    "sin cambios"
+                                com.spentia.app.core.AutoBackups.ResultCode.EXPORT_INCOMPATIBLE ->
+                                    "error: datos no exportables"
+                                com.spentia.app.core.AutoBackups.ResultCode.WRITE_FAILED ->
+                                    "error de escritura"
+                                else -> "desconocido"
+                            }
+                            "Copia automática: $outcome ($whenStr) · " +
+                                "${autoStatus.dailyCount} diarias + ${autoStatus.weeklyCount} semanales"
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             item {

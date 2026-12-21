@@ -83,6 +83,7 @@ class SpentIAApp : Application() {
             }
         }
         InstallmentReminders.schedule(this)
+        com.spentia.app.core.AutoBackups.schedule(this)
     }
 
     private suspend fun neededFxDates(): Set<String> =
