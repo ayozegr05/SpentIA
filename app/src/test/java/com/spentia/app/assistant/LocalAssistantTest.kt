@@ -81,6 +81,24 @@ class LocalAssistantTest {
         db.categoryDao().insert(
             CategoryEntity(name = "Retiro", icon = "🏖", colorHex = "#795548")
         )
+        val catHogar = db.categoryDao().insert(
+            CategoryEntity(
+                name = "Hogar", icon = "🏠",
+                colorHex = "#607D8B", budgetCents = 50_00
+            )
+        )
+        val catLibros = db.categoryDao().insert(
+            CategoryEntity(
+                name = "Libros", icon = "📚",
+                colorHex = "#8D6E63", budgetCents = 100_00
+            )
+        )
+        val catRopa = db.categoryDao().insert(
+            CategoryEntity(
+                name = "Ropa", icon = "👕",
+                colorHex = "#E91E63", budgetCents = 50_00
+            )
+        )
 
         tripGraciosa = db.tripDao().insert(
             TripEntity(name = "La Graciosa", startDate = ts(2025, 8, 3), endDate = ts(2025, 8, 10))
@@ -153,7 +171,24 @@ class LocalAssistantTest {
             expense("Nómina", 200_000, 2025, 12, 1, type = ExpenseType.INCOME),
             // Merchant whose name contains the "Ocio" category — the
             // collision resolves through clarification.
-            expense("Ocio Bar", 9_00, 2025, 12, 10)
+            expense("Ocio Bar", 9_00, 2025, 12, 10),
+            // Hogar: 45,00 known + a USD refund WITHOUT rate — the
+            // missing offset can invalidate any crossing → the budget
+            // verdict is undetermined (BudgetAlerts deferral).
+            expense("Bazar", 45_00, 2025, 12, 9).copy(categoryId = catHogar),
+            expense("Bazar", 10_00, 2025, 12, 9, currency = "USD",
+                type = ExpenseType.REFUND).copy(categoryId = catHogar),
+            // Libros: 20,00 known (20% of budget) + USD spend without
+            // rate → the missing spend defers the verdict.
+            expense("Librería", 20_00, 2025, 12, 9)
+                .copy(categoryId = catLibros),
+            expense("Librería", 30_00, 2025, 12, 9, currency = "USD")
+                .copy(categoryId = catLibros),
+            // Ropa: 45,00 known (90% of 50,00 — the 80% crossing is
+            // certain) + USD spend without rate → verdict + partial.
+            expense("Tienda", 45_00, 2025, 12, 9).copy(categoryId = catRopa),
+            expense("Tienda", 30_00, 2025, 12, 9, currency = "USD")
+                .copy(categoryId = catRopa)
         ).forEach { db.expenseDao().insert(it) }
 
         // ECB reference rates for the GBP fixtures: one pinned (final)
@@ -515,19 +550,19 @@ class LocalAssistantTest {
     @Test
     fun `resumen del mes con totales netos reintegros y media`() {
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(13, a.movementCount)
-        assertEquals(8, a.expenseCount)
-        // 179,00 EUR + 73,53 EUR(GBP) netos; 10,00 USD sin tipo.
-        assertEquals(25_253L, a.net.knownCents)
-        assertEquals(1, a.net.missingCount)
+        assertEquals(19, a.movementCount)
+        assertEquals(13, a.expenseCount)
+        // 289,00 EUR + 73,53 EUR(GBP) netos; 70,00 USD sin tipo.
+        assertEquals(36_253L, a.net.knownCents)
+        assertEquals(4, a.net.missingCount)
         assertEquals(1_000L, a.offsets.knownCents)
-        assertEquals(3_750L, a.averageCents)
+        assertEquals(3_725L, a.averageCents)
         assertTrue(a.averagePartial)
         // Income (Nómina) and holds must never enter the base:
         val text = runBlocking {
             assistant.answer("resúmeme mis gastos de diciembre", today)
         }
-        assertTrue(text.contains("252,53"))
+        assertTrue(text.contains("362,53"))
         assertTrue(text.contains("sin tipo"))
     }
 
@@ -580,7 +615,7 @@ class LocalAssistantTest {
         assertEquals("gasto total", a.subject)
         // Nov: Mercadona 46,30 + Repsol 30,00.
         assertEquals(7_630L, a.first.totals.knownCents)
-        assertEquals(25_253L, a.second.totals.knownCents)
+        assertEquals(36_253L, a.second.totals.knownCents)
         // Diciembre tiene un movimiento sin tipo → parcial, sin %.
         assertTrue(a.partial)
         assertEquals(null, a.pctChange)
@@ -623,7 +658,10 @@ class LocalAssistantTest {
     fun `categorias cerca del limite`() {
         val a = resolve("¿qué categorías se acercan a su límite?")
             as AssistantAnswer.BudgetOverview
-        assertEquals(listOf("Salud"), a.rows.map { it.name })
+        // Ropa (90% conocido, cruce cierto aunque parcial) y Salud
+        // (89%); Hogar y Libros quedan pendientes, no en la lista.
+        assertEquals(listOf("Ropa", "Salud"), a.rows.map { it.name })
+        assertEquals(2, a.pendingCount)
     }
 
     @Test
@@ -648,8 +686,8 @@ class LocalAssistantTest {
     fun `ingreso ordinario nunca rebaja el gasto`() {
         // Nómina 2.000,00 INCOME en diciembre no reduce ningún total.
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(25_253L, a.net.knownCents)
-        assertEquals(1, a.net.missingCount) // solo el USD sin tipo
+        assertEquals(36_253L, a.net.knownCents)
+        assertEquals(4, a.net.missingCount) // los USD sin tipo
     }
 
     @Test
@@ -677,5 +715,129 @@ class LocalAssistantTest {
         // responde el mes actual y lo etiqueta.
         val a = resolve("¿cuánto llevo gastado?") as AssistantAnswer.Summary
         assertTrue(a.periodLabel.contains("diciembre"))
+    }
+
+    // ---- FX integrity: missing rates are never silently skipped ----
+
+    @Test
+    fun `comercio con divisa sin tipo marca el faltante`() {
+        // Duty Free: EUR 60,00 + USD 45,00 sin tipo — el equivalente
+        // EUR nunca se presenta como total completo.
+        val a = resolve("¿cuánto gasté en Duty Free?") as AssistantAnswer.Merchant
+        assertEquals(1, a.totals.missingCount)
+        val text = runBlocking {
+            assistant.answer("¿cuánto gasté en Duty Free?", today)
+        }
+        assertTrue(text.contains("sin tipo"))
+        assertTrue(!text.contains("105,00"))
+    }
+
+    @Test
+    fun `viaje con divisa sin tipo marca el faltante`() {
+        // Londres: GBP 50,00 (Oyster+Pub) sin tipo + EUR 15,00.
+        val a = resolve("cuánto llevo en el viaje de Londres") as AssistantAnswer.Trip
+        assertEquals(2, a.totals.missingCount)
+        val text = runBlocking {
+            assistant.answer("cuánto llevo en el viaje de Londres", today)
+        }
+        assertTrue(text.contains("sin tipo"))
+    }
+
+    // ---- budget integrity: BudgetAlerts asymmetric deferral ----
+
+    @Test
+    fun `presupuesto con reintegro sin tipo no afirma el restante`() {
+        // Hogar: 45,00 conocidos (90%) + devolución USD sin tipo que
+        // puede invalidar el cruce → ningún veredicto definitivo.
+        val a = resolve("¿cuánto me queda de presupuesto en hogar?")
+            as AssistantAnswer.Budget
+        assertTrue(a.row.undetermined)
+        val text = runBlocking {
+            assistant.answer("¿cuánto me queda de presupuesto en hogar?", today)
+        }
+        assertTrue(!text.contains("quedan"))
+        assertTrue(text.contains("no puedo confirmar"))
+    }
+
+    @Test
+    fun `presupuesto con gasto sin tipo bajo umbral difiere el veredicto`() {
+        // Libros: 20,00 conocidos (20%) + gasto USD sin tipo → el
+        // pendiente puede cruzar el umbral → sin veredicto.
+        val a = resolve("¿cuánto me queda de presupuesto en libros?")
+            as AssistantAnswer.Budget
+        assertTrue(a.row.undetermined)
+    }
+
+    @Test
+    fun `presupuesto con cruce cierto se afirma pero se marca parcial`() {
+        // Ropa: 45,00 conocidos (90% de 50,00 → cruce del 80% cierto)
+        // + gasto USD sin tipo → veredicto con marca de parcial.
+        val a = resolve("¿cuánto me queda de presupuesto en ropa?")
+            as AssistantAnswer.Budget
+        assertTrue(!a.row.undetermined)
+        assertTrue(a.row.nearLimit)
+        val text = runBlocking {
+            assistant.answer("¿cuánto me queda de presupuesto en ropa?", today)
+        }
+        assertTrue(text.contains("quedan"))
+        assertTrue(text.contains("parcial"))
+    }
+
+    // ---- period interpretation ----
+
+    @Test
+    fun `comparacion conserva el año de cada mes`() {
+        val a = resolve("compara diciembre 2025 y enero 2026")
+            as AssistantAnswer.Compare
+        assertEquals("en diciembre de 2025", a.first.label)
+        assertEquals("en enero de 2026", a.second.label)
+        // Enero 2026 es futuro respecto a today (10-dic-2025): cero.
+        assertEquals(0L, a.second.totals.knownCents)
+    }
+
+    @Test
+    fun `mes sin año cuando otro lo tiene pide clarificacion`() {
+        val a = resolve("compara diciembre 2025 y enero")
+        assertTrue(a is AssistantAnswer.Clarify)
+    }
+
+    @Test
+    fun `año final compartido aplica a toda la enumeracion`() {
+        val a = resolve("compara enero y febrero de 2025")
+            as AssistantAnswer.Compare
+        assertEquals("en enero de 2025", a.first.label)
+        assertEquals("en febrero de 2025", a.second.label)
+    }
+
+    @Test
+    fun `viaje nombrado respeta el periodo pedido`() {
+        // La Graciosa es de junio 2025; "este mes" = diciembre → vacío
+        // y la etiqueta lo dice explícitamente.
+        val a = resolve("¿cuánto gasté en el viaje de La Graciosa este mes?")
+            as AssistantAnswer.Trip
+        assertEquals(0, a.count)
+        assertEquals("en diciembre de 2025", a.periodLabel)
+        val text = runBlocking {
+            assistant.answer(
+                "¿cuánto gasté en el viaje de La Graciosa este mes?", today
+            )
+        }
+        assertTrue(text.contains("no tiene gastos asociados"))
+        assertTrue(text.contains("diciembre"))
+    }
+
+    // ---- rankings: missing conversions warn about order ----
+
+    @Test
+    fun `ranking con conversiones pendientes advierte el orden parcial`() {
+        val a = resolve("¿cuáles son los 3 comercios donde más gasté este mes?")
+            as AssistantAnswer.Ranking
+        assertTrue(a.partial)
+        val text = runBlocking {
+            assistant.answer(
+                "¿cuáles son los 3 comercios donde más gasté este mes?", today
+            )
+        }
+        assertTrue(text.contains("orden parcial") || text.contains("sin tipo"))
     }
 }

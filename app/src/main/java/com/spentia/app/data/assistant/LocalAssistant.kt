@@ -61,14 +61,15 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String,
-            val eurEquivalentCents: Long? = null
+            val totals: ConvertedTotals
         ) : AssistantAnswer
 
         data class Trip(
             val name: String,
             val amounts: Map<String, Money>,
             val count: Int,
-            val eurEquivalentCents: Long? = null
+            val periodLabel: String?,
+            val totals: ConvertedTotals
         ) : AssistantAnswer
 
         data class TripYearRow(
@@ -104,7 +105,10 @@ class LocalAssistant @Inject constructor(
             val kind: String,
             val rows: List<RankRow>,
             val periodLabel: String,
-            val limit: Int
+            val limit: Int,
+            /** True when a missing conversion inside the period could
+             *  reorder the ranking — the order is not definitive. */
+            val partial: Boolean
         ) : AssistantAnswer
 
         /** Full period breakdown: totals, offsets, count, average,
@@ -145,6 +149,16 @@ class LocalAssistant @Inject constructor(
             val exceeded: Boolean get() = net.knownCents >= budgetCents
             val nearLimit: Boolean get() =
                 !exceeded && net.knownCents >= budgetCents * 4 / 5
+            val partial: Boolean get() = net.missingCount > 0
+
+            /** BudgetAlerts asymmetric deferral (FX-01): a missing
+             *  spend OFFSET can always invalidate a crossing, and
+             *  missing spend defers the verdict while the known net
+             *  has not certainly crossed the threshold — in both
+             *  cases no definitive exceeded/remaining may be claimed. */
+            val undetermined: Boolean get() =
+                net.missingOffsets > 0 ||
+                    (partial && !exceeded && !nearLimit)
         }
 
         data class Budget(
@@ -156,7 +170,9 @@ class LocalAssistant @Inject constructor(
             val rows: List<BudgetRow>,
             val periodLabel: String,
             val onlyExceeded: Boolean,
-            val onlyNearLimit: Boolean
+            val onlyNearLimit: Boolean,
+            /** Filtered-out rows whose verdict awaits FX rates. */
+            val pendingCount: Int = 0
         ) : AssistantAnswer
 
         /** The intent is clear but a detail is missing — ask, never
@@ -204,7 +220,18 @@ class LocalAssistant @Inject constructor(
 
         val term = extractTerm(q)
         val period = extractPeriod(q, today)
-        val periods = extractPeriods(q, today)
+        val periodParse = extractPeriods(q, today)
+        val periods = periodParse.periods
+        // A month that could not be bound to a year is never guessed:
+        // when years are present in the question, the association must
+        // be unambiguous or the user is asked.
+        if (periodParse.ambiguousYear && (isCompareIntent(q) || periods.size >= 2)) {
+            return AssistantAnswer.Clarify(
+                "No me queda claro de qué año es cada mes — " +
+                    "escríbelo junto al mes, por ejemplo " +
+                    "\"compara diciembre 2025 y enero 2026\"."
+            )
+        }
 
         // Every entity kind is matched separately so a collision is a
         // clarification, never a silent pick.
@@ -302,7 +329,9 @@ class LocalAssistant @Inject constructor(
                 return categoryTotal(expenses, cat, period, rates)
             }
             tripHits.size == 1 ->
-                return tripTotal(expenses, trips, tripHits.first(), rates)
+                return tripTotal(
+                    expenses, trips, tripHits.first(), period, rates
+                )
             merchHits.size == 1 ->
                 return merchantTotal(expenses, merchHits.first(), period, rates)
             TRIP_WORD.containsMatchIn(q) -> return AssistantAnswer.Ambiguous(
@@ -331,6 +360,7 @@ class LocalAssistant @Inject constructor(
         expenses: List<ExpenseEntity>,
         trips: List<TripEntity>,
         tripName: String,
+        period: Period?,
         rates: FxRateMap
     ): AssistantAnswer {
         val trip = trips.first { it.name == tripName }
@@ -338,12 +368,13 @@ class LocalAssistant @Inject constructor(
         // viaje — el ingreso ordinario queda fuera siempre.
         val own = expenses.filter {
             it.tripId == trip.id && (it.countsInTotals() || it.isSpendOffset())
-        }
+        }.let { l -> period?.let { l.inPeriod(it) } ?: l }
         return AssistantAnswer.Trip(
             name = trip.name,
             amounts = own.splitByCurrency(),
             count = own.size,
-            eurEquivalentCents = own.eurEquivalent(rates)
+            periodLabel = period?.label,
+            totals = own.convertedNet(rates, zone)
         )
     }
 
@@ -405,7 +436,7 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label ?: "en todo tu historial",
-            eurEquivalentCents = own.eurEquivalent(rates)
+            totals = own.convertedNet(rates, zone)
         )
     }
 
@@ -478,7 +509,7 @@ class LocalAssistant @Inject constructor(
         rates: FxRateMap
     ): AssistantAnswer {
         val base = expenses.inPeriod(period).spendable()
-        val rows: List<AssistantAnswer.RankRow> = when (kind) {
+        val allRows: List<AssistantAnswer.RankRow> = when (kind) {
             "categoría" -> {
                 val catMap = categories.associateBy { it.id }
                 base.groupBy { it.categoryId }
@@ -501,9 +532,12 @@ class LocalAssistant @Inject constructor(
         }.sortedByDescending { it.totals.knownCents }
         return AssistantAnswer.Ranking(
             kind = kind,
-            rows = rows.take(limit),
+            rows = allRows.take(limit),
             periodLabel = period.label,
-            limit = limit
+            limit = limit,
+            // A missing conversion anywhere in the period can reorder
+            // the ranking — the order is reported as non-definitive.
+            partial = allRows.any { it.totals.missingCount > 0 }
         )
     }
 
@@ -564,9 +598,37 @@ class LocalAssistant @Inject constructor(
     private fun isCompareIntent(q: String): Boolean =
         COMPARE_WORDS.any { it in q }
 
-    /** Two periods in mention order for "compara X y Y" / "X o Y". */
-    internal fun extractPeriods(q: String, today: LocalDate): List<Period> {
+    internal data class PeriodParse(
+        val periods: List<Period>,
+        /** A month could not be bound to a year while year tokens
+         *  exist in the question — the association needs the user's
+         *  clarification instead of a guess. */
+        val ambiguousYear: Boolean = false
+    )
+
+    /** (end position, month number, bound year?) for every month
+     *  mention; the year binds when it directly follows the month
+     *  ("enero 2026", "enero de 2026", "enero en 2026"). */
+    private fun monthMentions(q: String): List<Triple<Int, Int, Int?>> {
+        val years = YEAR_REGEX.findAll(q).toList()
+        return MONTHS.flatMap { (name, m) ->
+            "\\b$name\\b".toRegex().findAll(q).map { match ->
+                val bound = years.firstOrNull { y ->
+                    y.range.first > match.range.last &&
+                        q.substring(match.range.last + 1, y.range.first)
+                            .matches(Regex("\\s*(de|en)?\\s*"))
+                }?.value?.toInt()
+                Triple(match.range.last, m, bound)
+            }
+        }
+    }
+
+    /** Two periods in mention order for "compara X y Y" / "X o Y".
+     *  Each month keeps its own year; a standalone year qualifies the
+     *  months around it, and an unbindable month asks for clarity. */
+    internal fun extractPeriods(q: String, today: LocalDate): PeriodParse {
         val found = mutableListOf<Pair<Int, Period>>()
+        var ambiguous = false
         Regex("\\beste\\s+mes\\b").findAll(q).forEach {
             found += it.range.first to monthPeriod(YearMonth.from(today))
         }
@@ -581,26 +643,48 @@ class LocalAssistant @Inject constructor(
         Regex("\\bano\\s+pasado\\b|\\bano\\s+anterior\\b").findAll(q).forEach {
             found += it.range.first to yearPeriod(today.year - 1)
         }
-        val explicitYear = Regex("\\b(19|20)\\d{2}\\b").find(q)?.value?.toInt()
-        MONTHS.forEach { (name, m) ->
-            "\\b$name\\b".toRegex().findAll(q).forEach { match ->
-                val y = explicitYear
-                    ?: if (m <= today.monthValue) today.year else today.year - 1
-                found += match.range.first to monthPeriod(YearMonth.of(y, m))
-            }
+        val yearMatches = YEAR_REGEX.findAll(q).toList()
+        val months = monthMentions(q)
+        val boundYears = months.mapNotNull { it.third }.toSet()
+        val leftoverYears = yearMatches.filter {
+            it.value.toInt() !in boundYears
+        }
+        val lastMonth = months.lastOrNull()
+        // A trailing qualifier applies to the whole enumeration
+        // ("enero y febrero de 2025").
+        val trailingYear = months.lastOrNull { it.third != null }?.third
+        months.forEach { (end, m, bound) ->
+            val y = bound
+                // Shared trailing year only qualifies earlier months.
+                ?: trailingYear?.takeIf { end < (lastMonth?.first ?: 0) }
+                // A standalone year after the month ("enero, 2025") or
+                // leading the whole phrase ("en 2025, enero y febrero").
+                ?: leftoverYears.firstOrNull { it.range.first > end }
+                    ?.value?.toInt()
+                ?: leftoverYears.firstOrNull {
+                    it.range.last < (months.firstOrNull()?.first ?: 0)
+                }?.value?.toInt()
+                ?: run {
+                    if (yearMatches.isNotEmpty()) ambiguous = true
+                    if (m <= today.monthValue) today.year else today.year - 1
+                }
+            found += end to monthPeriod(YearMonth.of(y, m))
         }
         // A standalone year only counts as a period when the question
         // mentions no month — otherwise it binds to the month.
-        if (MONTHS.keys.none { "\\b$it\\b".toRegex().containsMatchIn(q) }) {
-            Regex("\\b(19|20)\\d{2}\\b").findAll(q).forEach {
+        if (months.isEmpty()) {
+            yearMatches.forEach {
                 found += it.range.first to yearPeriod(it.value.toInt())
             }
         }
-        return found
-            .distinctBy { it.second.from }
-            .sortedBy { it.first }
-            .map { it.second }
-            .take(2)
+        return PeriodParse(
+            periods = found
+                .distinctBy { it.second.from }
+                .sortedBy { it.first }
+                .map { it.second }
+                .take(2),
+            ambiguousYear = ambiguous
+        )
     }
 
     private fun previousPeriod(p: Period): Period? =
@@ -668,11 +752,23 @@ class LocalAssistant @Inject constructor(
         )
         val wantsExceeded = "superado" in q || "pasado" in q || "excedido" in q
         val wantsNear = "cerca" in q || "acerc" in q || "limite" in q
+        val allRows = withBudget.map(::row).sortedBy { it.name }
+        // Filtered views list only CERTAIN verdicts — a row awaiting
+        // FX rates is reported as pending, never as a confirmed
+        // crossing or a clean remaining amount (BudgetAlerts policy).
         val rows = when {
-            wantsExceeded -> withBudget.map(::row).filter { it.exceeded }
-            wantsNear -> withBudget.map(::row).filter { it.nearLimit }
-            else -> withBudget.map(::row)
-        }.sortedBy { it.name }
+            wantsExceeded ->
+                allRows.filter { it.exceeded && !it.undetermined }
+            wantsNear ->
+                allRows.filter { it.nearLimit && !it.undetermined }
+            else -> allRows
+        }
+        val pending =
+            if (wantsExceeded || wantsNear) {
+                allRows.count { it.undetermined }
+            } else {
+                0
+            }
         if (catMatches.size == 1) {
             val cat = categories.first { it.name == catMatches.first() }
             if ((cat.budgetCents ?: 0) <= 0) {
@@ -686,7 +782,8 @@ class LocalAssistant @Inject constructor(
             rows = rows,
             periodLabel = p.label,
             onlyExceeded = wantsExceeded,
-            onlyNearLimit = wantsNear
+            onlyNearLimit = wantsNear,
+            pendingCount = pending
         )
     }
 
@@ -698,32 +795,6 @@ class LocalAssistant @Inject constructor(
                     refundedCents = list.incomeCents()
                 )
             }
-
-    /**
-     * Equivalente EUR del neto (gasto − reintegros); null cuando no hay
-     * ninguna divisa extranjera — entonces la línea no aporta nada.
-     */
-    private fun List<ExpenseEntity>.eurEquivalent(rates: FxRateMap): Long? {
-        if (none { it.currency != "EUR" }) return null
-        var net = 0L
-        for (e in this) {
-            val w = when {
-                e.countsInTotals() -> 1
-                e.isSpendOffset() -> -1
-                else -> 0
-            }
-            if (w == 0) continue
-            when (val c = AmountConverter.convert(
-                e.amountCents, e.currency, FxDates.of(e, zone), rates
-            )) {
-                is AmountConverter.Converted.Same -> net += w * c.eurCents
-                is AmountConverter.Converted.Fixed -> net += w * c.eurCents
-                is AmountConverter.Converted.Estimated -> net += w * c.eurCents
-                AmountConverter.Converted.Missing -> Unit
-            }
-        }
-        return net
-    }
 
     /**
      * Resolves names against the question. A name is "typed" when the
@@ -822,7 +893,10 @@ class LocalAssistant @Inject constructor(
                 return yearPeriod(explicitYear)
         }
         val month = monthOf(q) ?: return null
-        val year = explicitYear
+        // Prefer the year written next to the month itself, then the
+        // question's explicit year, then the most recent occurrence.
+        val boundYear = monthMentions(q).firstOrNull()?.third
+        val year = boundYear ?: explicitYear
             ?: if (month <= today.monthValue) today.year else today.year - 1
         return monthPeriod(YearMonth.of(year, month))
     }
@@ -899,8 +973,7 @@ class LocalAssistant @Inject constructor(
 
     private fun render(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
-            val eurHint = answer.eurEquivalentCents
-                ?.let { "\n≈ **${formatCents(it)}** en total." } ?: ""
+            val eurHint = totalsLine(answer.totals)
             if (answer.amounts.isEmpty()) {
                 "No tienes movimientos en **${answer.name}** ${answer.periodLabel}."
             } else if (answer.amounts.size == 1) {
@@ -923,16 +996,19 @@ class LocalAssistant @Inject constructor(
         }
 
         is AssistantAnswer.Trip -> {
-            val eurHint = answer.eurEquivalentCents
-                ?.let { "\n≈ **${formatCents(it)}** en total." } ?: ""
+            val eurHint = totalsLine(answer.totals)
+            val whenLabel = answer.periodLabel ?: ""
             if (answer.amounts.isEmpty()) {
-                "El viaje **${answer.name}** no tiene gastos asociados todavía."
+                "El viaje **${answer.name}** no tiene gastos asociados" +
+                    (if (whenLabel.isEmpty()) " todavía." else " $whenLabel.")
             } else if (answer.amounts.size == 1) {
                 val (cur, m) = answer.amounts.entries.first()
-                "**${answer.name}**: gastado **${formatCents(m.spentCents, cur)}** " +
+                "**${answer.name}**: gastado " +
+                    "**${formatCents(m.spentCents, cur)}**$whenLabel " +
                     "(${answer.count} movimientos)." + eurHint
             } else {
-                "**${answer.name}** (${answer.count} movimientos):\n" +
+                "**${answer.name}**$whenLabel " +
+                    "(${answer.count} movimientos):\n" +
                     multiCurrencyLines(answer.amounts) + eurHint
             }
         }
@@ -996,6 +1072,10 @@ class LocalAssistant @Inject constructor(
                         append("${i + 1}. **${r.name}** — ")
                         append("**${r.totals.display { formatCents(it) }}** ")
                         append("(${r.count} movimientos)\n")
+                    }
+                    if (answer.partial) {
+                        append("(orden parcial: hay movimientos sin tipo ")
+                        append("de cambio — el orden puede cambiar)")
                     }
                 }.trimEnd()
             }
@@ -1069,6 +1149,10 @@ class LocalAssistant @Inject constructor(
                 append("**${formatCents(r.budgetCents)}**. ")
                 append("Llevas ${r.net.display { formatCents(it) }}")
                 when {
+                    r.undetermined -> append(
+                        " — pero faltan tipos de cambio: no puedo confirmar" +
+                            " cuánto queda ni si ya lo superaste."
+                    )
                     r.exceeded -> append(
                         " — superado por **${formatCents(-r.remainingCents)}**."
                     )
@@ -1080,15 +1164,15 @@ class LocalAssistant @Inject constructor(
                         " — te quedan **${formatCents(r.remainingCents)}**."
                     )
                 }
-                if (r.net.missingCount > 0) {
-                    append(" Hay ${r.net.missingCount} movimiento(s) sin tipo")
-                    append(" de cambio que podrían cambiar esta cifra.")
+                if (!r.undetermined && r.net.missingCount > 0) {
+                    append(" (parcial: ${r.net.missingCount} sin tipo —")
+                    append(" la cifra puede subir)")
                 }
             }
         }
 
         is AssistantAnswer.BudgetOverview -> {
-            if (answer.rows.isEmpty()) {
+            if (answer.rows.isEmpty() && answer.pendingCount == 0) {
                 when {
                     answer.onlyExceeded ->
                         "Ningún presupuesto está superado ${answer.periodLabel}."
@@ -1099,18 +1183,31 @@ class LocalAssistant @Inject constructor(
                 }
             } else {
                 buildString {
-                    append("Presupuestos ${answer.periodLabel}:\n")
+                    if (answer.rows.isEmpty()) {
+                        append("Ningún presupuesto confirmado ")
+                        append("${answer.periodLabel}.\n")
+                    } else {
+                        append("Presupuestos ${answer.periodLabel}:\n")
+                    }
                     answer.rows.forEach { r ->
                         append("· **${r.name}** ${formatCents(r.budgetCents)}: ")
                         append(r.net.display { formatCents(it) })
                         when {
+                            r.undetermined ->
+                                append(" — sin confirmar (faltan tipos)")
                             r.exceeded ->
                                 append(" — superado ${formatCents(-r.remainingCents)}")
                             r.nearLimit -> append(" — ≥80%, quedan ${formatCents(r.remainingCents)}")
                             else -> append(" — quedan ${formatCents(r.remainingCents)}")
                         }
-                        if (r.net.missingCount > 0) append(" (parcial)")
+                        if (!r.undetermined && r.net.missingCount > 0) {
+                            append(" (parcial)")
+                        }
                         append("\n")
+                    }
+                    if (answer.pendingCount > 0) {
+                        append("· ${answer.pendingCount} presupuesto(s) ")
+                        append("sin confirmar — faltan tipos de cambio.")
                     }
                 }.trimEnd()
             }

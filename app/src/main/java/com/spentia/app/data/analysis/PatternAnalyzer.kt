@@ -78,14 +78,21 @@ object PatternAnalyzer {
             )
         }
 
-        // Variación por categoría vs mes anterior (neto por categoría)
+        // Variación por categoría vs mes anterior (neto por categoría).
+        // Solo cuando AMBOS meses están completamente convertidos: un
+        // tipo pendiente contado como cero fabricaría la variación.
         val prevByCat = prev.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { signed(it) ?: 0L } }
         val currByCat = cur.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { signed(it) ?: 0L } }
 
-        currByCat.forEach { (catId, total) ->
-            val prevTotal = prevByCat[catId] ?: return@forEach
+        currByCat.forEach { (catId, list) ->
+            val prevList = prevByCat[catId] ?: return@forEach
+            if (list.any { signed(it) == null } ||
+                prevList.any { signed(it) == null }
+            ) {
+                return@forEach
+            }
+            val total = list.sumOf { signed(it)!! }
+            val prevTotal = prevList.sumOf { signed(it)!! }
             if (prevTotal > 0 && total > prevTotal * 1.25) {
                 val name = catId?.let { categories[it]?.name } ?: "Sin categoría"
                 val pct = ((total - prevTotal).toFloat() / prevTotal * 100).toInt()
@@ -94,30 +101,44 @@ object PatternAnalyzer {
         }
 
         // Uso de presupuestos sobre el neto — la misma evaluación que
-        // BudgetAlerts (80% aviso, 100% superado).
-        currByCat.forEach { (catId, total) ->
+        // BudgetAlerts (80% aviso, 100% superado) incluida su deferral
+        // asimétrico: un reintegro sin tipo siempre puede invalidar el
+        // cruce; el gasto sin tipo difiere hasta que el neto conocido
+        // cruce con certeza.
+        currByCat.forEach { (catId, list) ->
             val cat = catId?.let { categories[it] } ?: return@forEach
             val budget = cat.budgetCents ?: return@forEach
             if (budget <= 0) return@forEach
+            val missing = list.count { signed(it) == null }
+            val missingOffsets =
+                list.count { it.isSpendOffset() && signed(it) == null }
+            val total = list.sumOf { signed(it) ?: 0L }
             val ratio = total.toFloat() / budget
+            if (missingOffsets > 0 || (missing > 0 && ratio < 0.8f)) {
+                return@forEach
+            }
+            val suffix = if (missing > 0) " (parcial)" else ""
             when {
                 ratio >= 1f -> insights += Insight(
-                    "Presupuesto de ${cat.name} superado (${(ratio * 100).toInt()}%)."
+                    "Presupuesto de ${cat.name} superado (${(ratio * 100).toInt()}%)$suffix."
                 )
                 ratio >= 0.8f -> insights += Insight(
-                    "Ya llevas el ${(ratio * 100).toInt()}% del presupuesto de ${cat.name}."
+                    "Ya llevas el ${(ratio * 100).toInt()}% del presupuesto de ${cat.name}$suffix."
                 )
             }
         }
 
         // Ticket medio del comercio principal — compra media, solo
-        // gastos liquidados (los reintegros no son compras).
+        // gastos liquidados (los reintegros no son compras) y solo
+        // comercios totalmente convertidos (un tipo pendiente no
+        // puede ni ganar ni distorsionar la media).
         cur.filter { it.countsInTotals() }
             .groupBy { it.merchant }
-            .maxByOrNull { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
+            .filter { (_, l) -> l.all { eurValue(it) != null } }
+            .maxByOrNull { (_, l) -> l.sumOf { eurValue(it)!! } }
             ?.let { (merchant, list) ->
                 if (merchant != null && list.size >= 2) {
-                    val avg = list.sumOf { eurValue(it) ?: 0L } / list.size
+                    val avg = list.sumOf { eurValue(it)!! } / list.size
                     insights += Insight(
                         "Ticket medio en $merchant: ${euros(avg)} (${list.size} veces este mes)."
                     )
