@@ -268,13 +268,45 @@ class LocalAssistant @Inject constructor(
                         "o el anterior\"."
                 )
             }
+            // The subject resolves like any other query: a single
+            // entity wins, several ask for clarification, and an
+            // unmatched named subject is NOT silently turned into a
+            // global spending comparison.
+            val subjectHits =
+                catMatches.size + tripMatches.size + merchantMatches.size
+            if (subjectHits > 1) {
+                val kinds = listOf(catMatches, tripMatches, merchantMatches)
+                    .count { it.isNotEmpty() }
+                val candidates = buildList {
+                    catMatches.forEach {
+                        add(if (kinds > 1) "la categoría $it" else it)
+                    }
+                    tripMatches.forEach {
+                        add(if (kinds > 1) "el viaje $it" else it)
+                    }
+                    merchantMatches.forEach {
+                        add(if (kinds > 1) "el comercio $it" else it)
+                    }
+                }
+                return AssistantAnswer.Ambiguous("entidad", candidates)
+            }
             val subject = when {
                 catMatches.size == 1 ->
                     categories.first { it.name == catMatches.first() }
                         .let { EntityRef.Category(it.id, it.name) }
+                tripMatches.size == 1 ->
+                    trips.first { it.name == tripMatches.first() }
+                        .let { EntityRef.Trip(it.id, it.name) }
                 merchantMatches.size == 1 ->
                     EntityRef.Merchant(merchantMatches.first())
                 else -> null
+            }
+            if (subject == null && term.isNotBlank()) {
+                return AssistantAnswer.NotFound(
+                    question.trim(),
+                    (merchantNames.take(3) + trips.map { it.name }.take(2))
+                        .sorted()
+                )
             }
             return compareAnswer(expenses, subject, pair.first, pair.second, rates)
         }
@@ -444,6 +476,7 @@ class LocalAssistant @Inject constructor(
     private sealed interface EntityRef {
         data class Category(val id: Long, val name: String) : EntityRef
         data class Merchant(val name: String) : EntityRef
+        data class Trip(val id: Long, val name: String) : EntityRef
     }
 
     private fun List<ExpenseEntity>.inPeriod(p: Period): List<ExpenseEntity> =
@@ -457,12 +490,14 @@ class LocalAssistant @Inject constructor(
             null -> this
             is EntityRef.Category -> filter { it.categoryId == s.id }
             is EntityRef.Merchant -> filter { it.merchant == s.name }
+            is EntityRef.Trip -> filter { it.tripId == s.id }
         }
 
     private fun subjectLabel(s: EntityRef?): String = when (s) {
         null -> "gasto total"
         is EntityRef.Category -> "gasto en ${s.name}"
         is EntityRef.Merchant -> "gasto en ${s.name}"
+        is EntityRef.Trip -> "gasto en el viaje ${s.name}"
     }
 
     // ---- categories ----
@@ -632,7 +667,9 @@ class LocalAssistant @Inject constructor(
         Regex("\\beste\\s+mes\\b").findAll(q).forEach {
             found += it.range.first to monthPeriod(YearMonth.from(today))
         }
-        Regex("\\bmes\\s+(pasado|anterior)\\b|\\bel\\s+anterior\\b|\\banterior\\b")
+        // "el anterior" must follow a month context — a bare
+        // "anterior" would wrongly catch "año anterior".
+        Regex("\\bmes\\s+(pasado|anterior)\\b|\\bel\\s+anterior\\b")
             .findAll(q).forEach {
                 found += it.range.first to
                     monthPeriod(YearMonth.from(today).minusMonths(1))
@@ -890,11 +927,12 @@ class LocalAssistant @Inject constructor(
     internal fun extractPeriod(q: String, today: LocalDate): Period? {
         val explicitYear = Regex("\\b(19|20)\\d{2}\\b").find(q)?.value?.toInt()
         when {
-            "mes pasado" in q -> return monthPeriod(
+            "mes pasado" in q || "mes anterior" in q -> return monthPeriod(
                 YearMonth.from(today.minusMonths(1))
             )
             "este mes" in q -> return monthPeriod(YearMonth.from(today))
-            "ano pasado" in q && explicitYear == null ->
+            ("ano pasado" in q || "ano anterior" in q) &&
+                explicitYear == null ->
                 return yearPeriod(today.year - 1)
             "este ano" in q && explicitYear == null ->
                 return yearPeriod(today.year)

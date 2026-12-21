@@ -203,7 +203,11 @@ class LocalAssistantTest {
                 .copy(categoryId = catTransporte),
             // Octubre: a single USD expense with no rate — a period
             // whose known total is zero but not empty.
-            expense("DutyShop", 25_00, 2025, 10, 15, currency = "USD")
+            expense("DutyShop", 25_00, 2025, 10, 15, currency = "USD"),
+            // La Graciosa extra movements in Nov/Dec so trip-scoped
+            // comparisons have distinct spending per period.
+            expense("Ferry", 20_00, 2025, 11, 20, tripId = tripGraciosa),
+            expense("Ferry", 30_00, 2025, 12, 3, tripId = tripGraciosa)
         ).forEach { db.expenseDao().insert(it) }
 
         // ECB reference rates for the GBP fixtures: one pinned (final)
@@ -344,19 +348,19 @@ class LocalAssistantTest {
         // the totals entirely — never shown as "devueltos".
         val a = resolve("¿cuánto llevo en el viaje de La Graciosa?") as AssistantAnswer.Trip
         assertEquals("La Graciosa", a.name)
-        assertEquals(38_500L, a.amounts["EUR"]!!.spentCents)
-        assertEquals(2, a.count)
+        assertEquals(43_500L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(4, a.count)
         val text = runBlocking {
             assistant.answer("¿cuánto llevo en el viaje de La Graciosa?", today)
         }
         assertTrue(!text.contains("devueltos"))
-        assertTrue(text.contains("385,00 €"))
+        assertTrue(text.contains("435,00 €"))
     }
 
     @Test
     fun `viaje se reconoce sin la palabra viaje`() {
         val a = resolve("cuanto llevo en la graciosa") as AssistantAnswer.Trip
-        assertEquals(38_500L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(43_500L, a.amounts["EUR"]!!.spentCents)
     }
 
     @Test
@@ -381,9 +385,9 @@ class LocalAssistantTest {
         val nieve25 = a25.rows.first { it.tripName == "Nieve" }
         assertEquals(7_800L, nieve25.amounts["EUR"]!!.spentCents)
         val graciosa = a25.rows.first { it.tripName == "La Graciosa" }
-        assertEquals(38_500L, graciosa.amounts["EUR"]!!.spentCents)
-        // 38 500 + 7 800 + 1 500 (Harrods EUR en Londres) — por moneda, nunca mezclado
-        assertEquals(47_800L, a25.spentTotals["EUR"])
+        assertEquals(43_500L, graciosa.amounts["EUR"]!!.spentCents)
+        // 43 500 + 7 800 + 1 500 (Harrods EUR en Londres) — por moneda, nunca mezclado
+        assertEquals(52_800L, a25.spentTotals["EUR"])
         assertEquals(5_000L, a25.spentTotals["GBP"])
     }
 
@@ -429,12 +433,12 @@ class LocalAssistantTest {
     fun `balance anual multimoneda lista netos por moneda sin sumarlos`() {
         val a = resolve("balance de viajes de 2025") as AssistantAnswer.TripYear
         assertEquals(5_000L, a.spentTotals["GBP"])
-        assertEquals(47_800L, a.spentTotals["EUR"])
+        assertEquals(52_800L, a.spentTotals["EUR"])
 
         val text = runBlocking {
             assistant.answer("balance de viajes de 2025", today)
         }
-        assertTrue(text.contains("478,00 €") && text.contains("50,00 £"))
+        assertTrue(text.contains("528,00 €") && text.contains("50,00 £"))
         // Londres row keeps both currencies visible, unmixed
         assertTrue(text.contains("Londres"))
     }
@@ -565,19 +569,19 @@ class LocalAssistantTest {
     @Test
     fun `resumen del mes con totales netos reintegros y media`() {
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(21, a.movementCount)
-        assertEquals(15, a.expenseCount)
-        // 324,00 EUR + 73,53 EUR(GBP) netos; 90,00 USD sin tipo.
-        assertEquals(39_753L, a.net.knownCents)
+        assertEquals(22, a.movementCount)
+        assertEquals(16, a.expenseCount)
+        // 354,00 EUR + 73,53 EUR(GBP) netos; 90,00 USD sin tipo.
+        assertEquals(42_753L, a.net.knownCents)
         assertEquals(5, a.net.missingCount)
         assertEquals(1_000L, a.offsets.knownCents)
-        assertEquals(3_704L, a.averageCents)
+        assertEquals(3_646L, a.averageCents)
         assertTrue(a.averagePartial)
         // Income (Nómina) and holds must never enter the base:
         val text = runBlocking {
             assistant.answer("resúmeme mis gastos de diciembre", today)
         }
-        assertTrue(text.contains("397,53"))
+        assertTrue(text.contains("427,53"))
         assertTrue(text.contains("sin tipo"))
     }
 
@@ -628,9 +632,9 @@ class LocalAssistantTest {
         val a = resolve("compara mis gastos de noviembre y diciembre")
             as AssistantAnswer.Compare
         assertEquals("gasto total", a.subject)
-        // Nov: Mercadona 46,30 + Repsol 30,00.
-        assertEquals(7_630L, a.first.totals.knownCents)
-        assertEquals(39_753L, a.second.totals.knownCents)
+        // Nov: Mercadona 46,30 + Repsol 30,00 + Ferry (viaje) 20,00.
+        assertEquals(9_630L, a.first.totals.knownCents)
+        assertEquals(42_753L, a.second.totals.knownCents)
         // Diciembre tiene un movimiento sin tipo → parcial, sin %.
         assertTrue(a.partial)
         assertEquals(null, a.pctChange)
@@ -705,7 +709,7 @@ class LocalAssistantTest {
     fun `ingreso ordinario nunca rebaja el gasto`() {
         // Nómina 2.000,00 INCOME en diciembre no reduce ningún total.
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(39_753L, a.net.knownCents)
+        assertEquals(42_753L, a.net.knownCents)
         assertEquals(5, a.net.missingCount) // los USD sin tipo
     }
 
@@ -870,19 +874,20 @@ class LocalAssistantTest {
 
     @Test
     fun `viaje nombrado respeta el periodo pedido`() {
-        // La Graciosa es de junio 2025; "este mes" = diciembre → vacío
-        // y la etiqueta lo dice explícitamente.
+        // La Graciosa acumula 435,00 en total pero solo 30,00 en
+        // diciembre — el filtro de periodo aísla el mes pedido.
         val a = resolve("¿cuánto gasté en el viaje de La Graciosa este mes?")
             as AssistantAnswer.Trip
-        assertEquals(0, a.count)
+        assertEquals(1, a.count)
+        assertEquals(3_000L, a.amounts["EUR"]!!.spentCents)
         assertEquals("en diciembre de 2025", a.periodLabel)
         val text = runBlocking {
             assistant.answer(
                 "¿cuánto gasté en el viaje de La Graciosa este mes?", today
             )
         }
-        assertTrue(text.contains("no tiene gastos asociados"))
-        assertTrue(text.contains("diciembre"))
+        assertTrue(text.contains("30,00 €"))
+        assertTrue(!text.contains("435,00"))
     }
 
     // ---- rankings: missing conversions warn about order ----
@@ -898,5 +903,64 @@ class LocalAssistantTest {
             )
         }
         assertTrue(text.contains("orden parcial") || text.contains("sin tipo"))
+    }
+
+    // ---- relative periods ----
+
+    @Test
+    fun `mes anterior se interpreta como noviembre no todo el historial`() {
+        val a = resolve("¿cuánto gasté en gasolina el mes anterior?")
+            as AssistantAnswer.Category
+        assertEquals("en noviembre de 2025", a.periodLabel)
+        assertEquals(3_000L, a.totals.knownCents)
+    }
+
+    @Test
+    fun `ano anterior se interpreta como el año previo`() {
+        val a = resolve("¿cuánto gasté en mercadona el año anterior?")
+            as AssistantAnswer.Merchant
+        assertEquals(0, a.count)
+        assertTrue(a.periodLabel.contains("2024"))
+    }
+
+    @Test
+    fun `presupuesto del mes anterior evalua ese mes`() {
+        val a = resolve("¿cuánto me queda de presupuesto en salud el mes anterior?")
+            as AssistantAnswer.Budget
+        assertEquals("en noviembre de 2025", a.periodLabel)
+        // Salud no tiene movimientos en noviembre → queda todo.
+        assertEquals(9_000L, a.row.remainingCents)
+    }
+
+    // ---- comparison subjects ----
+
+    @Test
+    fun `comparacion con viaje como sujeto filtra por tripId`() {
+        // La Graciosa: 20,00 en noviembre vs 30,00 en diciembre —
+        // nunca el gasto global de esos meses.
+        val a = resolve(
+            "compara mis gastos en el viaje de La Graciosa en noviembre y diciembre"
+        ) as AssistantAnswer.Compare
+        assertTrue(a.subject.contains("viaje"))
+        assertEquals(2_000L, a.first.totals.knownCents)
+        assertEquals(3_000L, a.second.totals.knownCents)
+        assertEquals(1_000L, a.diffCents)
+        assertEquals(50.0, a.pctChange!!, 0.01)
+    }
+
+    @Test
+    fun `comparacion con sujeto desconocido no se vuelve global`() {
+        // "zara" no existe: no se sustituye por el gasto total.
+        val a = resolve("compara mis gastos en zara en noviembre y diciembre")
+        assertTrue(
+            a is AssistantAnswer.NotFound || a is AssistantAnswer.Clarify
+        )
+    }
+
+    @Test
+    fun `comparacion con sujeto ambiguo pide clarificacion`() {
+        // "Ocio" es categoría y a la vez el comercio "Ocio Bar".
+        val a = resolve("compara mis gastos en ocio este mes y el anterior")
+        assertTrue(a is AssistantAnswer.Ambiguous)
     }
 }
