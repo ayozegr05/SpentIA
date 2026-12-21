@@ -52,16 +52,26 @@ class AjustesViewModel @Inject constructor(
         // generation bump is durable BEFORE the destructive replace, so
         // a crash can never leave restored rows exposed to stale intents
         // — at worst, pre-issued actions die against preserved data.
-        // BAK-02b: the same pre-write hook captures the validated
-        // recovery snapshot — if it cannot be persisted the restore is
-        // aborted and the current data is preserved.
+        // BAK-02b: the same pre-write hook stages the validated
+        // recovery snapshot inside the destructive transaction — if it
+        // cannot be persisted the restore is aborted and the current
+        // data is preserved. The staged file is promoted to the live
+        // slot ONLY on success, so a failed or cancelled restore never
+        // loses the previous recovery snapshot.
         return InstallmentReminders.withRestoreLock {
-            val result = BackupManager.restore(db, json, confirmLegacy) {
-                InstallmentReminders.bumpGeneration(context) &&
-                    RestoreRecovery.capture(context, db)
+            try {
+                val result = BackupManager.restore(db, json, confirmLegacy) {
+                    InstallmentReminders.bumpGeneration(context) &&
+                        RestoreRecovery.capture(context, db)
+                }
+                if (result is BackupManager.RestoreResult.Success) {
+                    RestoreRecovery.promote(context)
+                }
+                afterRestore(result)
+                result
+            } finally {
+                RestoreRecovery.discardPending(context)
             }
-            afterRestore(result)
-            result
         }
     }
 

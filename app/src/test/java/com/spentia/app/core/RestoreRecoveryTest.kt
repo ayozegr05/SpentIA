@@ -143,14 +143,22 @@ class RestoreRecoveryTest {
     private suspend fun exportJson(d: SpentIADatabase = db) =
         (BackupManager.export(d) as BackupManager.ExportResult.Success).json
 
-    /** The exact hook chain AjustesViewModel.restoreBackup installs. */
+    /** The exact hook chain AjustesViewModel.restoreBackup installs:
+     * stage inside the transaction, promote only on success, discard
+     * leftovers on any exit (failure or cancellation). */
     private suspend fun restoreWithCapture(
         json: String,
         confirmLegacy: Boolean = false
     ) = InstallmentReminders.withRestoreLock {
-        BackupManager.restore(db, json, confirmLegacy) {
-            InstallmentReminders.bumpGeneration(ctx) &&
-                RestoreRecovery.capture(ctx, db)
+        try {
+            val result = BackupManager.restore(db, json, confirmLegacy) {
+                InstallmentReminders.bumpGeneration(ctx) &&
+                    RestoreRecovery.capture(ctx, db)
+            }
+            if (result is RestoreResult.Success) RestoreRecovery.promote(ctx)
+            result
+        } finally {
+            RestoreRecovery.discardPending(ctx)
         }
     }
 
@@ -217,28 +225,112 @@ class RestoreRecoveryTest {
     }
 
     @Test
-    fun `write failure aborts the restore before any write`() = runBlocking {
-        seedA(); seedB()
-        val before = snapshot()
+    fun `write failure aborts the restore and keeps the previous slot`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        val slotA = RestoreRecovery.read(ctx)
+        // The staged write fails: the restore aborts AND the snapshot
+        // captured by the earlier successful restore survives intact.
         RestoreRecovery.fileWriter = { _, _ -> throw IOException("disk full") }
-        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbB)))
-        assertEquals(before, snapshot())
-        assertTrue(!RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbC)))
+        assertEquals(snapshot(dbB), snapshot())
+        assertEquals(slotA, RestoreRecovery.read(ctx))
     }
 
     @Test
-    fun `restore failure after capture preserves data and keeps the slot`() = runBlocking {
-        seedA(); seedB()
-        val before = snapshot()
-        // Deterministic mid-transaction failure AFTER the snapshot was
-        // captured: the destructive write rolls back and recovery stays.
+    fun `failed restore preserves data and the previous slot stays undoable`() = runBlocking {
+        seedA(); seedB(); seedC()
+        val snapA = snapshot()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Deterministic mid-transaction failure AFTER the new snapshot
+        // was staged: the destructive write rolls back, the staged file
+        // is discarded and the previous usable slot is untouched.
         db.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER fail_restore BEFORE INSERT ON expenses " +
                 "BEGIN SELECT RAISE(ABORT, 'forced'); END"
         )
-        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbB)))
-        assertEquals(before, snapshot())
+        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbC)))
+        assertEquals(snapshot(dbB), snapshot())
         assertTrue(RestoreRecovery.status(ctx).available)
+        // The slot still holds the pre-B state: undo returns to A.
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_restore")
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+    }
+
+    @Test
+    fun `cancelled restore keeps the previous recovery slot`() = runBlocking {
+        seedA(); seedB(); seedC()
+        val snapA = snapshot()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Cancellation inside the destructive transaction propagates —
+        // it is not folded into Failed — and the previous slot survives.
+        RestoreRecovery.exporter = { throw CancellationException("stop") }
+        try {
+            restoreWithCapture(exportJson(dbC))
+            fail("expected CancellationException")
+        } catch (e: CancellationException) {
+            // expected
+        }
+        assertEquals(snapshot(dbB), snapshot())
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+    }
+
+    @Test
+    fun `write inside the destructive transaction lands in the snapshot`() = runBlocking {
+        seedA(); seedB()
+        // A financial write that reaches the destructive transaction
+        // before the replace is part of the state being replaced — the
+        // staged snapshot must contain it so undo can bring it back.
+        val late = expA2.copy(id = 77, merchant = "Late write")
+        RestoreRecovery.exporter = { d ->
+            d.expenseDao().insert(late)
+            BackupManager.export(d)
+        }
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // The late row was replaced like everything else...
+        assertEquals(snapshot(dbB), snapshot())
+        // ...but undo restores it: the snapshot covered it.
+        assertEquals(RestoreResult.Success, undo())
+        assertTrue(db.expenseDao().getAll().any { it.id == 77L && it.merchant == "Late write" })
+    }
+
+    @Test
+    fun `a committed concurrent write is never lost from both sides`() = runBlocking {
+        seedA(); seedB()
+        // Racing writer: whatever lands before the snapshot's read goes
+        // into the slot; whatever lands after the commit survives in
+        // the restored DB. Nothing may disappear from BOTH.
+        val inserted = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val writer = async {
+            (100L..140L).forEach { id ->
+                runCatching {
+                    db.expenseDao().insert(
+                        expA2.copy(id = id, merchant = "racing $id")
+                    )
+                    inserted.add(id)
+                }
+                kotlinx.coroutines.yield()
+            }
+        }
+        val result = restoreWithCapture(exportJson(dbB))
+        writer.await()
+        val finalIds = db.expenseDao().getAll().map { it.id }.toSet()
+        val slotIds = RestoreRecovery.read(ctx)
+            ?.let { com.google.gson.JsonParser.parseString(it).asJsonObject }
+            ?.getAsJsonArray("expenses")
+            ?.map { it.asJsonObject.get("id").asLong }?.toSet()
+            .orEmpty()
+        inserted.forEach { id ->
+            assertTrue(
+                "expense $id lost from restored DB and recovery slot",
+                id in finalIds || id in slotIds
+            )
+        }
+        // The restore itself still reported coherently.
+        assertTrue(result == RestoreResult.Success || result == RestoreResult.Failed)
     }
 
     @Test

@@ -3,22 +3,35 @@ package com.spentia.app.core
 import android.content.Context
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.BackupManager
+import com.spentia.app.data.repository.BackupValidator
 import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * BAK-02b — pre-restore recovery snapshot and undo.
  *
  * Before a destructive restore replaces the database, the current
  * state is exported through the SAME validated contract
- * ([BackupManager.export] revalidates its own output) and persisted
- * atomically into a single dedicated slot: `files/recovery/pre_restore.json`.
+ * ([BackupManager.export] revalidates its own output) inside the
+ * destructive transaction itself — the snapshot reads exactly the
+ * rows that transaction is about to replace, so no concurrent write
+ * can slip between snapshot and replacement. The export is persisted
+ * atomically into a STAGING file, and only promoted to the single
+ * live slot `files/recovery/pre_restore.json` after the restore
+ * reports success.
  *
  * Safety properties:
- * - Exactly one recovery slot. A new restore overwrites it atomically
- *   (tmp + rename); the undo action never writes it — the slot is only
- *   consumed AFTER a successful undo restore, so failures and
- *   cancellations keep recovery available.
+ * - Exactly one recovery slot. Staging + explicit promotion mean a
+ *   failed or cancelled restore can never overwrite the previous
+ *   usable snapshot — a leftover `pre_restore.pending` from a killed
+ *   process is never promoted (promotion runs only on an explicit
+ *   success signal, never on file existence) and is overwritten or
+ *   discarded by the next run.
+ * - The undo action never writes the slot: it is consumed only AFTER
+ *   a successful undo restore, so failures and cancellations keep
+ *   recovery available.
  * - Isolation: the slot lives outside `auto_backups/`, so BAK-02a
  *   retention can never prune it; `backup_rules.xml` /
  *   `data_extraction_rules.xml` exclude `recovery/` from cloud backup
@@ -32,6 +45,7 @@ object RestoreRecovery {
 
     const val DIR_NAME = "recovery"
     private const val FILE_NAME = "pre_restore.json"
+    private const val PENDING_NAME = "pre_restore.pending"
 
     /** Injectable export — tests simulate an incompatible snapshot. */
     internal var exporter: suspend (SpentIADatabase) -> BackupManager.ExportResult =
@@ -47,17 +61,28 @@ object RestoreRecovery {
     /** Snapshot of what the Settings screen shows. */
     data class Status(val available: Boolean, val createdMs: Long)
 
+    /**
+     * Availability requires a slot that actually parses under the
+     * restore contract — file existence alone is not proof (a corrupt
+     * or truncated write must never surface as a usable undo).
+     */
     fun status(context: Context): Status {
         val f = file(context)
-        val exists = f.isFile
-        return Status(available = exists, createdMs = if (exists) f.lastModified() else 0L)
+        val usable = f.isFile &&
+            runCatching { f.readText() }.getOrNull()
+                ?.let { BackupValidator.parse(it) is BackupValidator.Result.Ok } == true
+        return Status(available = usable, createdMs = if (usable) f.lastModified() else 0L)
     }
 
     /**
-     * Exports and persists the current database as the recovery
-     * snapshot. Returns false on an incompatible export or any storage
-     * failure — callers must then ABORT the restore. Cancellation is
-     * never swallowed: it propagates like any worker cancellation.
+     * Exports the current database and stages it as the recovery
+     * snapshot (atomic write of `pre_restore.pending`). Returns false
+     * on an incompatible export or any storage failure — callers must
+     * then ABORT the restore. Cancellation is never swallowed: it
+     * propagates like any worker cancellation.
+     *
+     * Must be called INSIDE the restore's destructive transaction so
+     * the staged snapshot matches the exact rows being replaced.
      */
     suspend fun capture(context: Context, db: SpentIADatabase): Boolean {
         val export = try {
@@ -68,7 +93,7 @@ object RestoreRecovery {
             return false
         }
         if (export !is BackupManager.ExportResult.Success) return false
-        val target = file(context)
+        val target = pendingFile(context)
         return try {
             target.parentFile?.mkdirs()
             fileWriter(target, export.json)
@@ -81,7 +106,39 @@ object RestoreRecovery {
     }
 
     /**
-     * Undo: restores the snapshot through the same validated path —
+     * Promotes the staged snapshot to the live slot (atomic replace).
+     * Call ONLY after the restore transaction reports success — never
+     * on staging-file existence. If the move fails the previous slot
+     * is left untouched: still a valid, older recovery.
+     */
+    fun promote(context: Context) {
+        val pending = pendingFile(context)
+        if (!pending.isFile) return
+        val slot = file(context)
+        runCatching {
+            Files.move(
+                pending.toPath(), slot.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        }.onFailure {
+            runCatching {
+                Files.move(
+                    pending.toPath(), slot.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        }
+    }
+
+    /** Drops a staged-but-unpromoted snapshot (failed/cancelled
+     * restore). No-op when nothing is staged. */
+    fun discardPending(context: Context) {
+        pendingFile(context).delete()
+    }
+
+    /**
+     * Undo: restores the slot through the same validated path —
      * the file is re-validated, then all tables are replaced in one
      * transaction under the usual generation invalidation. The slot is
      * deliberately NOT recaptured here: the state being undone must
@@ -112,10 +169,13 @@ object RestoreRecovery {
     /** Consumes the slot. Call only AFTER a successful undo restore. */
     fun clear(context: Context) {
         file(context).delete()
+        pendingFile(context).delete()
         File(dir(context), "$FILE_NAME.tmp").delete()
     }
 
     private fun dir(context: Context): File = File(context.filesDir, DIR_NAME)
 
     private fun file(context: Context): File = File(dir(context), FILE_NAME)
+
+    private fun pendingFile(context: Context): File = File(dir(context), PENDING_NAME)
 }
