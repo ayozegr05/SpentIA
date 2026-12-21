@@ -735,6 +735,15 @@ class LocalAssistant @Inject constructor(
     ): AssistantAnswer {
         // Budget semantics = dashboard: monthly net spending vs the
         // category's budgetCents; the period defaults to this month.
+        if (period != null && period.yearMonth == null) {
+            // Budgets are MONTHLY — a year (or any non-month span)
+            // must never be silently compared against one month.
+            return AssistantAnswer.Clarify(
+                "Los presupuestos son mensuales — dime un mes concreto" +
+                    " (por ejemplo \"presupuesto en diciembre\")" +
+                    " y te digo cuánto queda."
+            )
+        }
         val p = period ?: currentMonth(today)
         val withBudget = categories.filter { (it.budgetCents ?: 0) > 0 }
         if (withBudget.isEmpty()) {
@@ -1124,20 +1133,35 @@ class LocalAssistant @Inject constructor(
             append("· ${answer.second.label.trimStart()}: ")
             append(answer.second.totals.display { formatCents(it) } + "\n")
             val sign = if (answer.diffCents >= 0) "+" else "−"
-            append("Diferencia: **$sign${formatCents(kotlin.math.abs(answer.diffCents))}**")
+            if (answer.partial) {
+                // Missing FX on either side can move the difference in
+                // EITHER direction (a missing refund raises the net) —
+                // the known figure is never presented as definitive.
+                append("Diferencia conocida: ")
+                append("**$sign${formatCents(kotlin.math.abs(answer.diffCents))}**")
+            } else {
+                append("Diferencia: ")
+                append("**$sign${formatCents(kotlin.math.abs(answer.diffCents))}**")
+            }
             answer.pctChange?.let {
                 append(" (${if (it >= 0) "+" else "−"}${"%.0f".format(kotlin.math.abs(it))}%)")
             }
             if (answer.second.totals.knownCents == 0L &&
                 answer.first.totals.knownCents == 0L
             ) {
-                append(" — no hay gasto registrado en ninguno de los dos periodos.")
+                if (answer.partial) {
+                    append(" — no se puede calcular: hay movimientos")
+                    append(" sin tipo de cambio")
+                } else {
+                    append(" — no hay gasto registrado en ninguno")
+                    append(" de los dos periodos")
+                }
             } else if (answer.pctChange == null && !answer.partial) {
-                append(" — sin base suficiente para el porcentaje.")
+                append(" — sin base suficiente para el porcentaje")
             }
             if (answer.partial) {
-                append("\n(parcial: hay movimientos sin tipo de cambio — ")
-                append("la diferencia real puede ser mayor)")
+                append("\n(parcial: hay movimientos sin tipo de cambio —")
+                append(" la diferencia puede variar en cualquier dirección)")
             }
             append(".")
         }
@@ -1153,8 +1177,19 @@ class LocalAssistant @Inject constructor(
                         " — pero faltan tipos de cambio: no puedo confirmar" +
                             " cuánto queda ni si ya lo superaste."
                     )
+                    // Certain crossing with pending spend: the known
+                    // remainder/overspend is only a BOUND, never exact.
+                    r.exceeded && r.partial -> append(
+                        " — superado al menos por" +
+                            " **${formatCents(-r.remainingCents)}** (parcial)."
+                    )
                     r.exceeded -> append(
                         " — superado por **${formatCents(-r.remainingCents)}**."
+                    )
+                    r.nearLimit && r.partial -> append(
+                        " — quedan como máximo" +
+                            " **${formatCents(r.remainingCents)}**" +
+                            " (más del 80% usado, parcial)."
                     )
                     r.nearLimit -> append(
                         " — te quedan **${formatCents(r.remainingCents)}** " +
@@ -1163,10 +1198,6 @@ class LocalAssistant @Inject constructor(
                     else -> append(
                         " — te quedan **${formatCents(r.remainingCents)}**."
                     )
-                }
-                if (!r.undetermined && r.net.missingCount > 0) {
-                    append(" (parcial: ${r.net.missingCount} sin tipo —")
-                    append(" la cifra puede subir)")
                 }
             }
         }
@@ -1195,13 +1226,18 @@ class LocalAssistant @Inject constructor(
                         when {
                             r.undetermined ->
                                 append(" — sin confirmar (faltan tipos)")
+                            r.exceeded && r.partial -> append(
+                                " — superado ≥" +
+                                    " ${formatCents(-r.remainingCents)} (parcial)"
+                            )
                             r.exceeded ->
                                 append(" — superado ${formatCents(-r.remainingCents)}")
+                            r.nearLimit && r.partial -> append(
+                                " — ≥80%, quedan ≤" +
+                                    " ${formatCents(r.remainingCents)} (parcial)"
+                            )
                             r.nearLimit -> append(" — ≥80%, quedan ${formatCents(r.remainingCents)}")
                             else -> append(" — quedan ${formatCents(r.remainingCents)}")
-                        }
-                        if (!r.undetermined && r.net.missingCount > 0) {
-                            append(" (parcial)")
                         }
                         append("\n")
                     }

@@ -99,6 +99,12 @@ class LocalAssistantTest {
                 colorHex = "#E91E63", budgetCents = 50_00
             )
         )
+        val catTransporte = db.categoryDao().insert(
+            CategoryEntity(
+                name = "Transporte", icon = "🚌",
+                colorHex = "#FF9800", budgetCents = 30_00
+            )
+        )
 
         tripGraciosa = db.tripDao().insert(
             TripEntity(name = "La Graciosa", startDate = ts(2025, 8, 3), endDate = ts(2025, 8, 10))
@@ -188,7 +194,16 @@ class LocalAssistantTest {
             // certain) + USD spend without rate → verdict + partial.
             expense("Tienda", 45_00, 2025, 12, 9).copy(categoryId = catRopa),
             expense("Tienda", 30_00, 2025, 12, 9, currency = "USD")
-                .copy(categoryId = catRopa)
+                .copy(categoryId = catRopa),
+            // Transporte: 35,00 known > 30,00 budget (certain excess)
+            // + USD spend without rate → overspend is only a bound.
+            expense("Bici", 35_00, 2025, 12, 9)
+                .copy(categoryId = catTransporte),
+            expense("Bici", 20_00, 2025, 12, 9, currency = "USD")
+                .copy(categoryId = catTransporte),
+            // Octubre: a single USD expense with no rate — a period
+            // whose known total is zero but not empty.
+            expense("DutyShop", 25_00, 2025, 10, 15, currency = "USD")
         ).forEach { db.expenseDao().insert(it) }
 
         // ECB reference rates for the GBP fixtures: one pinned (final)
@@ -550,19 +565,19 @@ class LocalAssistantTest {
     @Test
     fun `resumen del mes con totales netos reintegros y media`() {
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(19, a.movementCount)
-        assertEquals(13, a.expenseCount)
-        // 289,00 EUR + 73,53 EUR(GBP) netos; 70,00 USD sin tipo.
-        assertEquals(36_253L, a.net.knownCents)
-        assertEquals(4, a.net.missingCount)
+        assertEquals(21, a.movementCount)
+        assertEquals(15, a.expenseCount)
+        // 324,00 EUR + 73,53 EUR(GBP) netos; 90,00 USD sin tipo.
+        assertEquals(39_753L, a.net.knownCents)
+        assertEquals(5, a.net.missingCount)
         assertEquals(1_000L, a.offsets.knownCents)
-        assertEquals(3_725L, a.averageCents)
+        assertEquals(3_704L, a.averageCents)
         assertTrue(a.averagePartial)
         // Income (Nómina) and holds must never enter the base:
         val text = runBlocking {
             assistant.answer("resúmeme mis gastos de diciembre", today)
         }
-        assertTrue(text.contains("362,53"))
+        assertTrue(text.contains("397,53"))
         assertTrue(text.contains("sin tipo"))
     }
 
@@ -615,7 +630,7 @@ class LocalAssistantTest {
         assertEquals("gasto total", a.subject)
         // Nov: Mercadona 46,30 + Repsol 30,00.
         assertEquals(7_630L, a.first.totals.knownCents)
-        assertEquals(36_253L, a.second.totals.knownCents)
+        assertEquals(39_753L, a.second.totals.knownCents)
         // Diciembre tiene un movimiento sin tipo → parcial, sin %.
         assertTrue(a.partial)
         assertEquals(null, a.pctChange)
@@ -623,14 +638,17 @@ class LocalAssistantTest {
 
     @Test
     fun `comparacion con baseline cero no inventa porcentaje`() {
+        // Octubre solo tiene un movimiento USD sin tipo: conocido 0.
         val a = resolve("compara mis gastos de octubre y diciembre")
             as AssistantAnswer.Compare
         assertEquals(0L, a.first.totals.knownCents)
+        assertEquals(1, a.first.totals.missingCount)
         assertEquals(null, a.pctChange)
         val text = runBlocking {
             assistant.answer("compara mis gastos de octubre y diciembre", today)
         }
         assertTrue(!text.contains("%"))
+        assertTrue(text.contains("sin tipo"))
     }
 
     // ---- budgets ----
@@ -647,11 +665,12 @@ class LocalAssistantTest {
 
     @Test
     fun `presupuestos superados listado honesto`() {
-        // Ninguno superado en dic-2025 → lo dice sin inventar.
-        val text = runBlocking {
-            assistant.answer("¿qué presupuestos he superado este mes?", today)
-        }
-        assertTrue(text.contains("Ningún presupuesto"))
+        // Solo Transporte supera con certeza (35,00 > 30,00); Hogar y
+        // Libros quedan pendientes por tipos de cambio.
+        val a = resolve("¿qué presupuestos he superado este mes?")
+            as AssistantAnswer.BudgetOverview
+        assertEquals(listOf("Transporte"), a.rows.map { it.name })
+        assertEquals(2, a.pendingCount)
     }
 
     @Test
@@ -686,8 +705,8 @@ class LocalAssistantTest {
     fun `ingreso ordinario nunca rebaja el gasto`() {
         // Nómina 2.000,00 INCOME en diciembre no reduce ningún total.
         val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
-        assertEquals(36_253L, a.net.knownCents)
-        assertEquals(4, a.net.missingCount) // los USD sin tipo
+        assertEquals(39_753L, a.net.knownCents)
+        assertEquals(5, a.net.missingCount) // los USD sin tipo
     }
 
     @Test
@@ -771,7 +790,7 @@ class LocalAssistantTest {
     @Test
     fun `presupuesto con cruce cierto se afirma pero se marca parcial`() {
         // Ropa: 45,00 conocidos (90% de 50,00 → cruce del 80% cierto)
-        // + gasto USD sin tipo → veredicto con marca de parcial.
+        // + gasto USD sin tipo → el restante es solo una COTA.
         val a = resolve("¿cuánto me queda de presupuesto en ropa?")
             as AssistantAnswer.Budget
         assertTrue(!a.row.undetermined)
@@ -779,8 +798,48 @@ class LocalAssistantTest {
         val text = runBlocking {
             assistant.answer("¿cuánto me queda de presupuesto en ropa?", today)
         }
-        assertTrue(text.contains("quedan"))
+        assertTrue(text.contains("como máximo"))
         assertTrue(text.contains("parcial"))
+    }
+
+    @Test
+    fun `presupuesto excedido con gasto sin tipo es solo una cota`() {
+        // Transporte: 35,00 conocidos > 30,00 → el exceso cierto es
+        // ≥5,00; el gasto USD sin tipo solo puede aumentarlo.
+        val a = resolve("¿cuánto me queda de presupuesto en transporte?")
+            as AssistantAnswer.Budget
+        assertTrue(!a.row.undetermined)
+        assertTrue(a.row.exceeded)
+        assertTrue(a.row.partial)
+        val text = runBlocking {
+            assistant.answer(
+                "¿cuánto me queda de presupuesto en transporte?", today
+            )
+        }
+        assertTrue(text.contains("al menos"))
+        assertTrue(!text.contains("quedan"))
+    }
+
+    @Test
+    fun `presupuesto anual pide un mes concreto`() {
+        // Los presupuestos son mensuales: nunca se compara el gasto
+        // anual contra un presupuesto mensual.
+        val a = resolve("¿cuánto me queda de presupuesto este año?")
+        assertTrue(a is AssistantAnswer.Clarify)
+        val b = resolve("¿qué presupuestos he superado este año?")
+        assertTrue(b is AssistantAnswer.Clarify)
+    }
+
+    @Test
+    fun `comparacion parcial no afirma direccion de la diferencia`() {
+        // Diciembre tiene USD sin tipo: la diferencia conocida se
+        // muestra como tal, nunca "solo puede ser mayor".
+        val text = runBlocking {
+            assistant.answer("compara mis gastos de noviembre y diciembre", today)
+        }
+        assertTrue(text.contains("Diferencia conocida"))
+        assertTrue(text.contains("cualquier dirección"))
+        assertTrue(!text.contains("puede ser mayor"))
     }
 
     // ---- period interpretation ----
