@@ -84,6 +84,14 @@ fun List<ExpenseEntity>.convertedGross(
     if (e.countsInTotals()) +1 else 0
 }
 
+/** Spend offsets (REFUND/REIMBURSEMENT) as positive magnitudes. */
+fun List<ExpenseEntity>.convertedOffsets(
+    rates: FxRateMap,
+    zone: ZoneId = ZoneId.systemDefault()
+): ConvertedTotals = converted(rates, zone) { e ->
+    if (e.isSpendOffset()) +1 else 0
+}
+
 /** Ordinary income: INCOME only — never netted against spend. */
 fun List<ExpenseEntity>.convertedIncome(
     rates: FxRateMap,

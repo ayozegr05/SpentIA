@@ -6,9 +6,12 @@ import com.spentia.app.data.assistant.LocalAssistant
 import com.spentia.app.data.assistant.LocalAssistant.AssistantAnswer
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.TripEntity
+import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.TripRepository
@@ -56,7 +59,27 @@ class LocalAssistantTest {
         ).allowMainThreadQueries().build()
 
         val catId = db.categoryDao().insert(
-            CategoryEntity(name = "Comida", icon = "🍽", colorHex = "#4CAF50")
+            CategoryEntity(
+                name = "Comida", icon = "🍽",
+                colorHex = "#4CAF50", budgetCents = 800_00
+            )
+        )
+        val catGasolina = db.categoryDao().insert(
+            CategoryEntity(name = "Gasolina", icon = "⛽", colorHex = "#FF5722")
+        )
+        val catOcio = db.categoryDao().insert(
+            CategoryEntity(name = "Ocio", icon = "🎮", colorHex = "#9C27B0")
+        )
+        val catSalud = db.categoryDao().insert(
+            CategoryEntity(
+                name = "Salud", icon = "💊",
+                colorHex = "#03A9F4", budgetCents = 90_00
+            )
+        )
+        // Name collision on purpose: a category AND a trip called
+        // "Retiro" — the assistant must clarify, never pick silently.
+        db.categoryDao().insert(
+            CategoryEntity(name = "Retiro", icon = "🏖", colorHex = "#795548")
         )
 
         tripGraciosa = db.tripDao().insert(
@@ -100,9 +123,60 @@ class LocalAssistantTest {
         )
         expenses.forEach { db.expenseDao().insert(it.copy(categoryId = catId)) }
 
+        // ---- fixtures for the new intents (December 2025 = this month) ----
+        listOf(
+            // Gasolina: 75,00 in Dec + 30,00 in Nov for comparisons.
+            expense("Repsol", 40_00, 2025, 12, 3).copy(categoryId = catGasolina),
+            expense("Repsol", 35_00, 2025, 12, 7).copy(categoryId = catGasolina),
+            expense("Repsol", 30_00, 2025, 11, 15).copy(categoryId = catGasolina),
+            // Ocio: 20,00 spend − 5,00 reimbursement + pending/released
+            // holds that must never count + a USD expense without rate.
+            expense("Cine", 20_00, 2025, 12, 5).copy(categoryId = catOcio),
+            expense("Reembolso Ana", 5_00, 2025, 12, 2,
+                type = ExpenseType.REIMBURSEMENT).copy(categoryId = catOcio),
+            expense("HoldAuth", 50_00, 2025, 12, 6)
+                .copy(categoryId = catOcio, chargeState = ChargeState.PENDING),
+            expense("ReleasedAuth", 60_00, 2025, 12, 6)
+                .copy(categoryId = catOcio, chargeState = ChargeState.RELEASED),
+            expense("DollarShop", 10_00, 2025, 12, 8, currency = "USD")
+                .copy(categoryId = catOcio),
+            expense("PoundShop", 20_00, 2025, 12, 9, currency = "GBP")
+                .copy(categoryId = catOcio),
+            expense("PoundPub", 42_50, 2025, 12, 5, currency = "GBP")
+                .copy(categoryId = catOcio),
+            // Salud: 85,00 spend − 5,00 refund = 80,00 net (~89% of a
+            // 90,00 budget → near the limit).
+            expense("Farmacia", 85_00, 2025, 12, 2).copy(categoryId = catSalud),
+            expense("Farmacia", 5_00, 2025, 12, 4,
+                type = ExpenseType.REFUND).copy(categoryId = catSalud),
+            // Ordinary income — must never reduce spending.
+            expense("Nómina", 200_000, 2025, 12, 1, type = ExpenseType.INCOME),
+            // Merchant whose name contains the "Ocio" category — the
+            // collision resolves through clarification.
+            expense("Ocio Bar", 9_00, 2025, 12, 10)
+        ).forEach { db.expenseDao().insert(it) }
+
+        // ECB reference rates for the GBP fixtures: one pinned (final)
+        // and one provisional — both still "estimates" per FX-01.
+        db.fxRateDao().insertIfAbsent(
+            listOf(
+                FxRateEntity(
+                    requestDate = "2025-12-09", effectiveDate = "2025-12-09",
+                    base = "EUR", quote = "GBP", rateMicros = 850_000,
+                    source = FxRateEntity.SOURCE_ECB, pinned = true, fetchedAt = 0L
+                ),
+                FxRateEntity(
+                    requestDate = "2025-12-05", effectiveDate = "2025-12-05",
+                    base = "EUR", quote = "GBP", rateMicros = 850_000,
+                    source = FxRateEntity.SOURCE_ECB, pinned = false, fetchedAt = 0L
+                )
+            )
+        )
+
         assistant = LocalAssistant(
             ExpenseRepository(db.expenseDao(), db),
             TripRepository(db, db.tripDao()),
+            CategoryRepository(db, db.categoryDao()),
             FxRateRepository(db.fxRateDao())
         )
     }
@@ -378,5 +452,230 @@ class LocalAssistantTest {
     @Test
     fun `normalize quita tildes y signos`() {
         assertEquals("cuanto gaste en mercadona", assistant.normalize("¿Cuánto GASTÉ en Mercadona?"))
+    }
+
+    // ---- category totals ----
+
+    @Test
+    fun `categoria total en el mes actual`() {
+        val a = resolve("¿cuánto gasté en la categoría gasolina este mes?")
+            as AssistantAnswer.Category
+        assertEquals("Gasolina", a.name)
+        assertEquals(7_500L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(2, a.count)
+        assertTrue(a.totals.complete)
+    }
+
+    @Test
+    fun `categoria custom se resuelve como entidad`() {
+        // "Salud" is a user-created category.
+        val a = resolve("¿cuánto gasté en mi categoría Salud?")
+            as AssistantAnswer.Category
+        assertEquals("Salud", a.name)
+        // 85,00 gasto − 5,00 devolución = 80,00 neto.
+        assertEquals(8_500L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(5_00L, a.amounts["EUR"]!!.refundedCents)
+        assertEquals(8_000L, a.totals.knownCents)
+    }
+
+    @Test
+    fun `categoria en otro mes usa la ocurrencia mas reciente`() {
+        val a = resolve("¿cuánto gasté en gasolina en noviembre?")
+            as AssistantAnswer.Category
+        assertEquals(3_000L, a.totals.knownCents)
+    }
+
+    @Test
+    fun `colision categoria y comercio pide clarificacion`() {
+        // "Ocio" is a category and "Ocio Bar" a merchant containing it.
+        val a = resolve("¿cuánto gasté en ocio?")
+        assertTrue(a is AssistantAnswer.Ambiguous)
+        val c = (a as AssistantAnswer.Ambiguous).candidates.joinToString()
+        assertTrue(c.contains("categoría") && c.contains("comercio"))
+    }
+
+    @Test
+    fun `colision categoria y viaje pide clarificacion`() {
+        // "Retiro" exists as both a category and a trip.
+        val a = resolve("¿cuánto gasté en retiro?")
+        assertTrue(a is AssistantAnswer.Ambiguous)
+        val c = (a as AssistantAnswer.Ambiguous).candidates.joinToString()
+        assertTrue(c.contains("categoría") && c.contains("viaje"))
+    }
+
+    @Test
+    fun `la palabra categoria desambigua hacia la categoria`() {
+        val a = resolve("¿cuánto gasté en la categoría ocio?")
+            as AssistantAnswer.Category
+        assertEquals("Ocio", a.name)
+    }
+
+    // ---- spending summaries and rankings ----
+
+    @Test
+    fun `resumen del mes con totales netos reintegros y media`() {
+        val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
+        assertEquals(13, a.movementCount)
+        assertEquals(8, a.expenseCount)
+        // 179,00 EUR + 73,53 EUR(GBP) netos; 10,00 USD sin tipo.
+        assertEquals(25_253L, a.net.knownCents)
+        assertEquals(1, a.net.missingCount)
+        assertEquals(1_000L, a.offsets.knownCents)
+        assertEquals(3_750L, a.averageCents)
+        assertTrue(a.averagePartial)
+        // Income (Nómina) and holds must never enter the base:
+        val text = runBlocking {
+            assistant.answer("resúmeme mis gastos de diciembre", today)
+        }
+        assertTrue(text.contains("252,53"))
+        assertTrue(text.contains("sin tipo"))
+    }
+
+    @Test
+    fun `resumen sin periodo usa el mes actual y lo dice`() {
+        val a = resolve("¿cuánto gasté?") as AssistantAnswer.Summary
+        assertTrue(a.periodLabel.contains("diciembre"))
+    }
+
+    @Test
+    fun `categoria con mas gasto del mes`() {
+        val a = resolve("¿en qué categoría gasté más este mes?")
+            as AssistantAnswer.Ranking
+        assertEquals("categoría", a.kind)
+        assertEquals("Ocio", a.rows.first().name)
+        // Ocio: 20,00 EUR − 5,00 + 23,53 + 50,00 (GBP) − USD sin tipo.
+        assertEquals(8_853L, a.rows.first().totals.knownCents)
+        assertEquals(1, a.rows.first().totals.missingCount)
+    }
+
+    @Test
+    fun `top comercios con limite explicito`() {
+        val a = resolve("¿cuáles son los 3 comercios donde más gasté este mes?")
+            as AssistantAnswer.Ranking
+        assertEquals("comercio", a.kind)
+        assertEquals(3, a.rows.size)
+        assertEquals("Farmacia", a.rows[0].name)
+        assertEquals("Repsol", a.rows[1].name)
+        assertEquals("PoundPub", a.rows[2].name)
+    }
+
+    // ---- period comparisons ----
+
+    @Test
+    fun `comparacion categoria este mes vs anterior`() {
+        val a = resolve("¿gasté más en gasolina este mes o el anterior?")
+            as AssistantAnswer.Compare
+        assertEquals("gasto en Gasolina", a.subject)
+        assertEquals(3_000L, a.first.totals.knownCents)
+        assertEquals(7_500L, a.second.totals.knownCents)
+        assertEquals(4_500L, a.diffCents)
+        assertEquals(150.0, a.pctChange!!, 0.01)
+        assertTrue(!a.partial)
+    }
+
+    @Test
+    fun `comparacion meses explicitos`() {
+        val a = resolve("compara mis gastos de noviembre y diciembre")
+            as AssistantAnswer.Compare
+        assertEquals("gasto total", a.subject)
+        // Nov: Mercadona 46,30 + Repsol 30,00.
+        assertEquals(7_630L, a.first.totals.knownCents)
+        assertEquals(25_253L, a.second.totals.knownCents)
+        // Diciembre tiene un movimiento sin tipo → parcial, sin %.
+        assertTrue(a.partial)
+        assertEquals(null, a.pctChange)
+    }
+
+    @Test
+    fun `comparacion con baseline cero no inventa porcentaje`() {
+        val a = resolve("compara mis gastos de octubre y diciembre")
+            as AssistantAnswer.Compare
+        assertEquals(0L, a.first.totals.knownCents)
+        assertEquals(null, a.pctChange)
+        val text = runBlocking {
+            assistant.answer("compara mis gastos de octubre y diciembre", today)
+        }
+        assertTrue(!text.contains("%"))
+    }
+
+    // ---- budgets ----
+
+    @Test
+    fun `presupuesto restante de una categoria`() {
+        val a = resolve("¿cuánto me queda de presupuesto en salud?")
+            as AssistantAnswer.Budget
+        assertEquals(9_000L, a.row.budgetCents)
+        assertEquals(8_000L, a.row.net.knownCents)
+        assertEquals(1_000L, a.row.remainingCents)
+        assertTrue(a.row.nearLimit)
+    }
+
+    @Test
+    fun `presupuestos superados listado honesto`() {
+        // Ninguno superado en dic-2025 → lo dice sin inventar.
+        val text = runBlocking {
+            assistant.answer("¿qué presupuestos he superado este mes?", today)
+        }
+        assertTrue(text.contains("Ningún presupuesto"))
+    }
+
+    @Test
+    fun `categorias cerca del limite`() {
+        val a = resolve("¿qué categorías se acercan a su límite?")
+            as AssistantAnswer.BudgetOverview
+        assertEquals(listOf("Salud"), a.rows.map { it.name })
+    }
+
+    @Test
+    fun `categoria sin presupuesto lo explica`() {
+        val a = resolve("¿cuánto me queda de presupuesto en gasolina?")
+        assertTrue(a is AssistantAnswer.Clarify)
+        assertTrue((a as AssistantAnswer.Clarify).message.contains("no tiene presupuesto"))
+    }
+
+    // ---- financial integrity ----
+
+    @Test
+    fun `retenciones pendientes y liberadas no cuentan`() {
+        // HoldAuth 50,00 (PENDING) y ReleasedAuth 60,00 (RELEASED) en
+        // Ocio: el neto de Ocio los ignora completamente.
+        val a = resolve("¿cuánto gasté en la categoría ocio?")
+            as AssistantAnswer.Category
+        assertEquals(8_853L, a.totals.knownCents)
+    }
+
+    @Test
+    fun `ingreso ordinario nunca rebaja el gasto`() {
+        // Nómina 2.000,00 INCOME en diciembre no reduce ningún total.
+        val a = resolve("resúmeme mis gastos de diciembre") as AssistantAnswer.Summary
+        assertEquals(25_253L, a.net.knownCents)
+        assertEquals(1, a.net.missingCount) // solo el USD sin tipo
+    }
+
+    @Test
+    fun `conversion parcial nunca se presenta completa`() {
+        val text = runBlocking {
+            assistant.answer("¿cuánto gasté en la categoría ocio?", today)
+        }
+        // La línea EUR lleva ≈ (referencia BCE) y el "sin tipo" honesto.
+        assertTrue(text.contains("≈"))
+        assertTrue(text.contains("sin tipo") || text.contains("sin tipo de cambio"))
+    }
+
+    @Test
+    fun `multiples divisas en categoria no se suman entre si`() {
+        val a = resolve("¿cuánto gasté en la categoría ocio?")
+            as AssistantAnswer.Category
+        assertEquals(1_000L, a.amounts["USD"]!!.spentCents)
+        assertEquals(6_250L, a.amounts["GBP"]!!.spentCents)
+        assertEquals(2_000L, a.amounts["EUR"]!!.spentCents)
+    }
+
+    @Test
+    fun `pregunta de gasto sin entidad usa resumen no historial completo`() {
+        // "¿cuánto gasté?" no se interpreta como todo el historial:
+        // responde el mes actual y lo etiqueta.
+        val a = resolve("¿cuánto llevo gastado?") as AssistantAnswer.Summary
+        assertTrue(a.periodLabel.contains("diciembre"))
     }
 }

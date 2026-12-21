@@ -22,9 +22,12 @@ data class ChatUiState(
         ChatMessage(
             text = "¡Hola! Soy SpentIA. Este chat se procesa localmente, " +
                 "sin enviar tus datos a ningún servidor: \"¿cuánto gasté en " +
-                "Mercadona?\", \"¿cuánto llevo en el viaje de La Graciosa?\", " +
-                "\"balance de viajes de 2025\"... Más consultas en camino. " +
-                "(El escáner de tickets sigue enviando la imagen a Gemini.)",
+                "Mercadona?\", \"¿cuánto gasté en gasolina este mes?\", " +
+                "\"resúmeme mis gastos de noviembre\", \"¿qué presupuestos " +
+                "he superado?\", \"balance de viajes de 2025\"... " +
+                "El escáner de tickets también lee las imágenes en el " +
+                "dispositivo; la mejora con IA es opcional y solo ocurre " +
+                "si la pides tú.",
             isUser = false
         )
     ),

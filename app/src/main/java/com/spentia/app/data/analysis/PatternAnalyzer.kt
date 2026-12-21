@@ -2,6 +2,8 @@ package com.spentia.app.data.analysis
 
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.local.entity.countsInTotals
+import com.spentia.app.data.local.entity.isSpendOffset
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
@@ -25,64 +27,74 @@ object PatternAnalyzer {
         // el movimiento del agregado (nunca lo inventa como EUR).
         eurValue: (ExpenseEntity) -> Long? = { it.amountCents }
     ): List<Insight> {
-        if (monthExpenses.isEmpty()) return emptyList()
+        // Net semantics (FX-01): spend offsets reduce the totals and
+        // ordinary income or unsettled movements never enter — the
+        // same basis as the dashboard category totals and BudgetAlerts.
+        val cur = monthExpenses.filter { it.countsInTotals() || it.isSpendOffset() }
+        val prev = prevMonthExpenses.filter { it.countsInTotals() || it.isSpendOffset() }
+        if (cur.isEmpty()) return emptyList()
+        val signed: (ExpenseEntity) -> Long? = { e ->
+            eurValue(e)?.let { if (e.isSpendOffset()) -it else it }
+        }
 
         val insights = mutableListOf<Insight>()
 
-        // % de gasto entre semana (lunes-viernes)
-        val workdayShare = shareOf(monthExpenses, zone) { z ->
+        // These shares count MOVEMENTS, not money — the wording says so.
+        // % de movimientos entre semana (lunes-viernes)
+        val workdayShare = shareOf(cur, zone) { z ->
             z.dayOfWeek in DayOfWeek.MONDAY..DayOfWeek.FRIDAY
         }
         if (workdayShare >= 0.6) {
             insights += Insight(
-                "El ${(workdayShare * 100).toInt()}% de tu gasto de $monthLabel es entre semana."
+                "El ${(workdayShare * 100).toInt()}% de tus movimientos de $monthLabel es entre semana."
             )
         }
 
-        // % de gasto en fin de semana
-        val weekendShare = shareOf(monthExpenses, zone) { z ->
+        // % de movimientos en fin de semana
+        val weekendShare = shareOf(cur, zone) { z ->
             z.dayOfWeek in listOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
         }
         if (weekendShare >= 0.5) {
             insights += Insight(
-                "El ${(weekendShare * 100).toInt()}% de tu gasto se concentra en el fin de semana."
+                "El ${(weekendShare * 100).toInt()}% de tus movimientos se concentra en el fin de semana."
             )
         }
 
         // % en horario de mañana laboral (6h-12h entre semana)
-        val workMorningShare = shareOf(monthExpenses, zone) { z ->
+        val workMorningShare = shareOf(cur, zone) { z ->
             z.dayOfWeek in DayOfWeek.MONDAY..DayOfWeek.FRIDAY && z.hour in 6..11
         }
         if (workMorningShare >= 0.4) {
             insights += Insight(
-                "El ${(workMorningShare * 100).toInt()}% se da en mañanas laborales (6h-12h) — el típico gasto de camino al trabajo."
+                "El ${(workMorningShare * 100).toInt()}% de tus movimientos se da en mañanas laborales (6h-12h) — el típico gasto de camino al trabajo."
             )
         }
 
         // % nocturno (22h-6h)
-        val nightShare = shareOf(monthExpenses, zone) { z -> z.hour >= 22 || z.hour < 6 }
+        val nightShare = shareOf(cur, zone) { z -> z.hour >= 22 || z.hour < 6 }
         if (nightShare >= 0.3) {
             insights += Insight(
-                "Un ${(nightShare * 100).toInt()}% de tu gasto es nocturno (22h-6h)."
+                "Un ${(nightShare * 100).toInt()}% de tus movimientos es nocturno (22h-6h)."
             )
         }
 
-        // Variación por categoría vs mes anterior
-        val prevByCat = prevMonthExpenses.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
-        val currByCat = monthExpenses.groupBy { it.categoryId }
-            .mapValues { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
+        // Variación por categoría vs mes anterior (neto por categoría)
+        val prevByCat = prev.groupBy { it.categoryId }
+            .mapValues { (_, l) -> l.sumOf { signed(it) ?: 0L } }
+        val currByCat = cur.groupBy { it.categoryId }
+            .mapValues { (_, l) -> l.sumOf { signed(it) ?: 0L } }
 
         currByCat.forEach { (catId, total) ->
-            val prev = prevByCat[catId] ?: return@forEach
-            if (prev > 0 && total > prev * 1.25) {
+            val prevTotal = prevByCat[catId] ?: return@forEach
+            if (prevTotal > 0 && total > prevTotal * 1.25) {
                 val name = catId?.let { categories[it]?.name } ?: "Sin categoría"
-                val pct = ((total - prev).toFloat() / prev * 100).toInt()
+                val pct = ((total - prevTotal).toFloat() / prevTotal * 100).toInt()
                 insights += Insight("$name: +$pct% respecto al mes anterior.")
             }
         }
 
-        // Uso de presupuestos
+        // Uso de presupuestos sobre el neto — la misma evaluación que
+        // BudgetAlerts (80% aviso, 100% superado).
         currByCat.forEach { (catId, total) ->
             val cat = catId?.let { categories[it] } ?: return@forEach
             val budget = cat.budgetCents ?: return@forEach
@@ -98,8 +110,10 @@ object PatternAnalyzer {
             }
         }
 
-        // Ticket medio del comercio principal
-        monthExpenses.groupBy { it.merchant }
+        // Ticket medio del comercio principal — compra media, solo
+        // gastos liquidados (los reintegros no son compras).
+        cur.filter { it.countsInTotals() }
+            .groupBy { it.merchant }
             .maxByOrNull { (_, l) -> l.sumOf { eurValue(it) ?: 0L } }
             ?.let { (merchant, list) ->
                 if (merchant != null && list.size >= 2) {

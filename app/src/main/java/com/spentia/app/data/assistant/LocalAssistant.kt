@@ -1,14 +1,21 @@
 package com.spentia.app.data.assistant
 
+import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.isSpendOffset
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.money.AmountConverter
+import com.spentia.app.data.money.ConvertedTotals
 import com.spentia.app.data.money.FxDates
 import com.spentia.app.data.money.FxRateMap
+import com.spentia.app.data.money.convertedGross
+import com.spentia.app.data.money.convertedIncome
+import com.spentia.app.data.money.convertedNet
+import com.spentia.app.data.money.convertedOffsets
 import com.spentia.app.data.money.fxKeys
+import com.spentia.app.data.repository.CategoryRepository
 import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.TripRepository
@@ -32,6 +39,7 @@ import javax.inject.Singleton
 class LocalAssistant @Inject constructor(
     private val expenseRepository: ExpenseRepository,
     private val tripRepository: TripRepository,
+    private val categoryRepository: CategoryRepository,
     private val fxRates: FxRateRepository
 ) {
 
@@ -75,13 +83,101 @@ class LocalAssistant @Inject constructor(
             val spentTotals: Map<String, Long>
         ) : AssistantAnswer
 
+        /** Spending in a user category over a period — EUR totals via
+         *  the shared FX-01 contract plus per-currency lines. */
+        data class Category(
+            val name: String,
+            val amounts: Map<String, Money>,
+            val totals: ConvertedTotals,
+            val count: Int,
+            val periodLabel: String
+        ) : AssistantAnswer
+
+        /** Ranked spending rows (top categories or merchants). */
+        data class RankRow(
+            val name: String,
+            val totals: ConvertedTotals,
+            val count: Int
+        )
+
+        data class Ranking(
+            val kind: String,
+            val rows: List<RankRow>,
+            val periodLabel: String,
+            val limit: Int
+        ) : AssistantAnswer
+
+        /** Full period breakdown: totals, offsets, count, average,
+         *  category and merchant splits. */
+        data class Summary(
+            val periodLabel: String,
+            val net: ConvertedTotals,
+            val gross: ConvertedTotals,
+            val offsets: ConvertedTotals,
+            val expenseCount: Int,
+            val movementCount: Int,
+            val averageCents: Long?,
+            val averagePartial: Boolean,
+            val byCategory: List<RankRow>,
+            val byMerchant: List<RankRow>
+        ) : AssistantAnswer
+
+        /** One side of a period comparison. */
+        data class PeriodSide(val label: String, val totals: ConvertedTotals)
+
+        data class Compare(
+            val subject: String,
+            val first: PeriodSide,
+            val second: PeriodSide,
+            val diffCents: Long,
+            val pctChange: Double?,
+            val partial: Boolean
+        ) : AssistantAnswer
+
+        /** One category's monthly budget state (dashboard semantics:
+         *  net spending vs the category budget). */
+        data class BudgetRow(
+            val name: String,
+            val budgetCents: Long,
+            val net: ConvertedTotals
+        ) {
+            val remainingCents: Long get() = budgetCents - net.knownCents
+            val exceeded: Boolean get() = net.knownCents >= budgetCents
+            val nearLimit: Boolean get() =
+                !exceeded && net.knownCents >= budgetCents * 4 / 5
+        }
+
+        data class Budget(
+            val row: BudgetRow,
+            val periodLabel: String
+        ) : AssistantAnswer
+
+        data class BudgetOverview(
+            val rows: List<BudgetRow>,
+            val periodLabel: String,
+            val onlyExceeded: Boolean,
+            val onlyNearLimit: Boolean
+        ) : AssistantAnswer
+
+        /** The intent is clear but a detail is missing — ask, never
+         *  guess a different intent. */
+        data class Clarify(val message: String) : AssistantAnswer
+
         data class Ambiguous(val term: String, val candidates: List<String>) : AssistantAnswer
         data class NotFound(val term: String, val candidates: List<String>) : AssistantAnswer
         object AskYear : AssistantAnswer
         object Unsupported : AssistantAnswer
     }
 
-    internal data class Period(val from: Long, val toExclusive: Long, val label: String)
+    internal data class Period(
+        val from: Long,
+        val toExclusive: Long,
+        val label: String,
+        /** Set for month periods — enables stepping to the prior month. */
+        val yearMonth: YearMonth? = null,
+        /** Set for year periods — enables stepping to the prior year. */
+        val year: Int? = null
+    )
 
     suspend fun answer(question: String, today: LocalDate = LocalDate.now()): String =
         render(resolve(question, today))
@@ -92,6 +188,7 @@ class LocalAssistant @Inject constructor(
     ): AssistantAnswer {
         val expenses = expenseRepository.getAll()
         val trips = tripRepository.getAll()
+        val categories = categoryRepository.getAll()
         // FX-01: tipos de cambio para el equivalente EUR agregado —
         // una sola pasada, las líneas por divisa no se tocan.
         val rates = fxRates.ratesFor(expenses.fxKeys().map { it.first }.toSet())
@@ -106,34 +203,125 @@ class LocalAssistant @Inject constructor(
         }
 
         val term = extractTerm(q)
+        val period = extractPeriod(q, today)
+        val periods = extractPeriods(q, today)
 
-        // A trip named in the question wins over merchants even without
-        // the word "viaje" — trip names are explicit user entities.
+        // Every entity kind is matched separately so a collision is a
+        // clarification, never a silent pick.
+        val catMatches = nameMatches(q, categories.map { it.name }, term)
         val tripMatches = nameMatches(q, trips.map { it.name }, term)
+        val merchantNames = expenses.mapNotNull { it.merchant }.distinct()
+        val merchantMatches = nameMatches(q, merchantNames, term)
+
+        // ---- budget questions ----
+        if (isBudgetQuestion(q)) {
+            return budgetAnswer(
+                expenses, categories, catMatches, q, period, today, rates
+            )
+        }
+
+        // ---- comparisons ----
+        if (isCompareIntent(q) || periods.size >= 2) {
+            val pair = when {
+                periods.size >= 2 -> periods[0] to periods[1]
+                periods.size == 1 -> previousPeriod(periods[0])
+                    ?.let { it to periods[0] }
+                else -> currentMonth(today).let {
+                    previousPeriod(it)!! to it
+                }
+            }?.let { (a, b) ->
+                // Baseline first: the delta reads as the change from the
+                // earlier period to the later one.
+                if (a.from <= b.from) a to b else b to a
+            }
+            if (pair == null) {
+                return AssistantAnswer.Clarify(
+                    "Para comparar necesito dos periodos: por ejemplo " +
+                        "\"compara noviembre y diciembre\" o \"este mes " +
+                        "o el anterior\"."
+                )
+            }
+            val subject = when {
+                catMatches.size == 1 ->
+                    categories.first { it.name == catMatches.first() }
+                        .let { EntityRef.Category(it.id, it.name) }
+                merchantMatches.size == 1 ->
+                    EntityRef.Merchant(merchantMatches.first())
+                else -> null
+            }
+            return compareAnswer(expenses, subject, pair.first, pair.second, rates)
+        }
+
+        // ---- rankings ----
+        if (isCategoryRanking(q)) {
+            return rankingAnswer(
+                "categoría", expenses, categories,
+                period ?: currentMonth(today), extractLimit(q, 1), rates
+            )
+        }
+        if (isMerchantRanking(q)) {
+            return rankingAnswer(
+                "comercio", expenses, categories,
+                period ?: currentMonth(today), extractLimit(q, 5), rates
+            )
+        }
+
+        // ---- explicit entities ----
+        // "categoría"/"viaje"/"comercio" in the question restricts the
+        // match to that kind; otherwise every kind competes and a
+        // cross-kind hit is ambiguous.
+        val wantCategory = "\\bcategoria(s)?\\b".toRegex().containsMatchIn(q)
+        val wantTrip = TRIP_WORD.containsMatchIn(q)
+        val wantMerchant = "\\bcomercio(s)?\\b".toRegex().containsMatchIn(q)
+        val catHits = if (wantTrip || wantMerchant) emptyList() else catMatches
+        val tripHits =
+            if (wantCategory || wantMerchant) emptyList() else tripMatches
+        val merchHits =
+            if (wantCategory || wantTrip) emptyList() else merchantMatches
+        val totalHits = catHits.size + tripHits.size + merchHits.size
+
         when {
-            tripMatches.size == 1 -> return tripTotal(expenses, trips, tripMatches.first(), rates)
-            tripMatches.size > 1 -> return AssistantAnswer.Ambiguous("viaje", tripMatches)
+            totalHits > 1 -> {
+                val kinds =
+                    listOf(catHits, tripHits, merchHits).count { it.isNotEmpty() }
+                val candidates = buildList {
+                    catHits.forEach {
+                        add(if (kinds > 1) "la categoría $it" else it)
+                    }
+                    tripHits.forEach {
+                        add(if (kinds > 1) "el viaje $it" else it)
+                    }
+                    merchHits.forEach {
+                        add(if (kinds > 1) "el comercio $it" else it)
+                    }
+                }
+                return AssistantAnswer.Ambiguous("entidad", candidates)
+            }
+            catHits.size == 1 -> {
+                val cat = categories.first { it.name == catHits.first() }
+                return categoryTotal(expenses, cat, period, rates)
+            }
+            tripHits.size == 1 ->
+                return tripTotal(expenses, trips, tripHits.first(), rates)
+            merchHits.size == 1 ->
+                return merchantTotal(expenses, merchHits.first(), period, rates)
             TRIP_WORD.containsMatchIn(q) -> return AssistantAnswer.Ambiguous(
                 "viaje",
                 trips.map { it.name }.sorted()
             )
         }
 
-        val merchantNames = expenses.mapNotNull { it.merchant }.distinct()
-        val merchantMatches = nameMatches(q, merchantNames, term)
-        when {
-            merchantMatches.size == 1 ->
-                return merchantTotal(
-                    expenses, merchantMatches.first(), extractPeriod(q, today), rates
-                )
-            merchantMatches.size > 1 ->
-                return AssistantAnswer.Ambiguous("comercio", merchantMatches)
-        }
-
+        // ---- aggregate questions with no entity ----
         if (looksLikeSpendingQuestion(q)) {
+            if (term.isBlank()) {
+                return summaryAnswer(
+                    expenses, categories, period ?: currentMonth(today), rates
+                )
+            }
             return AssistantAnswer.NotFound(
                 question.trim(),
-                merchantNames.take(5).sorted()
+                (merchantNames.take(3) + categories.map { it.name }.take(2))
+                    .sorted()
             )
         }
         return AssistantAnswer.Unsupported
@@ -218,6 +406,287 @@ class LocalAssistant @Inject constructor(
             count = own.size,
             periodLabel = period?.label ?: "en todo tu historial",
             eurEquivalentCents = own.eurEquivalent(rates)
+        )
+    }
+
+    /** Entity being compared — null means overall spending. */
+    private sealed interface EntityRef {
+        data class Category(val id: Long, val name: String) : EntityRef
+        data class Merchant(val name: String) : EntityRef
+    }
+
+    private fun List<ExpenseEntity>.inPeriod(p: Period): List<ExpenseEntity> =
+        filter { it.timestamp in p.from until p.toExclusive }
+
+    private fun List<ExpenseEntity>.spendable(): List<ExpenseEntity> =
+        filter { it.countsInTotals() || it.isSpendOffset() }
+
+    private fun List<ExpenseEntity>.forSubject(s: EntityRef?): List<ExpenseEntity> =
+        when (s) {
+            null -> this
+            is EntityRef.Category -> filter { it.categoryId == s.id }
+            is EntityRef.Merchant -> filter { it.merchant == s.name }
+        }
+
+    private fun subjectLabel(s: EntityRef?): String = when (s) {
+        null -> "gasto total"
+        is EntityRef.Category -> "gasto en ${s.name}"
+        is EntityRef.Merchant -> "gasto en ${s.name}"
+    }
+
+    // ---- categories ----
+
+    private fun categoryTotal(
+        expenses: List<ExpenseEntity>,
+        cat: CategoryEntity,
+        period: Period?,
+        rates: FxRateMap
+    ): AssistantAnswer {
+        val own = expenses
+            .filter { it.categoryId == cat.id }
+            .spendable()
+            .let { l -> period?.let { l.inPeriod(it) } ?: l }
+        return AssistantAnswer.Category(
+            name = cat.name,
+            amounts = own.splitByCurrency(),
+            totals = own.convertedNet(rates, zone),
+            count = own.size,
+            periodLabel = period?.label ?: "en todo tu historial"
+        )
+    }
+
+    // ---- rankings ----
+
+    private fun isCategoryRanking(q: String): Boolean =
+        "categoria" in q && ("mas" in q || "top" in q || "mayor" in q)
+
+    private fun isMerchantRanking(q: String): Boolean =
+        ("comercio" in q || "donde" in q) &&
+            ("mas" in q || "top" in q || "mayor" in q)
+
+    private fun extractLimit(q: String, default: Int): Int =
+        Regex("\\b(\\d{1,2})\\b").find(q)?.value?.toInt()
+            ?.takeIf { it !in 1900..2099 }
+            ?: default
+
+    private fun rankingAnswer(
+        kind: String,
+        expenses: List<ExpenseEntity>,
+        categories: List<CategoryEntity>,
+        period: Period,
+        limit: Int,
+        rates: FxRateMap
+    ): AssistantAnswer {
+        val base = expenses.inPeriod(period).spendable()
+        val rows: List<AssistantAnswer.RankRow> = when (kind) {
+            "categoría" -> {
+                val catMap = categories.associateBy { it.id }
+                base.groupBy { it.categoryId }
+                    .map { (id, l) ->
+                        AssistantAnswer.RankRow(
+                            name = id?.let { catMap[it]?.name } ?: "Sin categoría",
+                            totals = l.convertedNet(rates, zone),
+                            count = l.size
+                        )
+                    }
+            }
+            else -> base.groupBy { it.merchant?.trim() ?: "Desconocido" }
+                .map { (name, l) ->
+                    AssistantAnswer.RankRow(
+                        name = name,
+                        totals = l.convertedNet(rates, zone),
+                        count = l.size
+                    )
+                }
+        }.sortedByDescending { it.totals.knownCents }
+        return AssistantAnswer.Ranking(
+            kind = kind,
+            rows = rows.take(limit),
+            periodLabel = period.label,
+            limit = limit
+        )
+    }
+
+    // ---- period summaries ----
+
+    private fun summaryAnswer(
+        expenses: List<ExpenseEntity>,
+        categories: List<CategoryEntity>,
+        period: Period,
+        rates: FxRateMap
+    ): AssistantAnswer {
+        val inP = expenses.inPeriod(period)
+        val spend = inP.spendable()
+        val settled = inP.filter { it.countsInTotals() }
+        // Average over the CONVERTIBLE purchases only: mixing missing-
+        // rate items into the count would understate the mean.
+        val convertibleCount = settled.count { e ->
+            AmountConverter.convert(
+                e.amountCents, e.currency, FxDates.of(e, zone), rates
+            ) !is AmountConverter.Converted.Missing
+        }
+        val gross = inP.convertedGross(rates, zone)
+        val catMap = categories.associateBy { it.id }
+        return AssistantAnswer.Summary(
+            periodLabel = period.label,
+            net = inP.convertedNet(rates, zone),
+            gross = gross,
+            offsets = inP.convertedOffsets(rates, zone),
+            expenseCount = settled.size,
+            movementCount = inP.size,
+            averageCents =
+                if (convertibleCount > 0) gross.knownCents / convertibleCount
+                else null,
+            averagePartial = gross.missingCount > 0,
+            byCategory = spend.groupBy { it.categoryId }
+                .map { (id, l) ->
+                    AssistantAnswer.RankRow(
+                        name = id?.let { catMap[it]?.name } ?: "Sin categoría",
+                        totals = l.convertedNet(rates, zone),
+                        count = l.size
+                    )
+                }
+                .sortedByDescending { it.totals.knownCents },
+            byMerchant = settled.groupBy { it.merchant?.trim() ?: "Desconocido" }
+                .map { (name, l) ->
+                    AssistantAnswer.RankRow(
+                        name = name,
+                        totals = l.convertedNet(rates, zone),
+                        count = l.size
+                    )
+                }
+                .sortedByDescending { it.totals.knownCents }
+        )
+    }
+
+    // ---- comparisons ----
+
+    private fun isCompareIntent(q: String): Boolean =
+        COMPARE_WORDS.any { it in q }
+
+    /** Two periods in mention order for "compara X y Y" / "X o Y". */
+    internal fun extractPeriods(q: String, today: LocalDate): List<Period> {
+        val found = mutableListOf<Pair<Int, Period>>()
+        Regex("\\beste\\s+mes\\b").findAll(q).forEach {
+            found += it.range.first to monthPeriod(YearMonth.from(today))
+        }
+        Regex("\\bmes\\s+(pasado|anterior)\\b|\\bel\\s+anterior\\b|\\banterior\\b")
+            .findAll(q).forEach {
+                found += it.range.first to
+                    monthPeriod(YearMonth.from(today).minusMonths(1))
+            }
+        Regex("\\beste\\s+ano\\b").findAll(q).forEach {
+            found += it.range.first to yearPeriod(today.year)
+        }
+        Regex("\\bano\\s+pasado\\b|\\bano\\s+anterior\\b").findAll(q).forEach {
+            found += it.range.first to yearPeriod(today.year - 1)
+        }
+        val explicitYear = Regex("\\b(19|20)\\d{2}\\b").find(q)?.value?.toInt()
+        MONTHS.forEach { (name, m) ->
+            "\\b$name\\b".toRegex().findAll(q).forEach { match ->
+                val y = explicitYear
+                    ?: if (m <= today.monthValue) today.year else today.year - 1
+                found += match.range.first to monthPeriod(YearMonth.of(y, m))
+            }
+        }
+        // A standalone year only counts as a period when the question
+        // mentions no month — otherwise it binds to the month.
+        if (MONTHS.keys.none { "\\b$it\\b".toRegex().containsMatchIn(q) }) {
+            Regex("\\b(19|20)\\d{2}\\b").findAll(q).forEach {
+                found += it.range.first to yearPeriod(it.value.toInt())
+            }
+        }
+        return found
+            .distinctBy { it.second.from }
+            .sortedBy { it.first }
+            .map { it.second }
+            .take(2)
+    }
+
+    private fun previousPeriod(p: Period): Period? =
+        p.yearMonth?.let { monthPeriod(it.minusMonths(1)) }
+            ?: p.year?.let { yearPeriod(it - 1) }
+
+    private fun compareAnswer(
+        expenses: List<ExpenseEntity>,
+        subject: EntityRef?,
+        a: Period,
+        b: Period,
+        rates: FxRateMap
+    ): AssistantAnswer {
+        val ta = expenses.inPeriod(a).forSubject(subject)
+            .convertedNet(rates, zone)
+        val tb = expenses.inPeriod(b).forSubject(subject)
+            .convertedNet(rates, zone)
+        val diff = tb.knownCents - ta.knownCents
+        // Percent only over a meaningful, fully-resolved baseline.
+        val pct = if (ta.knownCents != 0L && ta.complete && tb.complete) {
+            diff.toDouble() / ta.knownCents * 100.0
+        } else {
+            null
+        }
+        return AssistantAnswer.Compare(
+            subject = subjectLabel(subject),
+            first = AssistantAnswer.PeriodSide(a.label, ta),
+            second = AssistantAnswer.PeriodSide(b.label, tb),
+            diffCents = diff,
+            pctChange = pct,
+            partial = !ta.complete || !tb.complete
+        )
+    }
+
+    // ---- budgets ----
+
+    private fun isBudgetQuestion(q: String): Boolean =
+        "presupuesto" in q || "limite" in q
+
+    private suspend fun budgetAnswer(
+        expenses: List<ExpenseEntity>,
+        categories: List<CategoryEntity>,
+        catMatches: List<String>,
+        q: String,
+        period: Period?,
+        today: LocalDate,
+        rates: FxRateMap
+    ): AssistantAnswer {
+        // Budget semantics = dashboard: monthly net spending vs the
+        // category's budgetCents; the period defaults to this month.
+        val p = period ?: currentMonth(today)
+        val withBudget = categories.filter { (it.budgetCents ?: 0) > 0 }
+        if (withBudget.isEmpty()) {
+            return AssistantAnswer.Clarify(
+                "No tienes ningún presupuesto configurado. " +
+                    "Puedes asignar uno en cada categoría."
+            )
+        }
+        fun row(cat: CategoryEntity) = AssistantAnswer.BudgetRow(
+            name = cat.name,
+            budgetCents = cat.budgetCents!!,
+            net = expenses.inPeriod(p)
+                .filter { it.categoryId == cat.id }
+                .convertedNet(rates, zone)
+        )
+        val wantsExceeded = "superado" in q || "pasado" in q || "excedido" in q
+        val wantsNear = "cerca" in q || "acerc" in q || "limite" in q
+        val rows = when {
+            wantsExceeded -> withBudget.map(::row).filter { it.exceeded }
+            wantsNear -> withBudget.map(::row).filter { it.nearLimit }
+            else -> withBudget.map(::row)
+        }.sortedBy { it.name }
+        if (catMatches.size == 1) {
+            val cat = categories.first { it.name == catMatches.first() }
+            if ((cat.budgetCents ?: 0) <= 0) {
+                return AssistantAnswer.Clarify(
+                    "La categoría **${cat.name}** no tiene presupuesto asignado."
+                )
+            }
+            return AssistantAnswer.Budget(row(cat), p.label)
+        }
+        return AssistantAnswer.BudgetOverview(
+            rows = rows,
+            periodLabel = p.label,
+            onlyExceeded = wantsExceeded,
+            onlyNearLimit = wantsNear
         )
     }
 
@@ -319,8 +788,12 @@ class LocalAssistant @Inject constructor(
             .trim()
 
     private fun looksLikeSpendingQuestion(q: String): Boolean =
-        listOf("cuanto", "gaste", "gasto", "llevo", "total", "balance", "resumen")
-            .any { it in q }
+        listOf(
+            "cuanto", "cuantos", "cuantas", "gaste", "gasto", "gastos",
+            "llevo", "total", "balance", "resumen", "resumeme",
+            "movimiento", "movimientos", "compra", "compras",
+            "media", "promedio", "desglose", "desglosa"
+        ).any { it in q }
 
     internal fun extractYear(q: String, today: LocalDate): Int? {
         Regex("\\b(19|20)\\d{2}\\b").find(q)?.let { return it.value.toInt() }
@@ -361,15 +834,19 @@ class LocalAssistant @Inject constructor(
         val from = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val to = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val label = "en " + ym.format(monthYearFmt).lowercase()
-        return Period(from, to, label)
+        return Period(from, to, label, yearMonth = ym)
     }
 
     private fun yearPeriod(year: Int): Period =
         Period(
             from = yearStartMillis(year),
             toExclusive = yearStartMillis(year + 1),
-            label = "en $year"
+            label = "en $year",
+            year = year
         )
+
+    private fun currentMonth(today: LocalDate): Period =
+        monthPeriod(YearMonth.from(today))
 
     private fun yearStartMillis(year: Int): Long =
         LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -412,6 +889,13 @@ class LocalAssistant @Inject constructor(
         amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
             "· $cur: ${moneyPhrase(cur, m)}"
         }
+
+    /** EUR-equivalent hint appended when conversion is involved —
+     *  empty when every movement is native EUR. */
+    private fun totalsLine(t: ConvertedTotals): String =
+        if (!t.hasConverted && t.missingCount == 0) ""
+        else "\n≈ **${t.display { formatCents(it) }}** en total" +
+            " (referencia BCE)."
 
     private fun render(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
@@ -469,6 +953,171 @@ class LocalAssistant @Inject constructor(
             }
         }
 
+        is AssistantAnswer.Category -> {
+            val t = answer.totals
+            val eurLine = totalsLine(t)
+            if (answer.amounts.isEmpty()) {
+                "No tienes gastos en la categoría **${answer.name}** ${answer.periodLabel}."
+            } else if (answer.amounts.size == 1 && !t.hasConverted) {
+                val (cur, m) = answer.amounts.entries.first()
+                buildString {
+                    append("En **${answer.name}** llevas gastados ")
+                    append("**${formatCents(m.spentCents, cur)}**")
+                    append(" ${answer.periodLabel} (${answer.count} movimientos).")
+                    if (m.refundedCents > 0) {
+                        append(" Con ${formatCents(m.refundedCents, cur)} devueltos,")
+                        append(" el neto son **${formatCents(m.netCents, cur)}**.")
+                    }
+                    if (t.missingCount > 0) {
+                        append(" Además hay ${t.missingCount} movimiento(s) en otra")
+                        append(" divisa sin tipo de cambio — no los puedo sumar.")
+                    }
+                }
+            } else {
+                "En **${answer.name}** llevas gastados " +
+                    "${answer.periodLabel} (${answer.count} movimientos):\n" +
+                    multiCurrencyLines(answer.amounts) + eurLine
+            }
+        }
+
+        is AssistantAnswer.Ranking -> {
+            if (answer.rows.isEmpty()) {
+                "No hay movimientos de gasto ${answer.periodLabel}."
+            } else {
+                buildString {
+                    append(
+                        if (answer.kind == "categoría") {
+                            "Categorías con más gasto ${answer.periodLabel}:\n"
+                        } else {
+                            "Comercios donde más gastaste ${answer.periodLabel}:\n"
+                        }
+                    )
+                    answer.rows.forEachIndexed { i, r ->
+                        append("${i + 1}. **${r.name}** — ")
+                        append("**${r.totals.display { formatCents(it) }}** ")
+                        append("(${r.count} movimientos)\n")
+                    }
+                }.trimEnd()
+            }
+        }
+
+        is AssistantAnswer.Summary -> {
+            if (answer.expenseCount == 0 && answer.movementCount == 0) {
+                "No tienes movimientos ${answer.periodLabel}."
+            } else {
+                buildString {
+                    append("Resumen ${answer.periodLabel}:\n")
+                    append("· Neto: **${answer.net.display { formatCents(it) }}**\n")
+                    append("· Gasto bruto: ${answer.gross.display { formatCents(it) }}\n")
+                    if (answer.offsets.knownCents > 0 || answer.offsets.missingCount > 0) {
+                        append(
+                            "· Devoluciones y reembolsos: " +
+                                "${answer.offsets.display { formatCents(it) }}\n"
+                        )
+                    }
+                    append("· ${answer.expenseCount} gastos")
+                    answer.averageCents?.let {
+                        append(" · media por gasto: ")
+                        append(
+                            if (answer.averagePartial) "≈ **${formatCents(it)}**"
+                            else "**${formatCents(it)}**"
+                        )
+                        if (answer.averagePartial) append(" (parcial)")
+                    }
+                    if (answer.byCategory.isNotEmpty()) {
+                        append("\nPor categoría: ")
+                        append(
+                            answer.byCategory.take(5).joinToString(", ") { r ->
+                                "${r.name} ${r.totals.display { formatCents(it) }}"
+                            }
+                        )
+                    }
+                    append(".")
+                }
+            }
+        }
+
+        is AssistantAnswer.Compare -> buildString {
+            append("Comparando tu ${answer.subject}:\n")
+            append("· ${answer.first.label.trimStart()}: ")
+            append(answer.first.totals.display { formatCents(it) } + "\n")
+            append("· ${answer.second.label.trimStart()}: ")
+            append(answer.second.totals.display { formatCents(it) } + "\n")
+            val sign = if (answer.diffCents >= 0) "+" else "−"
+            append("Diferencia: **$sign${formatCents(kotlin.math.abs(answer.diffCents))}**")
+            answer.pctChange?.let {
+                append(" (${if (it >= 0) "+" else "−"}${"%.0f".format(kotlin.math.abs(it))}%)")
+            }
+            if (answer.second.totals.knownCents == 0L &&
+                answer.first.totals.knownCents == 0L
+            ) {
+                append(" — no hay gasto registrado en ninguno de los dos periodos.")
+            } else if (answer.pctChange == null && !answer.partial) {
+                append(" — sin base suficiente para el porcentaje.")
+            }
+            if (answer.partial) {
+                append("\n(parcial: hay movimientos sin tipo de cambio — ")
+                append("la diferencia real puede ser mayor)")
+            }
+            append(".")
+        }
+
+        is AssistantAnswer.Budget -> {
+            val r = answer.row
+            buildString {
+                append("Presupuesto de **${r.name}** ${answer.periodLabel}: ")
+                append("**${formatCents(r.budgetCents)}**. ")
+                append("Llevas ${r.net.display { formatCents(it) }}")
+                when {
+                    r.exceeded -> append(
+                        " — superado por **${formatCents(-r.remainingCents)}**."
+                    )
+                    r.nearLimit -> append(
+                        " — te quedan **${formatCents(r.remainingCents)}** " +
+                            "(más del 80% usado)."
+                    )
+                    else -> append(
+                        " — te quedan **${formatCents(r.remainingCents)}**."
+                    )
+                }
+                if (r.net.missingCount > 0) {
+                    append(" Hay ${r.net.missingCount} movimiento(s) sin tipo")
+                    append(" de cambio que podrían cambiar esta cifra.")
+                }
+            }
+        }
+
+        is AssistantAnswer.BudgetOverview -> {
+            if (answer.rows.isEmpty()) {
+                when {
+                    answer.onlyExceeded ->
+                        "Ningún presupuesto está superado ${answer.periodLabel}."
+                    answer.onlyNearLimit ->
+                        "Ninguna categoría se acerca a su límite ${answer.periodLabel}."
+                    else ->
+                        "No tienes presupuestos configurados."
+                }
+            } else {
+                buildString {
+                    append("Presupuestos ${answer.periodLabel}:\n")
+                    answer.rows.forEach { r ->
+                        append("· **${r.name}** ${formatCents(r.budgetCents)}: ")
+                        append(r.net.display { formatCents(it) })
+                        when {
+                            r.exceeded ->
+                                append(" — superado ${formatCents(-r.remainingCents)}")
+                            r.nearLimit -> append(" — ≥80%, quedan ${formatCents(r.remainingCents)}")
+                            else -> append(" — quedan ${formatCents(r.remainingCents)}")
+                        }
+                        if (r.net.missingCount > 0) append(" (parcial)")
+                        append("\n")
+                    }
+                }.trimEnd()
+            }
+        }
+
+        is AssistantAnswer.Clarify -> answer.message
+
         is AssistantAnswer.Ambiguous ->
             if (answer.candidates.isEmpty()) {
                 "No tengo ${answer.term}s registrados todavía."
@@ -490,7 +1139,10 @@ class LocalAssistant @Inject constructor(
         AssistantAnswer.Unsupported ->
             "Todavía no sé responder eso sin consultar más datos. " +
                 "Por ahora puedo calcular: cuánto gastaste en un comercio " +
-                "(\"¿cuánto gasté en Mercadona?\"), cuánto llevas en un viaje " +
+                "o categoría (\"¿cuánto gasté en gasolina este mes?\"), " +
+                "cuánto llevas en un viaje, resúmenes de un periodo " +
+                "(\"resúmeme mis gastos de noviembre\"), comparaciones " +
+                "(\"¿gasté más este mes o el anterior?\"), tus presupuestos " +
                 "y el balance de tus viajes en un año."
     }
 
@@ -516,7 +1168,23 @@ class LocalAssistant @Inject constructor(
             "cuenta", "ver", "muestra", "muestrame", "despues", "antes",
             "hasta", "desde", "cada", "mismo", "misma", "donde", "cuando",
             "favor", "porfavor", "gracias", "hola", "oye", "respondeme",
-            "cuentame", "cuentamelo", "dicho", "dime", "vale", "ok"
+            "cuentame", "cuentamelo", "dicho", "dime", "vale", "ok",
+            // Aggregate-intent vocabulary — never an entity name.
+            "gastos", "categoria", "categorias", "presupuesto",
+            "presupuestos", "limite", "limites", "movimiento",
+            "movimientos", "compra", "compras", "media", "promedio",
+            "compara", "comparar", "comparacion", "aumento", "aumentado",
+            "bajo", "bajado", "subio", "subido", "variacion",
+            "diferencia", "superado", "superados", "top", "ranking",
+            "desglose", "devolucion", "devoluciones", "reembolso",
+            "reembolsos", "devuelto", "devueltos", "anterior",
+            "siguiente", "resumeme", "desglosa"
+        )
+
+        private val COMPARE_WORDS = setOf(
+            "compara", "comparar", "comparacion", "aumento", "aumentado",
+            "bajo", "bajado", "subio", "subido", "variacion",
+            "diferencia", "reduje", "reducido", "evolucion"
         )
 
         private val MONTHS: Map<String, Int> = linkedMapOf(
