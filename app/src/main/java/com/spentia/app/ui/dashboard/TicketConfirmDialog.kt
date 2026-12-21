@@ -99,6 +99,7 @@ internal fun TicketConfirmDialog(
     var amountError by remember { mutableStateOf<String?>(null) }
     var currencyMenuOpen by remember { mutableStateOf(false) }
     var currencyError by remember { mutableStateOf<String?>(null) }
+    var typeError by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(false) }
     var pickingDate by remember { mutableStateOf(false) }
     var tripMenuOpen by remember { mutableStateOf(false) }
@@ -173,13 +174,24 @@ internal fun TicketConfirmDialog(
                 ) {
                     FilterChip(
                         selected = draft.type == ExpenseType.EXPENSE,
-                        onClick = { draft.type = ExpenseType.EXPENSE },
+                        onClick = { draft.type = ExpenseType.EXPENSE; typeError = null },
                         label = { Text("Gasto") }
                     )
                     FilterChip(
                         selected = draft.type == ExpenseType.INCOME,
-                        onClick = { draft.type = ExpenseType.INCOME },
+                        onClick = { draft.type = ExpenseType.INCOME; typeError = null },
                         label = { Text("Ingreso") }
+                    )
+                }
+                // An UNKNOWN banking direction leaves draft.type = null:
+                // saving is blocked until the user picks a type.
+                typeError?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
                     )
                 }
                 // selectSource keeps source+installments consistent: a
@@ -393,6 +405,11 @@ internal fun TicketConfirmDialog(
                     Toast.makeText(
                         context, "Selecciona la moneda", Toast.LENGTH_SHORT
                     ).show()
+                } else if (draft.type == null) {
+                    typeError = "Elige si es un gasto o un ingreso"
+                    Toast.makeText(
+                        context, "Elige gasto o ingreso", Toast.LENGTH_SHORT
+                    ).show()
                 } else {
                     val timestamp = draft.selectedDateMillis
                     onSave(
@@ -406,7 +423,7 @@ internal fun TicketConfirmDialog(
                         if (draft.installmentOn && draft.type == ExpenseType.EXPENSE)
                             draft.chargeDayText.toIntOrNull()?.coerceIn(1, 31)
                         else null,
-                        draft.type,
+                        draft.type!!,
                         draft.noteText.trim().ifBlank { null }?.let {
                             noteSuggestions.firstOrNull { s ->
                                 s.equals(it, ignoreCase = true)

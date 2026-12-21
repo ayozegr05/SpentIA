@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.tickets.DocumentKind
 import com.spentia.app.tickets.ParsedTicket
 import com.spentia.app.tickets.TicketExtraction
 import java.time.LocalDate
@@ -77,7 +78,10 @@ class TicketDraft(
 ) {
     var merchant by mutableStateOf("")
     var noteText by mutableStateOf("")
-    var type by mutableStateOf(ExpenseType.EXPENSE)
+    /** null = no movement type chosen — the dialog requires an
+     *  explicit Gasto/Ingreso pick before saving (bank screens with
+     *  conflicting direction evidence). */
+    var type by mutableStateOf<String?>(ExpenseType.EXPENSE)
     var amountText by mutableStateOf("")
     var currency by mutableStateOf<String?>(null)
     var selectedCategory by mutableStateOf<CategoryEntity?>(null)
@@ -91,6 +95,12 @@ class TicketDraft(
     var tripPickedId by mutableStateOf<Long?>(null)
 
     init {
+        // UNKNOWN direction on a bank screen means the evidence was
+        // conflicting — pre-picking EXPENSE would silently resolve it.
+        // Receipts keep the historical default.
+        if (e.ticket.documentKind == DocumentKind.BANK_SCREEN &&
+            e.ticket.direction.isUnknown
+        ) type = null
         applySuggestion(e, strictPair = false)
     }
 

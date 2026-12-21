@@ -1,8 +1,8 @@
 package com.spentia.app.scanbench
 
 import com.spentia.app.tickets.ParsedTicket
+import com.spentia.app.tickets.TicketDocument
 import com.spentia.app.tickets.TicketField
-import com.spentia.app.tickets.TicketParser
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -143,9 +143,12 @@ class TicketScorerTest {
     @Test
     fun `full corpus parser only benchmark`() {
         val cases = BenchCorpus.cases(today)
-        assertEquals(23, cases.size)
+        assertEquals(26, cases.size)
         val results = cases.map {
-            TicketScorer.scoreCase(it, TicketParser.parse(it.ocrText, it.categories, today))
+            TicketScorer.scoreCase(
+                it,
+                TicketDocument.parse(it.ocrText, it.categories, today)
+            )
         }
         val stats = TicketScorer.scoreAll(results)
         assertTrue(stats.isNotEmpty())

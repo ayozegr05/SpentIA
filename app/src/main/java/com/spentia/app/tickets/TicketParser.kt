@@ -9,12 +9,22 @@ object TicketParser {
     private val DATE_FULL = Regex("""\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b""")
     private val DATE_ISO = Regex("""\b(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\b""")
     private val DATE_SHORT = Regex("""\b(\d{1,2})[/-](\d{1,2})\b""")
+    // The year token is captured whole ("20266", "202x") so malformed
+    // years can be rejected instead of silently dropped. Whether a
+    // trailing ':' disqualifies it is decided on the token's shape —
+    // a two-digit "16:02" is a clock, a four-digit "2016:" is not.
     private val DATE_TEXT = Regex(
         """\b(\d{1,2})\s+(?:DE\s+)?""" +
             """(ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|ABR(?:IL)?|MAY(?:O)?|""" +
             """JUN(?:IO)?|JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|""" +
             """SET(?:IEMBRE)?|OCT(?:UBRE)?|NOV(?:IEMBRE)?|DIC(?:IEMBRE)?)""" +
-            """(?:\s+(?:DE(?:L)?\s+)?(\d{2,4}))?\b"""
+            """(?:\s+(?:DE(?:L)?\s+)?(\d+[A-Z0-9]*)(?![\dA-Z]))?\b"""
+    )
+    /** A numeric date-ish token whose year run could not be validated
+     *  ("27/11/20266"). Once present, the line is poisoned — the short
+     *  pattern must not reinterpret "27/11" as a fresh date. */
+    private val NUMERIC_DATE_YEAR_RUN = Regex(
+        """\b\d{1,2}[/.-]\d{1,2}[/.-](\d+[A-Z0-9]*)\b"""
     )
     private val MONTHS = mapOf(
         "ENE" to 1, "FEB" to 2, "MAR" to 3, "ABR" to 4, "MAY" to 5,
@@ -454,91 +464,7 @@ object TicketParser {
             else -> TicketField.unknown()
         }
 
-        var date: String? = null
-        var dateInferred = false
-        var dateLineIdx = -1
-        for ((idx, line) in lines.withIndex()) {
-            if (date != null) break
-            val u = stripAccents(line.uppercase())
-            val iso = DATE_ISO.find(line)
-            if (iso != null) {
-                val (y, m, d) = iso.destructured
-                date = validDate(y.toInt(), m.toInt(), d.toInt(), today)
-                if (date != null) dateLineIdx = idx
-                continue
-            }
-            for (m in DATE_FULL.findAll(line)) {
-                if (m.range.first > 0 &&
-                    SKIP_DATE_NEAR.containsMatchIn(
-                        u.substring(0, m.range.first).takeLast(24)
-                    )
-                ) continue
-                var y = m.groupValues[3].toInt()
-                val inferred = y <= 99
-                if (inferred) {
-                    val yy = today.year % 100
-                    y = if (y <= yy) 2000 + y else 1900 + y
-                }
-                date = validDate(y, m.groupValues[2].toInt(), m.groupValues[1].toInt(), today)
-                if (date != null) { dateInferred = inferred; dateLineIdx = idx; break }
-            }
-            if (date == null) {
-                for (m in DATE_TEXT.findAll(u)) {
-                    val mon = MONTHS[m.groupValues[2].take(3)] ?: continue
-                    val yearText = m.groupValues[3]
-                    var y = yearText.takeIf { it.isNotEmpty() }?.toInt()
-                    val inferred = y == null || y <= 99
-                    if (y != null && y <= 99) {
-                        val yy = today.year % 100
-                        y = if (y <= yy) 2000 + y else 1900 + y
-                    }
-                    date = validDate(
-                        y ?: today.year, mon,
-                        m.groupValues[1].toInt(), today
-                    )
-                    if (date != null) {
-                        dateInferred = inferred
-                        dateLineIdx = idx
-                        break
-                    }
-                }
-            }
-            if (date == null) {
-                for (m in DATE_SHORT.findAll(line)) {
-                    if (m.range.first > 0 &&
-                        SKIP_DATE_NEAR.containsMatchIn(
-                            u.substring(0, m.range.first).takeLast(24)
-                        )
-                    ) continue
-                    if (m.value.contains(':')) continue
-                    date = validDate(
-                        today.year, m.groupValues[2].toInt(),
-                        m.groupValues[1].toInt(), today
-                    )
-                    if (date != null) { dateInferred = true; dateLineIdx = idx; break }
-                }
-            }
-        }
-        val dateField = when {
-            date == null -> TicketField.unknown()
-            dateInferred -> TicketField.inferred(date!!)
-            else -> TicketField.of(date!!)
-        }
-
-        // Time is only accepted on the date line or an adjacent line —
-        // stray clocks (e.g. a status bar in a screenshot) are rejected.
-        val time = if (dateLineIdx < 0) null else
-            (dateLineIdx - 1..dateLineIdx + 1)
-                .mapNotNull { lines.getOrNull(it) }
-                .firstNotNullOfOrNull { l ->
-                    TIME.find(l)?.let {
-                        String.format(
-                            "%02d:%02d",
-                            it.groupValues[1].toInt(), it.groupValues[2].toInt()
-                        )
-                    }
-                }
-        val timeField = time?.let { TicketField.of(it) } ?: TicketField.unknown()
+        val (dateField, timeField) = parseDateAndTime(lines, today)
 
         val payMethod = when {
             upper.contains("PAYPAL") -> "paypal"
@@ -590,8 +516,135 @@ object TicketParser {
         )
     }
 
+    /**
+     * Shared date+time extraction — the receipt parser and the banking
+     * screenshot parser consume the same formats and the same honesty
+     * contract: a two-digit or missing year is INFERRED, anything
+     * unparseable stays UNKNOWN, and time is only accepted on the date
+     * line or an adjacent line (a stray clock — e.g. a screenshot's
+     * status bar — is rejected).
+     */
+    internal fun parseDateAndTime(
+        lines: List<String>,
+        today: LocalDate
+    ): Pair<TicketField<String>, TicketField<String>> {
+        var date: String? = null
+        var dateInferred = false
+        var dateLineIdx = -1
+        for ((idx, line) in lines.withIndex()) {
+            if (date != null) break
+            val u = stripAccents(line.uppercase())
+            val iso = DATE_ISO.find(line)
+            if (iso != null) {
+                val (y, m, d) = iso.destructured
+                date = validDate(y.toInt(), m.toInt(), d.toInt(), today)
+                if (date != null) dateLineIdx = idx
+                continue
+            }
+            for (m in DATE_FULL.findAll(line)) {
+                if (m.range.first > 0 &&
+                    SKIP_DATE_NEAR.containsMatchIn(
+                        u.substring(0, m.range.first).takeLast(24)
+                    )
+                ) continue
+                var y = m.groupValues[3].toInt()
+                val inferred = y <= 99
+                if (inferred) {
+                    val yy = today.year % 100
+                    y = if (y <= yy) 2000 + y else 1900 + y
+                }
+                date = validDate(y, m.groupValues[2].toInt(), m.groupValues[1].toInt(), today)
+                if (date != null) { dateInferred = inferred; dateLineIdx = idx; break }
+            }
+            if (date == null) {
+                // A numeric date-ish token that failed the full-date
+                // check ("27/11/20266") poisons the line — re-reading
+                // "27/11" as a short date would silently reinterpret a
+                // malformed year.
+                if (NUMERIC_DATE_YEAR_RUN.containsMatchIn(u)) continue
+                var malformedYear = false
+                for (m in DATE_TEXT.findAll(u)) {
+                    val mon = MONTHS[m.groupValues[2].take(3)] ?: continue
+                    val yearText = m.groupValues[3]
+                    // A year token must be exactly 2 or 4 digits —
+                    // anything else ("20266", "202x", "824") is OCR
+                    // noise: the date stays UNKNOWN for manual review
+                    // rather than falling back to the current year.
+                    if (yearText.isNotEmpty() &&
+                        !(yearText.all { it.isDigit() } &&
+                            (yearText.length == 2 || yearText.length == 4))
+                    ) {
+                        malformedYear = true
+                        break
+                    }
+                    // A two-digit token immediately followed by ':' is
+                    // a clock hour ("27 nov 16:02"), not a year — the
+                    // year is absent, honestly inferred. A four-digit
+                    // token is never a clock ("2016: 16:02" stays a
+                    // valid explicit year).
+                    var y = yearText.takeIf { it.isNotEmpty() }?.toInt()
+                    if (y != null && yearText.length == 2 &&
+                        u.drop(m.range.last + 1).trimStart().startsWith(':')
+                    ) {
+                        y = null
+                    }
+                    val inferred = y == null || y <= 99
+                    if (y != null && y <= 99) {
+                        val yy = today.year % 100
+                        y = if (y <= yy) 2000 + y else 1900 + y
+                    }
+                    date = validDate(
+                        y ?: today.year, mon,
+                        m.groupValues[1].toInt(), today
+                    )
+                    if (date != null) {
+                        dateInferred = inferred
+                        dateLineIdx = idx
+                        break
+                    }
+                }
+                if (malformedYear) continue
+            }
+            if (date == null) {
+                for (m in DATE_SHORT.findAll(line)) {
+                    if (m.range.first > 0 &&
+                        SKIP_DATE_NEAR.containsMatchIn(
+                            u.substring(0, m.range.first).takeLast(24)
+                        )
+                    ) continue
+                    if (m.value.contains(':')) continue
+                    date = validDate(
+                        today.year, m.groupValues[2].toInt(),
+                        m.groupValues[1].toInt(), today
+                    )
+                    if (date != null) { dateInferred = true; dateLineIdx = idx; break }
+                }
+            }
+        }
+        val dateField = when {
+            date == null -> TicketField.unknown()
+            dateInferred -> TicketField.inferred(date!!)
+            else -> TicketField.of(date!!)
+        }
+
+        // Time is only accepted on the date line or an adjacent line —
+        // stray clocks (e.g. a status bar in a screenshot) are rejected.
+        val time = if (dateLineIdx < 0) null else
+            (dateLineIdx - 1..dateLineIdx + 1)
+                .mapNotNull { lines.getOrNull(it) }
+                .firstNotNullOfOrNull { l ->
+                    TIME.find(l)?.let {
+                        String.format(
+                            "%02d:%02d",
+                            it.groupValues[1].toInt(), it.groupValues[2].toInt()
+                        )
+                    }
+                }
+        return dateField to (time?.let { TicketField.of(it) } ?: TicketField.unknown())
+    }
+
     private fun validDate(y: Int, m: Int, d: Int, today: LocalDate): String? {
-        if (m !in 1..12 || d !in 1..31) return null
+        if (y < 1900 || m !in 1..12 || d !in 1..31) return null
         val date = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return null
         if (date.isAfter(today)) return null
         return date.toString()

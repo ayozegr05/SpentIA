@@ -1,5 +1,7 @@
 package com.spentia.app.ui.dashboard
 
+import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.tickets.DocumentKind
 import com.spentia.app.tickets.TicketExtraction
 import com.spentia.app.tickets.TicketField
 import com.spentia.app.tickets.ParsedTicket
@@ -452,6 +454,68 @@ class TicketScanSessionTest {
         )
         // A fresh extraction is a new item — the old draft must not leak.
         assertEquals("OTRO", s.draft?.merchant)
+    }
+
+    @Test
+    fun `banking screen with unknown direction requires an explicit choice`() {
+        // Conflicting direction evidence must not pre-pick EXPENSE:
+        // the type stays unset so the dialog blocks saving until the
+        // user chooses Gasto or Ingreso.
+        val d = TicketDraft(
+            local().copy(
+                ticket = local().ticket.copy(
+                    documentKind = DocumentKind.BANK_SCREEN,
+                    direction = TicketField.unknown()
+                )
+            ),
+            emptyList()
+        )
+        assertNull(d.type)
+        d.type = ExpenseType.INCOME
+        assertEquals(ExpenseType.INCOME, d.type)
+    }
+
+    @Test
+    fun `receipt with unknown direction keeps the expense default`() {
+        val d = TicketDraft(local(), emptyList())
+        assertEquals(ExpenseType.EXPENSE, d.type)
+    }
+
+    @Test
+    fun `banking screen with a known direction still prefills`() {
+        val d = TicketDraft(
+            local().copy(
+                ticket = local().ticket.copy(
+                    documentKind = DocumentKind.BANK_SCREEN,
+                    direction = TicketField.of("INCOME")
+                )
+            ),
+            emptyList()
+        )
+        assertEquals(ExpenseType.INCOME, d.type)
+    }
+
+    @Test
+    fun `a suggested direction resolves a required choice`() {
+        // Cloud suggestion applied on a choice-required draft: its
+        // direction value fills the type like any other field.
+        val s = session()
+        s.onLocalResult(
+            local().copy(
+                ticket = local().ticket.copy(
+                    documentKind = DocumentKind.BANK_SCREEN,
+                    direction = TicketField.unknown()
+                )
+            )
+        )
+        assertNull(s.draft?.type)
+        s.onCloudResult(
+            cloud().copy(
+                ticket = cloud().ticket.copy(direction = TicketField.of("EXPENSE"))
+            )
+        )
+        s.onApplySuggestion()
+        assertEquals(ExpenseType.EXPENSE, s.draft?.type)
     }
 
     @Test
