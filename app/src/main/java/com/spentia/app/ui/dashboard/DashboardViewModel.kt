@@ -323,8 +323,13 @@ class DashboardViewModel @Inject constructor(
                 allExpenses.filter { it.countsInTotals() }, 6, eurValue = ::eur
             ),
             insights = PatternAnalyzer.analyze(
-                expensesOnly,
-                prevExpenses,
+                // Insights evalúan el neto (gasto − reintegros) como
+                // BudgetAlerts y los totales de categoría.
+                expenses.filter { it.countsInTotals() || it.isSpendOffset() },
+                allExpenses.filter {
+                    it.timestamp in prevFrom..prevTo &&
+                        (it.countsInTotals() || it.isSpendOffset())
+                },
                 catMap,
                 monthLabel,
                 eurValue = ::eur
