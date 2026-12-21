@@ -123,6 +123,74 @@ class AutoBackupsTest {
     }
 
     @Test
+    fun `stale success status with missing file regenerates same day`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        setDay(LocalDate.of(2026, 12, 14))
+        addExpense(1_000, fakeMs)
+        assertEquals(ResultCode.WRITTEN, AutoBackups.run(ctx))
+        // Simulate SharedPreferences restored without the excluded
+        // backup files (platform restore) or a lost file.
+        files("daily-").single().delete()
+
+        assertEquals(ResultCode.WRITTEN, AutoBackups.run(ctx))
+        val regenerated = files("daily-").single()
+        assertTrue(regenerated.isFile)
+        assertTrue(
+            BackupValidator.parse(regenerated.readText())
+                is BackupValidator.Result.Ok
+        )
+    }
+
+    @Test
+    fun `status never claims a usable backup when the file is missing`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        setDay(LocalDate.of(2026, 12, 14))
+        addExpense(1_000, fakeMs)
+        assertEquals(ResultCode.WRITTEN, AutoBackups.run(ctx))
+
+        files("daily-").single().delete()
+        val st = AutoBackups.status(ctx)
+        assertEquals(ResultCode.WRITTEN, st.lastResult)
+        assertEquals("daily-2026-12-14.json", st.lastFile)
+        assertTrue(!st.lastFileExists)
+        assertEquals(0, st.dailyCount)
+    }
+
+    @Test
+    fun `unchanged data with missing file still regenerates`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        setDay(LocalDate.of(2026, 12, 14))
+        addExpense(1_000, fakeMs)
+        assertEquals(ResultCode.WRITTEN, AutoBackups.run(ctx))
+        files("daily-").single().delete()
+
+        // Next day, data unchanged but the snapshot is gone — the
+        // fingerprint match must not suppress regeneration.
+        setDay(LocalDate.of(2026, 12, 15))
+        assertEquals(ResultCode.WRITTEN, AutoBackups.run(ctx))
+        assertEquals(listOf("daily-2026-12-15.json"), files("daily-").map { it.name })
+    }
+
+    @Test
+    fun `cancellation propagates and records no failure`() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        setDay(LocalDate.of(2026, 12, 14))
+        addExpense(1_000, fakeMs)
+        AutoBackups.exporter = {
+            throw kotlinx.coroutines.CancellationException("worker cancelled")
+        }
+        var thrown: Throwable? = null
+        try {
+            AutoBackups.run(ctx)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            thrown = e
+        }
+        assertTrue(thrown is kotlinx.coroutines.CancellationException)
+        // A cancellation is not a backup failure — nothing is recorded.
+        assertTrue(!AutoBackups.status(ctx).attempted)
+    }
+
+    @Test
     fun `next day with unchanged data writes nothing`() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         setDay(LocalDate.of(2026, 12, 14))

@@ -11,6 +11,7 @@ import com.google.gson.Gson
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.BackupValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -113,6 +114,9 @@ object AutoBackups {
         val lastAttemptMs: Long,
         val lastResult: ResultCode?,
         val lastFile: String?,
+        /** False when [lastFile] names a file that no longer exists —
+         * the UI must not present a usable backup that isn't there. */
+        val lastFileExists: Boolean,
         val error: String?,
         val dailyCount: Int,
         val weeklyCount: Int
@@ -135,12 +139,14 @@ object AutoBackups {
     fun status(context: Context): Status {
         val p = prefs(context)
         val dir = dir(context)
+        val lastFile = p.getString(KEY_FILE, null)
         return Status(
             attempted = p.contains(KEY_ATTEMPT_MS),
             lastAttemptMs = p.getLong(KEY_ATTEMPT_MS, 0L),
             lastResult = p.getString(KEY_RESULT, null)
                 ?.let { runCatching { ResultCode.valueOf(it) }.getOrNull() },
-            lastFile = p.getString(KEY_FILE, null),
+            lastFile = lastFile,
+            lastFileExists = lastFile != null && File(dir, lastFile).isFile,
             error = p.getString(KEY_ERROR, null),
             dailyCount = dir.list()?.count { it.startsWith(DAILY_PREFIX) && it.endsWith(EXT) } ?: 0,
             weeklyCount = dir.list()?.count { it.startsWith(WEEKLY_PREFIX) && it.endsWith(EXT) } ?: 0
@@ -153,9 +159,17 @@ object AutoBackups {
 
     internal suspend fun runLocked(context: Context, today: LocalDate): ResultCode {
         val p = prefs(context)
-        // At most one successful/unchanged backup per local day. Failures
-        // are allowed to retry — they are recorded but do not close the day.
-        if (p.getLong(KEY_ATTEMPT_MS, 0L).toLocalDate() == today &&
+        val dir = dir(context).apply { mkdirs() }
+        val lastFile = p.getString(KEY_FILE, null)
+        val lastFileExists = lastFile != null && File(dir, lastFile).isFile
+        // At most one successful/unchanged backup per local day — and
+        // only while the referenced file actually exists. Platform
+        // backup can restore SharedPreferences without the excluded
+        // backup files (or the file can be lost), which would leave a
+        // successful status pointing at nothing: fall through and
+        // regenerate a validated backup instead. Failures are allowed
+        // to retry — they are recorded but do not close the day.
+        if (p.getLong(KEY_ATTEMPT_MS, 0L).toLocalDate() == today && lastFileExists &&
             p.getString(KEY_RESULT, null).let {
                 it == ResultCode.WRITTEN.name || it == ResultCode.UNCHANGED.name
             }
@@ -163,7 +177,6 @@ object AutoBackups {
             return ResultCode.SKIPPED_TODAY
         }
 
-        val dir = dir(context).apply { mkdirs() }
         dir.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { it.delete() }
 
         val result = try {
@@ -178,10 +191,7 @@ object AutoBackups {
                         return@runLocked ResultCode.EXPORT_INCOMPATIBLE
                     }
                     val fp = fingerprint(data)
-                    val lastFile = p.getString(KEY_FILE, null)
-                    if (fp == p.getString(KEY_FINGERPRINT, null) &&
-                        lastFile != null && File(dir, lastFile).isFile
-                    ) {
+                    if (fp == p.getString(KEY_FINGERPRINT, null) && lastFileExists) {
                         record(context, ResultCode.UNCHANGED, lastFile, null)
                         ResultCode.UNCHANGED
                     } else {
@@ -200,6 +210,11 @@ object AutoBackups {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            // A cancelled worker must see the cancellation — recording it
+            // as a write failure would be wrong and swallowing it would
+            // break WorkManager's lifecycle handling.
+            throw e
         } catch (e: Exception) {
             record(context, ResultCode.WRITE_FAILED, null, e.javaClass.simpleName)
             ResultCode.WRITE_FAILED
