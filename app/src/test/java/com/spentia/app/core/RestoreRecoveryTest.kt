@@ -177,7 +177,13 @@ class RestoreRecoveryTest {
             }
             result
         } catch (e: Exception) {
-            RestoreRecovery.discardPending(ctx)
+            // Same as the ViewModel: an exception NEVER discards
+            // staging blindly — resolve by marker evidence and keep
+            // whatever cannot be decided for the next reconcile.
+            try {
+                RestoreRecovery.promote(ctx, db)
+            } catch (ignored: Exception) {
+            }
             throw e
         }
     }
@@ -736,6 +742,67 @@ class RestoreRecoveryTest {
         assertTrue(RestoreRecovery.status(ctx).available)
         assertEquals(RestoreResult.Success, undo())
         assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `cancellation during promotion preserves the committed pending`() = runBlocking {
+        seedA(); seedB()
+        val snapA = snapshot()
+        // The restore COMMITS, then promote() hits a cancellation
+        // mid-resolution — the caller's catch must NOT discard the
+        // committed pending, and the cancellation must propagate.
+        RestoreRecovery.pendingReader = { throw CancellationException("stop") }
+        try {
+            restoreWithCapture(exportJson(dbB))
+            fail("expected CancellationException")
+        } catch (e: CancellationException) {
+            // expected — propagates unchanged
+        }
+        RestoreRecovery.pendingReader = RestoreRecovery.defaultPendingReader
+        // The committed pending survived untouched; reconcile
+        // promotes it and undo recovers the pre-restore state.
+        assertEquals(1, pendingFiles().size)
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+    }
+
+    @Test
+    fun `storage exception during promotion preserves the committed pending`() = runBlocking {
+        seedA(); seedB()
+        val snapA = snapshot()
+        // Arm AFTER capture writes the pending: only promote()'s
+        // staging-list fails — the restore already committed.
+        var staged = false
+        RestoreRecovery.fileWriter = { f, s ->
+            RestoreRecovery.defaultFileWriter(f, s)
+            staged = true
+        }
+        RestoreRecovery.pendingLister = { d ->
+            if (staged) throw IOException("dir dead")
+            RestoreRecovery.defaultPendingLister(d)
+        }
+        try {
+            restoreWithCapture(exportJson(dbB))
+            fail("expected IOException")
+        } catch (e: IOException) {
+            // expected — propagates from promote()
+        }
+        RestoreRecovery.pendingLister = RestoreRecovery.defaultPendingLister
+        // The committed pending survived the caller's catch —
+        // reconcile promotes it and undo recovers state A.
+        assertEquals(1, pendingFiles().size)
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
     }
 
     @Test

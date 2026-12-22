@@ -92,7 +92,20 @@ class AjustesViewModel @Inject constructor(
                 afterRestore(result)
                 result
             } catch (e: Exception) {
-                RestoreRecovery.discardPending(context)
+                // Commit outcome is uncertain: staging is NEVER
+                // discarded solely because an exception occurred — a
+                // pending belonging to a COMMITTED restore must
+                // survive. Resolve it by durable marker evidence
+                // (committed -> promote, rolled back -> delete,
+                // undecidable -> keep for the next reconcile). If
+                // even that fails the pendings stay untouched; the
+                // original exception — including cancellation —
+                // propagates unchanged.
+                try {
+                    RestoreRecovery.promote(context, db)
+                } catch (ignored: Exception) {
+                    // transient — reconcile() resolves them later
+                }
                 throw e
             }
         }
