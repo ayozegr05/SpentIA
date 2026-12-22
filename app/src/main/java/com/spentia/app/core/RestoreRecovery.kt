@@ -414,12 +414,16 @@ object RestoreRecovery {
 
     /** Moves [pending] into the live slot; on move failure drops the
      * stale slot so it can never be offered as the undo for this
-     * restore. */
+     * restore. Cancellation is NOT a move failure: it propagates
+     * without touching either file — the committed pending and the
+     * live slot both survive for a later reconciliation. */
     private fun promoteFile(context: Context, pending: File): Boolean {
         val slot = file(context)
         return try {
             mover(pending, slot)
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             slot.delete()
             false

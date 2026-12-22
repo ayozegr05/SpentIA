@@ -806,6 +806,35 @@ class RestoreRecoveryTest {
     }
 
     @Test
+    fun `cancellation during the promotion move preserves pending and slot`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        val slotJson = RestoreRecovery.read(ctx)
+        // The C restore commits, then the MOVE itself is cancelled —
+        // CancellationException must propagate without deleting the
+        // committed pending OR the previous live slot.
+        RestoreRecovery.mover = { _, _ -> throw CancellationException("stop") }
+        try {
+            restoreWithCapture(exportJson(dbC))
+            fail("expected CancellationException")
+        } catch (e: CancellationException) {
+            // expected — propagates unchanged
+        }
+        RestoreRecovery.mover = RestoreRecovery.defaultMover
+        assertEquals(1, pendingFiles().size)
+        assertEquals(slotJson, RestoreRecovery.read(ctx))
+        // Retry: the committed pending promotes and undo restores the
+        // state the C restore replaced.
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
     fun `undo resolves an interrupted promotion itself`() = runBlocking {
         seedA(); seedB()
         val snapA = snapshot()
