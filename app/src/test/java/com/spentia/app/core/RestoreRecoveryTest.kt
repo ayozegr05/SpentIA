@@ -176,6 +176,10 @@ class RestoreRecoveryTest {
                 RestoreRecovery.discardPending(ctx)
             }
             result
+        } catch (e: CancellationException) {
+            // Same as the ViewModel: cancellation rethrows
+            // immediately — no promotion retry, no cleanup.
+            throw e
         } catch (e: Exception) {
             // Same as the ViewModel: an exception NEVER discards
             // staging blindly — resolve by marker evidence and keep
@@ -825,6 +829,41 @@ class RestoreRecoveryTest {
         assertEquals(slotJson, RestoreRecovery.read(ctx))
         // Retry: the committed pending promotes and undo restores the
         // state the C restore replaced.
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `caller cancellation never retries the promotion move`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        val slotJson = RestoreRecovery.read(ctx)
+        // First move throws CancellationException; a SECOND move would
+        // succeed — if the cancelled caller wrongly retried promote(),
+        // the pending would be consumed despite cancellation.
+        var moveAttempts = 0
+        RestoreRecovery.mover = { src, dst ->
+            moveAttempts++
+            if (moveAttempts == 1) throw CancellationException("stop")
+            RestoreRecovery.defaultMover(src, dst)
+        }
+        try {
+            restoreWithCapture(exportJson(dbC))
+            fail("expected CancellationException")
+        } catch (e: CancellationException) {
+            // expected — propagates WITHOUT a second move attempt
+        }
+        RestoreRecovery.mover = RestoreRecovery.defaultMover
+        assertEquals(1, moveAttempts)
+        assertEquals(1, pendingFiles().size)
+        assertEquals(slotJson, RestoreRecovery.read(ctx))
+        // Later reconciliation promotes the committed pending and
+        // undo recovers the state the C restore replaced.
         assertEquals(
             RestoreRecovery.ReconcileOutcome.Clean,
             RestoreRecovery.reconcile(ctx, db)

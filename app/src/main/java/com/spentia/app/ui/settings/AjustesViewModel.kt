@@ -12,6 +12,7 @@ import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 
 @HiltViewModel
@@ -91,6 +92,13 @@ class AjustesViewModel @Inject constructor(
                 }
                 afterRestore(result)
                 result
+            } catch (e: CancellationException) {
+                // Cancellation is not an error to recover from:
+                // rethrow immediately — NO promotion retry (a second
+                // attempt succeeding would consume the pending and
+                // replace the live slot despite cancellation) and no
+                // cleanup. Pending and slot stay for reconciliation.
+                throw e
             } catch (e: Exception) {
                 // Commit outcome is uncertain: staging is NEVER
                 // discarded solely because an exception occurred — a
@@ -98,9 +106,7 @@ class AjustesViewModel @Inject constructor(
                 // survive. Resolve it by durable marker evidence
                 // (committed -> promote, rolled back -> delete,
                 // undecidable -> keep for the next reconcile). If
-                // even that fails the pendings stay untouched; the
-                // original exception — including cancellation —
-                // propagates unchanged.
+                // even that fails the pendings stay untouched.
                 try {
                     RestoreRecovery.promote(context, db)
                 } catch (ignored: Exception) {
