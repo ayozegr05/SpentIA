@@ -2,22 +2,33 @@
 <!--
     Data extraction rules (API 31+).
 
+    AOSP walks every storage domain separately and matches excludes
+    by EXACT canonical path — a "root" exclusion covers only the app
+    data dir, never databases/, shared_prefs/ or files/. Each domain
+    is excluded with path="." (the domain's own root) so the whole
+    domain is pruned from cloud backup:
+
     cloud-backup: NOTHING leaves the device through platform cloud
     backup. Financial data (database incl. expenses + notification
     text, capture_events + restore markers), shared preferences
     (notif_log holds raw notification text; spentia_settings holds
-    the enabled bank apps + Gemini consent), files/auto_backups and
-    files/recovery all stay on-device. Excluding the root domain is
-    deliberate: future files/databases/prefs are private by default
-    — data can only leave via the user-initiated SAF export.
+    the enabled bank apps + Gemini consent), files/auto_backups,
+    files/recovery and any external/device-protected storage all stay
+    on-device. Excluding every domain wholesale is deliberate:
+    future files/databases/prefs are private by default — data can
+    only leave via the user-initiated SAF export.
 
     device-transfer: a direct local migration is not an upload, so
     the FULL app state transfers for a complete same-day move —
     database, preferences, automatic backups and the recovery slot.
     A migrated phone keeps BAK-02a retention files, BAK-02b undo and
-    every setting; WorkManager and reminders reschedule idempotently
-    on first launch. Only notif_log is excluded: it is device-local
-    debug data (raw notification text), never needed for recovery.
+    every setting (incl. the Gemini consent flag the user explicitly
+    set); WorkManager and reminders reschedule idempotently on first
+    launch. Only notif_log is excluded: it is device-local debug
+    data (raw notification text), never needed for recovery.
+    Runtime grants (POST_NOTIFICATIONS, notification-listener
+    access) are never part of app data — Android prompts again on
+    the new device.
 
     Caveat, documented: OEM migration tools are not guaranteed to
     honor device-transfer rules — some copy app data wholesale or
@@ -27,6 +38,14 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="notif_log.xml" />

@@ -14,23 +14,30 @@ import org.w3c.dom.Element
  * PRIV-01 regression tests: the platform backup/extraction policy.
  *
  * These are CONFIGURATION tests — they read the source manifest and
- * the two rule files Android merges into the APK, and pin the exact
- * policy. They do not simulate a physical device-to-device migration
- * and do not need Robolectric: plain JVM parsing is enough.
+ * the two rule files Android merges into the APK. They do NOT
+ * simulate a physical device-to-device migration.
+ *
+ * Coverage model mirrors AOSP BackupAgent semantics (verified
+ * against frameworks/base BackupAgent.java + FullBackup.java):
+ * - Every storage domain (root, file, database, sharedpref,
+ *   external, device_*) is traversed SEPARATELY; the "root" domain
+ *   walk never descends into the dedicated domain directories.
+ * - An <exclude> resolves to a canonical File under its domain dir
+ *   and matches by EXACT path equality — a directory entry that
+ *   matches prunes its whole subtree. So domain="root" path="."
+ *   excludes only the app root dir itself, NOT databases/,
+ *   shared_prefs/ or files/ — each domain needs its own rule.
  *
  * Policy under test:
  * - allowBackup stays enabled (keeps API 31+ device-to-device
  *   migration working and preserves reinstall UX).
- * - Legacy full-backup (API <31): one rule set for all transports —
- *   the whole app-data directory is excluded, so financial data can
- *   never reach a cloud backup on old Android. Migration there uses
- *   the manual SAF export/import.
- * - API 31+ cloud-backup: same total exclusion — nothing leaves via
- *   Google Drive auto backup.
+ * - Legacy full-backup (API <31): every writable domain excluded —
+ *   no backup transport can carry financial data on old Android;
+ *   migration there uses the manual SAF export/import.
+ * - API 31+ cloud-backup: same total exclusion.
  * - API 31+ device-transfer: everything migrates EXCEPT the debug
  *   notification log (raw notification text, never needed for
- *   recovery) — the database, preferences, automatic backups and the
- *   recovery slot all carry over.
+ *   recovery).
  */
 @RunWith(JUnit4::class)
 class BackupPolicyTest {
@@ -38,8 +45,15 @@ class BackupPolicyTest {
     private data class Rule(
         val section: String,
         val tag: String,
-        val domain: String?,
+        val domain: String,
         val path: String?
+    )
+
+    /** Domains the framework walks during full backup (from
+     * FullBackup.getTokenForXmlDomain). */
+    private val backupDomains = listOf(
+        "root", "file", "database", "sharedpref", "external",
+        "device_root", "device_file", "device_database", "device_sharedpref"
     )
 
     private fun moduleFile(rel: String): File {
@@ -76,15 +90,39 @@ class BackupPolicyTest {
                     Rule(
                         section = section.tagName,
                         tag = node.tagName,
-                        domain = node.getAttribute("domain").ifEmpty { null },
+                        domain = node.getAttribute("domain"),
                         path = node.getAttribute("path").ifEmpty { null }
                     )
                 }
         }
     }
 
+    /**
+     * AOSP exclusion semantics: a rule covers a path when the rule's
+     * resolved location EQUALS the path or sits at a directory
+     * boundary above it (the traversal prunes at the matching dir).
+     * An omitted path means the domain root itself.
+     */
+    private fun covers(excludes: List<Rule>, domain: String, rel: String): Boolean =
+        excludes.any { r ->
+            r.domain == domain &&
+                (r.path == null || r.path == "." || rel == r.path ||
+                    (r.path.endsWith("/") && rel.startsWith(r.path)))
+        }
+
+    private val legacyExcludes
+        get() = rules("src/main/res/xml/backup_rules.xml").filter { it.tag == "exclude" }
+
+    private val cloudExcludes
+        get() = rules("src/main/res/xml/data_extraction_rules.xml")
+            .filter { it.section == "cloud-backup" && it.tag == "exclude" }
+
+    private val transferRules
+        get() = rules("src/main/res/xml/data_extraction_rules.xml")
+            .filter { it.section == "device-transfer" }
+
     @Test
-    fun `allowBackup stays enabled in the manifest`() {
+    fun `allowBackup stays enabled and both rule files are wired`() {
         val app = document("src/main/AndroidManifest.xml")
             .getElementsByTagName("application").item(0) as Element
         assertEquals("true", app.getAttribute("android:allowBackup"))
@@ -99,19 +137,30 @@ class BackupPolicyTest {
     }
 
     @Test
-    fun `legacy full backup excludes the entire app data directory`() {
-        assertEquals(
-            listOf(Rule("full-backup-content", "exclude", "root", ".")),
-            rules("src/main/res/xml/backup_rules.xml")
-        )
+    fun `cloud backup excludes every backupable domain`() {
+        backupDomains.forEach { domain ->
+            assertTrue(
+                "cloud-backup does not fully exclude domain=$domain",
+                cloudExcludes.any { it.domain == domain && it.path == "." }
+            )
+        }
     }
 
     @Test
-    fun `cloud backup excludes the entire app data directory`() {
+    fun `legacy backup excludes every backupable domain`() {
+        backupDomains.forEach { domain ->
+            assertTrue(
+                "legacy rules do not fully exclude domain=$domain",
+                legacyExcludes.any { it.domain == domain && it.path == "." }
+            )
+        }
+    }
+
+    @Test
+    fun `legacy and cloud exclusions cover the same domains`() {
         assertEquals(
-            listOf(Rule("cloud-backup", "exclude", "root", ".")),
-            rules("src/main/res/xml/data_extraction_rules.xml")
-                .filter { it.section == "cloud-backup" }
+            legacyExcludes.map { it.domain }.sorted(),
+            cloudExcludes.map { it.domain }.sorted()
         )
     }
 
@@ -121,8 +170,7 @@ class BackupPolicyTest {
             listOf(
                 Rule("device-transfer", "exclude", "sharedpref", "notif_log.xml")
             ),
-            rules("src/main/res/xml/data_extraction_rules.xml")
-                .filter { it.section == "device-transfer" }
+            transferRules
         )
     }
 
@@ -140,56 +188,57 @@ class BackupPolicyTest {
     }
 
     @Test
-    fun `every sensitive artifact is covered by the cloud exclusion`() {
-        // Under "exclude domain=root path=." every path inside the app
-        // data dir is excluded by construction — this test pins the
-        // sensitive inventory so a future narrower rule must name them.
+    fun `sensitive artifacts are excluded from cloud and legacy transports`() {
+        // (domain, path inside the domain). Pinned inventory: any new
+        // sensitive location must extend this list AND the rules.
         val sensitive = listOf(
-            "databases/spentia.db",              // Room: expenses + rawText
-            "databases/spentia.db-wal",
-            "databases/spentia.db-shm",
-            "shared_prefs/notif_log.xml",        // raw notification text
-            "shared_prefs/spentia_settings.xml", // bank apps + consents
-            "shared_prefs/auto_backups.xml",
-            "shared_prefs/installment_reminders.xml",
-            "files/auto_backups/",               // BAK-02a local backups
-            "files/recovery/"                    // BAK-02b snapshot
+            "database" to "spentia.db",            // Room: expenses + rawText
+            "database" to "spentia.db-wal",
+            "database" to "spentia.db-shm",
+            "sharedpref" to "notif_log.xml",       // raw notification text
+            "sharedpref" to "spentia_settings.xml",// bank apps + consents
+            "sharedpref" to "auto_backups.xml",
+            "sharedpref" to "installment_reminders.xml",
+            "file" to "auto_backups/",             // BAK-02a local backups
+            "file" to "recovery/",                 // BAK-02b snapshot
+            "file" to "datastore/"                 // widget prefs
         )
-        val cloudExcludes = rules("src/main/res/xml/data_extraction_rules.xml")
-            .filter { it.section == "cloud-backup" && it.tag == "exclude" }
-        val legacyExcludes = rules("src/main/res/xml/backup_rules.xml")
-            .filter { it.tag == "exclude" }
-
-        sensitive.forEach { rel ->
+        sensitive.forEach { (domain, rel) ->
             assertTrue(
-                "$rel not covered by cloud-backup rules",
-                coversAny(cloudExcludes, rel)
+                "$domain/$rel not excluded from cloud backup",
+                covers(cloudExcludes, domain, rel)
             )
             assertTrue(
-                "$rel not covered by legacy backup rules",
-                coversAny(legacyExcludes, rel)
+                "$domain/$rel not excluded from legacy backup",
+                covers(legacyExcludes, domain, rel)
             )
         }
     }
 
-    /** A rule covers a path if it is the root catch-all or an exact /
-     * directory-prefix match inside the path's domain. */
-    private fun coversAny(excludes: List<Rule>, relPath: String): Boolean {
-        val domain = when {
-            relPath.startsWith("databases/") -> "database"
-            relPath.startsWith("shared_prefs/") -> "sharedpref"
-            relPath.startsWith("files/") -> "file"
-            else -> "root"
+    @Test
+    fun `device transfer migrates the full recoverable state`() {
+        val transferExcludes = transferRules.filter { it.tag == "exclude" }
+        // Everything recovery-relevant must migrate …
+        val mustMigrate = listOf(
+            "database" to "spentia.db",            // incl. restore markers
+            "sharedpref" to "spentia_settings.xml",// bank config + consent
+            "sharedpref" to "auto_backups.xml",
+            "sharedpref" to "installment_reminders.xml",
+            "file" to "auto_backups/",             // BAK-02a retention
+            "file" to "recovery/"                  // BAK-02b undo slot
+        )
+        mustMigrate.forEach { (domain, rel) ->
+            assertFalse(
+                "$domain/$rel would not migrate — recovery on a new " +
+                    "device depends on it",
+                covers(transferExcludes, domain, rel)
+            )
         }
-        val local = relPath.substringAfter('/')
-        return excludes.any { r ->
-            when {
-                r.domain == "root" && r.path == "." -> true
-                r.domain != domain -> false
-                r.path == null -> false
-                r.path.endsWith("/") -> local.startsWith(r.path)
-                else -> r.path == local || r.path == relPath
-            }
-        }
+        // … and only the debug notification log stays behind.
+        assertTrue(
+            "notif_log.xml should not migrate (debug data with raw " +
+                "notification text)",
+            covers(transferExcludes, "sharedpref", "notif_log.xml")
+        )
     }
 }

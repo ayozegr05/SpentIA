@@ -4,14 +4,22 @@
     for every platform backup transport — there is no cloud vs
     device-transfer split on these versions.
 
+    AOSP processes each storage domain separately and matches
+    exclusions by EXACT canonical path (a directory exclusion prunes
+    that subtree only when the directory's own path matches). An
+    exclude on domain="root" therefore covers ONLY the app's root
+    data dir — files/, databases/, shared_prefs/ and external files
+    are walked under their own domains and are NOT covered by a root
+    exclusion. Every domain that can hold app data must be excluded
+    individually; path="." resolves to the domain's root directory
+    and prunes the whole domain.
+
     SpentIA stores financial data (expenses, notification text,
     bank configuration, local backups and the pre-restore recovery
     snapshot) that must never leave the device through automatic
-    backup. The entire app-data directory is therefore excluded —
-    equivalent to allowBackup="false" for backup transports on old
-    Android — so files, databases or preferences added later are
-    private by default and can only leave via the user-initiated
-    SAF export.
+    backup — so every writable domain is excluded. Equivalent to
+    allowBackup="false" for backup transports on old Android, kept
+    explicit so nothing sensitive can be re-added by accident.
 
     Consequence, documented: on API <31 Android migration cannot
     carry the financial data either — moving to a new phone uses the
@@ -19,4 +27,12 @@
 -->
 <full-backup-content>
     <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
 </full-backup-content>
