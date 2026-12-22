@@ -55,22 +55,30 @@ class AjustesViewModel @Inject constructor(
         // BAK-02b: the same pre-write hook stages the validated
         // recovery snapshot inside the destructive transaction — if it
         // cannot be persisted the restore is aborted and the current
-        // data is preserved. The staged file is promoted to the live
-        // slot ONLY on success, so a failed or cancelled restore never
-        // loses the previous recovery snapshot.
+        // data is preserved. The staged file carries the target
+        // fingerprint and is promoted to the live slot ONLY on success:
+        // a failed or cancelled restore keeps the previous slot, and a
+        // crash between commit and promotion is reconciled on restart.
         return InstallmentReminders.withRestoreLock {
             try {
                 val result = BackupManager.restore(db, json, confirmLegacy) {
                     InstallmentReminders.bumpGeneration(context) &&
-                        RestoreRecovery.capture(context, db)
+                        RestoreRecovery.capture(context, db, json)
                 }
+                // Promotion is the only path that makes the staged
+                // snapshot live. If it fails, promote() already dropped
+                // the stale slot and the pending file is kept so
+                // reconcile() can retry on a later run.
                 if (result is BackupManager.RestoreResult.Success) {
                     RestoreRecovery.promote(context)
+                } else {
+                    RestoreRecovery.discardPending(context)
                 }
                 afterRestore(result)
                 result
-            } finally {
+            } catch (e: Exception) {
                 RestoreRecovery.discardPending(context)
+                throw e
             }
         }
     }

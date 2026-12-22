@@ -84,6 +84,14 @@ class SpentIAApp : Application() {
         }
         InstallmentReminders.schedule(this)
         com.spentia.app.core.AutoBackups.schedule(this)
+        appScope.launch {
+            // BAK-02b: resuelve snapshots pre-restore pendientes de una
+            // muerte entre commit y promoción — solo mueve/borra
+            // ficheros, nunca restaura datos.
+            com.spentia.app.core.RestoreRecovery.reconcile(
+                this@SpentIAApp, database
+            )
+        }
     }
 
     private suspend fun neededFxDates(): Set<String> =

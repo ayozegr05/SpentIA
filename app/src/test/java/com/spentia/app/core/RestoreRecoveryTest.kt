@@ -92,6 +92,7 @@ class RestoreRecoveryTest {
         recoveryDir.deleteRecursively()
         RestoreRecovery.exporter = { BackupManager.export(it) }
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
+        RestoreRecovery.mover = RestoreRecovery.defaultMover
     }
 
     @After
@@ -100,6 +101,7 @@ class RestoreRecoveryTest {
         recoveryDir.deleteRecursively()
         RestoreRecovery.exporter = { BackupManager.export(it) }
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
+        RestoreRecovery.mover = RestoreRecovery.defaultMover
         AutoBackups.databaseProvider = { SpentIADatabase.get(it) }
         AutoBackups.exporter = { BackupManager.export(it) }
         AutoBackups.fileWriter = AutoBackups.defaultFileWriter
@@ -144,8 +146,9 @@ class RestoreRecoveryTest {
         (BackupManager.export(d) as BackupManager.ExportResult.Success).json
 
     /** The exact hook chain AjustesViewModel.restoreBackup installs:
-     * stage inside the transaction, promote only on success, discard
-     * leftovers on any exit (failure or cancellation). */
+     * stage inside the transaction, promote only on success (a failed
+     * promote keeps the pending for reconcile), discard on failure or
+     * cancellation. */
     private suspend fun restoreWithCapture(
         json: String,
         confirmLegacy: Boolean = false
@@ -153,12 +156,17 @@ class RestoreRecoveryTest {
         try {
             val result = BackupManager.restore(db, json, confirmLegacy) {
                 InstallmentReminders.bumpGeneration(ctx) &&
-                    RestoreRecovery.capture(ctx, db)
+                    RestoreRecovery.capture(ctx, db, json)
             }
-            if (result is RestoreResult.Success) RestoreRecovery.promote(ctx)
+            if (result is RestoreResult.Success) {
+                RestoreRecovery.promote(ctx)
+            } else {
+                RestoreRecovery.discardPending(ctx)
+            }
             result
-        } finally {
+        } catch (e: Exception) {
             RestoreRecovery.discardPending(ctx)
+            throw e
         }
     }
 
@@ -447,5 +455,91 @@ class RestoreRecoveryTest {
         val before = snapshot()
         assertEquals(RestoreResult.Failed, undo())
         assertEquals(before, snapshot())
+    }
+
+    // ---------- crash-safety: staging, promotion, reconcile ----------
+
+    @Test
+    fun `commit then process death before promotion is reconciled`() = runBlocking {
+        seedA(); seedB()
+        val snapA = snapshot()
+        // Simulate the crash window: run the raw chain WITHOUT the
+        // post-commit promote — the transaction commits, the staged
+        // file stays unpromoted, the slot was never written.
+        val jsonB = exportJson(dbB)
+        val result = InstallmentReminders.withRestoreLock {
+            BackupManager.restore(db, jsonB) {
+                InstallmentReminders.bumpGeneration(ctx) &&
+                    RestoreRecovery.capture(ctx, db, jsonB)
+            }
+        }
+        assertEquals(RestoreResult.Success, result)
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        // Restart reconciliation: DB fingerprint proves the commit —
+        // the pending is promoted and undo recovers state A.
+        RestoreRecovery.reconcile(ctx, db)
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+    }
+
+    @Test
+    fun `promotion failure after commit drops stale slot and reconcile retries`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Restore C commits but the promotion move fails: the stale
+        // slot (state A) must NOT be offered as the undo for C —
+        // it is dropped; the tagged pending survives for reconcile.
+        RestoreRecovery.mover = { _, _ -> throw IOException("fs busy") }
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbC)))
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        // Retry on a later run with the move working again: the commit
+        // is proven by fingerprint and the correct slot is installed.
+        RestoreRecovery.mover = RestoreRecovery.defaultMover
+        RestoreRecovery.reconcile(ctx, db)
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `rolled-back restore never gets its pending promoted`() = runBlocking {
+        seedA(); seedB(); seedC()
+        val snapA = snapshot()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Stage a pending inside a restore that rolls back, skipping
+        // the discard to simulate a killed process mid-failure.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_restore BEFORE INSERT ON expenses " +
+                "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+        )
+        val jsonC = exportJson(dbC)
+        val result = InstallmentReminders.withRestoreLock {
+            BackupManager.restore(db, jsonC) {
+                InstallmentReminders.bumpGeneration(ctx) &&
+                    RestoreRecovery.capture(ctx, db, jsonC)
+            }
+        }
+        assertEquals(RestoreResult.Failed, result)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_restore")
+        // Reconcile: DB fingerprint equals the STAGED snapshot, proving
+        // rollback — the pending is discarded and slot A survives.
+        RestoreRecovery.reconcile(ctx, db)
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+    }
+
+    @Test
+    fun `ambiguous post-commit state drops pending and stale slot`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Stage a pending, then change the DB so neither fingerprint
+        // matches — nothing provable, no undo may be offered.
+        RestoreRecovery.capture(ctx, db, exportJson(dbC))
+        db.expenseDao().insert(expA2.copy(id = 55, merchant = "unrelated"))
+        RestoreRecovery.reconcile(ctx, db)
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        assertEquals(null, RestoreRecovery.read(ctx))
     }
 }
