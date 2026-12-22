@@ -12,7 +12,11 @@ import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 
 @HiltViewModel
@@ -22,6 +26,33 @@ class AjustesViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val fxRates: FxRateRepository
 ) : ViewModel() {
+
+    /** Export payload awaiting the CreateDocument result (plain JSON or
+     *  encrypted envelope). Lives in the ViewModel — not in remember —
+     *  so an Activity recreated while the SAF picker was open still
+     *  finds it. Memory only: never copied to SavedStateHandle, Bundle,
+     *  preferences or logs. */
+    internal var pendingExport by mutableStateOf<String?>(null)
+
+    /** Single-owner backup gate. ViewModel-scoped so Activity
+     *  recreation keeps the owner token a pending SAF picker callback
+     *  will look up. */
+    internal val pickerGate = PickerOpGate()
+
+    /** Coroutine holding the gate's worker phase. Composition-scoped
+     *  jobs die when the Activity is recreated while this ViewModel —
+     *  and the gate — live on; tracked here so an orphaned operation
+     *  can be detected and abandoned. */
+    internal var activeJob: Job? = null
+
+    /** Frees the gate when its worker died with the old composition —
+     *  e.g. a rotation mid-write. A pending SAF picker is never
+     *  orphaned: its callback may still arrive. Returns true when an
+     *  orphaned operation was abandoned so the UI can inform. */
+    internal fun reconcileOrphanedBackupOp(): Boolean =
+        pickerGate.abandonIfOrphaned(activeJob?.isActive == true).also { abandoned ->
+            if (abandoned) pendingExport = null
+        }
 
     val packages: StateFlow<Set<String>> = settings.paymentPackages
 
@@ -41,14 +72,20 @@ class AjustesViewModel @Inject constructor(
 
     fun removeIgnore(keyword: String) = settings.removeIgnoreKeyword(keyword)
 
-    suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
+    /** Null when another backup operation is already running — the
+     *  caller was refused, not queued. */
+    suspend fun exportBackup(): BackupManager.ExportResult? =
+        BackupManager.exclusiveOp { BackupManager.export(db) }
 
     fun recoveryStatus(): RestoreRecovery.Status = RestoreRecovery.status(context)
 
+    /** Null when another backup operation is already running — a
+     *  second restore can never start before the first finishes, so
+     *  it can never overwrite that restore's recovery snapshot. */
     suspend fun restoreBackup(
         json: String,
         confirmLegacy: Boolean = false
-    ): BackupManager.RestoreResult {
+    ): BackupManager.RestoreResult? = BackupManager.exclusiveOp {
         // The lock serializes this against notification actions; the
         // generation bump is durable BEFORE the destructive replace, so
         // a crash can never leave restored rows exposed to stale intents
@@ -61,7 +98,7 @@ class AjustesViewModel @Inject constructor(
         // success: a failed or cancelled restore keeps the previous
         // slot, and a crash between commit and promotion is reconciled
         // on restart.
-        return InstallmentReminders.withRestoreLock {
+        InstallmentReminders.withRestoreLock {
             // Resolve any staged snapshot a dead process left behind
             // BEFORE this restore's try/capture — under the same lock,
             // so reconciliation can never race the restore it
@@ -122,15 +159,17 @@ class AjustesViewModel @Inject constructor(
      * validated path and generation lock. The slot is NOT rewritten
      * during undo (the state being undone must not overwrite it) and
      * is only consumed after the restore succeeds — a failed or
-     * cancelled undo keeps recovery available.
+     * cancelled undo keeps recovery available. Null when another
+     * backup operation is already running.
      */
-    suspend fun undoRestore(): BackupManager.RestoreResult {
-        return InstallmentReminders.withRestoreLock {
-            val result = RestoreRecovery.undo(context, db)
-            afterRestore(result)
-            result
+    suspend fun undoRestore(): BackupManager.RestoreResult? =
+        BackupManager.exclusiveOp {
+            InstallmentReminders.withRestoreLock {
+                val result = RestoreRecovery.undo(context, db)
+                afterRestore(result)
+                result
+            }
         }
-    }
 
     private suspend fun afterRestore(result: BackupManager.RestoreResult) {
         when (result) {

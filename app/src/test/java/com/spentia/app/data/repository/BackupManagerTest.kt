@@ -12,8 +12,12 @@ import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.repository.BackupManager.RestoreResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -858,5 +862,45 @@ class BackupManagerTest {
             RestoreResult.Success,
             BackupManager.restore(db, v2With("""{"id":${max - 1},"amountCents":100,"currency":"EUR","sourcePackage":"p","timestamp":1}"""))
         )
+    }
+
+    // ---------- exclusiveOp: single in-flight backup operation ----------
+
+    @Test
+    fun `exclusiveOp refuses a concurrent second call`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val running = async {
+            BackupManager.exclusiveOp { gate.await(); "first" }
+        }
+        yield() // the first operation is inside the gate now
+        assertEquals(null, BackupManager.exclusiveOp { "second" })
+        gate.complete(Unit)
+        assertEquals("first", running.await())
+        // The gate is free again for a later, valid operation.
+        assertEquals("third", BackupManager.exclusiveOp { "third" })
+    }
+
+    @Test
+    fun `exclusiveOp releases the gate on failure and cancellation`() = runBlocking {
+        try {
+            BackupManager.exclusiveOp { throw IllegalStateException("forced") }
+            error("should have thrown")
+        } catch (e: IllegalStateException) {
+            assertEquals("forced", e.message)
+        }
+        assertEquals("recovered", BackupManager.exclusiveOp { "recovered" })
+
+        val running = async {
+            BackupManager.exclusiveOp { awaitCancellation() }
+        }
+        yield()
+        running.cancel()
+        try {
+            running.await()
+            error("should have been cancelled")
+        } catch (e: CancellationException) {
+            // expected — the gate must still be released
+        }
+        assertEquals("after cancel", BackupManager.exclusiveOp { "after cancel" })
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,23 +33,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
+import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.repository.BackupCrypto
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.ui.components.TicketConsentDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,46 +79,190 @@ fun AjustesScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
+    var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showLegacyConfirm by remember { mutableStateOf(false) }
+    var showEncExport by remember { mutableStateOf(false) }
+    var showEncImport by remember { mutableStateOf(false) }
+    var encImportFailed by remember { mutableStateOf(false) }
     var showUndoConfirm by remember { mutableStateOf(false) }
+    // null = still loading — the initial read parses the whole
+    // recovery snapshot and must never run on the main thread.
     var recoveryStatus by remember {
-        mutableStateOf(viewModel.recoveryStatus())
+        mutableStateOf<RestoreRecovery.Status?>(null)
     }
+    var autoStatus by remember {
+        mutableStateOf<com.spentia.app.core.AutoBackups.Status?>(null)
+    }
+    /** Monotonic counter so a slow earlier read can never overwrite
+     *  a newer status — only the latest issued refresh applies. */
+    var recoverySeq by remember { mutableIntStateOf(0) }
+    // Gate and pending payload live in the ViewModel: they survive an
+    // Activity recreation so a picker callback still finds its owner
+    // and the export content. Never persisted — memory only.
+    val pickerGate = viewModel.pickerGate
+    // rememberSaveable flags DO survive process death (unlike the
+    // ViewModel): they are the only evidence left when a picker result
+    // arrives and both owner and payload are gone — they let the
+    // callback tell "lost operation" apart from "stale callback".
+    var exportAwaitingPicker by rememberSaveable { mutableStateOf(false) }
+    var importAwaitingPicker by rememberSaveable { mutableStateOf(false) }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
+
+    /** Single in-flight backup operation: export, restore, undo, the
+     *  SAF write and any pending confirmation all block the others. */
+    val opInFlight = pickerGate.busy || viewModel.pendingExport != null ||
+        pendingImport != null || pendingEncImport != null
+
+    fun refreshRecoveryStatus() {
+        val seq = ++recoverySeq
+        scope.launch {
+            val s = withContext(Dispatchers.IO) { viewModel.recoveryStatus() }
+            if (seq == recoverySeq) recoveryStatus = s
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        // A worker coroutine that died with the previous composition
+        // (recreation mid-operation) leaves the ViewModel-held gate
+        // busy — free it and inform, never silently. A pending SAF
+        // picker is NOT orphaned: its callback can still arrive.
+        if (viewModel.reconcileOrphanedBackupOp()) {
+            Toast.makeText(
+                context,
+                "La operación de copia fue cancelada al recargar la pantalla",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        autoStatus = withContext(Dispatchers.IO) {
+            com.spentia.app.core.AutoBackups.status(context)
+        }
+        refreshRecoveryStatus()
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        val json = pendingExport
-        pendingExport = null
+        // Only the operation that opened THIS picker may finish it.
+        // The saveable flag tells a lost pending export (Activity
+        // recreation destroyed ViewModel + payload) apart from a
+        // genuinely stale callback.
+        val awaiting = exportAwaitingPicker
+        exportAwaitingPicker = false
+        val op = pickerGate.pickerOwner(PickerOpGate.Picker.EXPORT)
+        when (safPickerOutcome(op, awaiting)) {
+            SafPickerOutcome.IGNORE ->
+                return@rememberLauncherForActivityResult
+            SafPickerOutcome.REPORT_LOST -> {
+                // Nothing was written — including any empty document
+                // the provider may already have created — and the
+                // user is told to repeat the export.
+                toast(
+                    "La exportación fue cancelada: no se guardó el " +
+                        "archivo. Repite la operación."
+                )
+                return@rememberLauncherForActivityResult
+            }
+            SafPickerOutcome.PROCEED -> pickerGate.resume(op!!)
+        }
+        val json = viewModel.pendingExport
+        viewModel.pendingExport = null
+        // The picker callback always releases the busy gate — a SAF
+        // cancellation (uri == null) frees it exactly like a write.
         if (uri != null && json != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(json.toByteArray())
-                } ?: error("sin stream")
-            }.onSuccess { toast("Backup exportado") }
-                .onFailure { toast("Error al exportar") }
+            viewModel.activeJob = scope.launch {
+                try {
+                    val ok = withContext(Dispatchers.IO) {
+                        BackupCrypto.writeExport(
+                            context.contentResolver.openOutputStream(uri),
+                            json.toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                    toast(if (ok) "Backup exportado" else "Error al exportar")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Cancelled work reports nothing — never an
+                    // export error toast.
+                    throw e
+                } catch (e: Exception) {
+                    toast("Error al exportar")
+                } finally {
+                    pickerGate.release(op)
+                    viewModel.activeJob = null
+                }
+            }
+        } else {
+            pickerGate.release(op)
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    String(it.readBytes())
-                } ?: error("sin stream")
-            }.onSuccess {
-                pendingImport = it
-                showRestoreConfirm = true
-            }.onFailure { toast("No se pudo leer el archivo") }
+        val awaiting = importAwaitingPicker
+        importAwaitingPicker = false
+        val op = pickerGate.pickerOwner(PickerOpGate.Picker.IMPORT)
+        when (safPickerOutcome(op, awaiting)) {
+            SafPickerOutcome.IGNORE ->
+                return@rememberLauncherForActivityResult
+            SafPickerOutcome.REPORT_LOST -> {
+                toast(
+                    "La importación fue cancelada: vuelve a elegir " +
+                        "el archivo."
+                )
+                return@rememberLauncherForActivityResult
+            }
+            SafPickerOutcome.PROCEED -> pickerGate.resume(op!!)
+        }
+        // Busy was armed BEFORE the picker opened — a SAF
+        // cancellation releases it exactly like a finished triage.
+        if (uri == null) {
+            pickerGate.release(op)
+        } else {
+            // Bounded read + kind detection + size policy ALL off the
+            // main thread inside BackupCrypto.readImport; the UI only
+            // sees the routing outcome. A rejection leaves DB and
+            // recovery untouched.
+            viewModel.activeJob = scope.launch {
+                try {
+                    when (
+                        val read = withContext(Dispatchers.IO) {
+                            BackupCrypto.readImport(
+                                context.contentResolver.openInputStream(uri)
+                            )
+                        }
+                    ) {
+                        BackupCrypto.ImportRead.TooLarge ->
+                            toast("El archivo supera el tamaño máximo soportado")
+                        is BackupCrypto.ImportRead.Encrypted -> {
+                            pendingEncImport = read.text
+                            encImportFailed = false
+                            showEncImport = true
+                        }
+                        is BackupCrypto.ImportRead.Plain -> {
+                            pendingImport = read.text
+                            showRestoreConfirm = true
+                        }
+                        BackupCrypto.ImportRead.Unreadable ->
+                            toast("No se pudo leer el archivo")
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Cancelled work reports nothing — never an
+                    // unreadable-file toast.
+                    throw e
+                } catch (e: Exception) {
+                    toast("No se pudo leer el archivo")
+                } finally {
+                    // The gate releases with the triage — a pending
+                    // dialog keeps other operations blocked through
+                    // opInFlight, not through busy work.
+                    pickerGate.release(op)
+                    viewModel.activeJob = null
+                }
+            }
         }
     }
 
@@ -292,39 +447,104 @@ fun AjustesScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            scope.launch {
-                                when (val r = viewModel.exportBackup()) {
-                                    is BackupManager.ExportResult.Success -> {
-                                        pendingExport = r.json
-                                        exportLauncher.launch("spentia_backup.json")
+                            val op = pickerGate.arm()
+                                ?: return@OutlinedButton
+                            // busy is only handed to the SAF callback
+                            // once the picker is actually open — every
+                            // earlier exit (failure, launch throw,
+                            // cancellation) releases it here.
+                            viewModel.activeJob = scope.launch {
+                                try {
+                                    // DB dump + JSON serialization off
+                                    // the main thread.
+                                    when (val r = withContext(Dispatchers.Default) {
+                                        viewModel.exportBackup()
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.ExportResult.Success -> {
+                                            viewModel.pendingExport = r.json
+                                            try {
+                                                exportLauncher.launch(
+                                                    "spentia_backup.json"
+                                                )
+                                                exportAwaitingPicker = true
+                                                pickerGate.handOff(
+                                                    op, PickerOpGate.Picker.EXPORT
+                                                )
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                viewModel.pendingExport = null
+                                                toast("No se pudo abrir el selector")
+                                            }
+                                        }
+                                        is BackupManager.ExportResult.Incompatible ->
+                                            toast("No se pudo generar un backup válido")
                                     }
-                                    is BackupManager.ExportResult.Incompatible ->
-                                        toast("No se pudo generar un backup válido")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toast("Error al exportar")
+                                } finally {
+                                    pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
                             }
                         },
+                        enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Exportar")
                     }
                     OutlinedButton(
                         onClick = {
-                            importLauncher.launch(
-                                arrayOf("application/json", "text/plain", "application/octet-stream")
-                            )
+                            // Exclusion armed BEFORE the selector
+                            // opens: it covers selection, read and
+                            // classification, and releases on SAF
+                            // cancel or triage completion.
+                            val op = pickerGate.arm()
+                                ?: return@OutlinedButton
+                            try {
+                                importLauncher.launch(
+                                    arrayOf(
+                                        "application/json", "text/plain",
+                                        "application/octet-stream"
+                                    )
+                                )
+                                importAwaitingPicker = true
+                                pickerGate.handOff(op, PickerOpGate.Picker.IMPORT)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                pickerGate.release(op)
+                                throw e
+                            } catch (e: Exception) {
+                                pickerGate.release(op)
+                            }
                         },
+                        enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Restaurar")
                     }
                 }
-                val autoStatus = com.spentia.app.core.AutoBackups.status(context)
+                OutlinedButton(
+                    onClick = { showEncExport = true },
+                    enabled = !opInFlight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Exportar copia cifrada")
+                }
+                if (pickerGate.busy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                val auto = autoStatus
                 Text(
                     when {
-                        !autoStatus.attempted ->
+                        auto == null -> "Copia automática: comprobando…"
+                        !auto.attempted ->
                             "Copia automática: pendiente de la primera ejecución"
                         else -> {
-                            val whenStr = java.time.Instant.ofEpochMilli(autoStatus.lastAttemptMs)
+                            val whenStr = java.time.Instant.ofEpochMilli(auto.lastAttemptMs)
                                 .atZone(java.time.ZoneId.systemDefault())
                                 .format(
                                     java.time.format.DateTimeFormatter.ofPattern(
@@ -332,9 +552,9 @@ fun AjustesScreen(
                                     )
                                 )
                             val outcome = when {
-                                autoStatus.lastFile != null && !autoStatus.lastFileExists ->
+                                auto.lastFile != null && !auto.lastFileExists ->
                                     "archivo ausente"
-                                else -> when (autoStatus.lastResult) {
+                                else -> when (auto.lastResult) {
                                     com.spentia.app.core.AutoBackups.ResultCode.WRITTEN ->
                                         "guardada"
                                     com.spentia.app.core.AutoBackups.ResultCode.UNCHANGED ->
@@ -347,14 +567,21 @@ fun AjustesScreen(
                                 }
                             }
                             "Copia automática: $outcome ($whenStr) · " +
-                                "${autoStatus.dailyCount} diarias + ${autoStatus.weeklyCount} semanales"
+                                "${auto.dailyCount} diarias + ${auto.weeklyCount} semanales"
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (recoveryStatus.available) {
-                    val undoWhen = java.time.Instant.ofEpochMilli(recoveryStatus.createdMs)
+                val recovery = recoveryStatus
+                if (recovery == null) {
+                    Text(
+                        "Copia de recuperación: comprobando…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (recovery.available) {
+                    val undoWhen = java.time.Instant.ofEpochMilli(recovery.createdMs)
                         .atZone(java.time.ZoneId.systemDefault())
                         .format(
                             java.time.format.DateTimeFormatter.ofPattern(
@@ -368,6 +595,7 @@ fun AjustesScreen(
                     )
                     OutlinedButton(
                         onClick = { showUndoConfirm = true },
+                        enabled = !opInFlight,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Deshacer restauración")
@@ -386,8 +614,12 @@ fun AjustesScreen(
                 )
                 OutlinedButton(
                     onClick = {
-                        logEntries = NotificationLogger.getAll(context)
-                        showNotifLog = true
+                        scope.launch {
+                            logEntries = withContext(Dispatchers.IO) {
+                                NotificationLogger.getAll(context)
+                            }
+                            showNotifLog = true
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -442,6 +674,218 @@ fun AjustesScreen(
         )
     }
 
+    if (showEncExport) {
+        var pw1 by remember { mutableStateOf("") }
+        var pw2 by remember { mutableStateOf("") }
+        var pwError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showEncExport = false },
+            title = { Text("Copia cifrada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "La copia se cifrará con esta contraseña (AES-256-GCM). " +
+                            "Si la pierdes, nadie podrá recuperar los datos: " +
+                            "la contraseña no se guarda en ningún sitio.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pw1,
+                        onValueChange = { pw1 = it; pwError = null },
+                        label = { Text("Contraseña") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    OutlinedTextField(
+                        value = pw2,
+                        onValueChange = { pw2 = it; pwError = null },
+                        label = { Text("Repetir contraseña") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    pwError?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        pw1.length < BackupCrypto.MIN_PASSWORD_CHARS ->
+                            pwError = "Mínimo ${BackupCrypto.MIN_PASSWORD_CHARS} caracteres"
+                        pw1 != pw2 ->
+                            pwError = "Las contraseñas no coinciden"
+                        else -> {
+                            showEncExport = false
+                            val chars = pw1.toCharArray()
+                            pw1 = ""
+                            pw2 = ""
+                            val op = pickerGate.arm() ?: run {
+                                chars.fill('\u0000')
+                                toast("Ya hay una operación en curso")
+                                return@TextButton
+                            }
+                            // The busy gate stays held through the SAF
+                            // picker — the exportLauncher callback
+                            // releases it on write AND on cancel.
+                            viewModel.activeJob = scope.launch {
+                                try {
+                                    when (val r = withContext(Dispatchers.Default) {
+                                        viewModel.exportBackup()
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.ExportResult.Success -> {
+                                            val enc = withContext(Dispatchers.Default) {
+                                                BackupCrypto.encrypt(r.json, chars)
+                                            }
+                                            when (enc) {
+                                                is BackupCrypto.EncryptResult.Ok -> {
+                                                    viewModel.pendingExport = enc.envelope
+                                                    try {
+                                                        exportLauncher.launch(
+                                                            "spentia_backup_cifrado.json"
+                                                        )
+                                                        exportAwaitingPicker = true
+                                                        pickerGate.handOff(
+                                                            op,
+                                                            PickerOpGate.Picker.EXPORT
+                                                        )
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        viewModel.pendingExport = null
+                                                        toast(
+                                                            "No se pudo abrir " +
+                                                                "el selector"
+                                                        )
+                                                    }
+                                                }
+                                                BackupCrypto.EncryptResult.TooLarge ->
+                                                    toast(
+                                                        "El backup supera el tamaño " +
+                                                            "máximo de cifrado"
+                                                    )
+                                            }
+                                        }
+                                        is BackupManager.ExportResult.Incompatible ->
+                                            toast("No se pudo generar un backup válido")
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toast("Error al exportar")
+                                } finally {
+                                    chars.fill('\u0000')
+                                    pickerGate.settle(op)
+                                    viewModel.activeJob = null
+                                }
+                            }
+                        }
+                    }
+                }) { Text("Cifrar y exportar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncExport = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showEncImport) {
+        var pw by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) {
+                    showEncImport = false
+                    pendingEncImport = null
+                }
+            },
+            title = { Text("Copia cifrada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Esta copia está protegida con contraseña. " +
+                            "Introdúcela para poder restaurarla.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = { pw = it; encImportFailed = false },
+                        label = { Text("Contraseña") },
+                        singleLine = true,
+                        enabled = !busy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    if (encImportFailed) {
+                        Text(
+                            "Contraseña incorrecta o archivo dañado",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && pw.isNotEmpty(),
+                    onClick = {
+                        val enc = pendingEncImport ?: return@TextButton
+                        val chars = pw.toCharArray()
+                        pw = ""
+                        busy = true
+                        scope.launch {
+                            val result = try {
+                                withContext(Dispatchers.Default) {
+                                    try {
+                                        BackupCrypto.decrypt(enc, chars)
+                                    } finally {
+                                        chars.fill('\u0000')
+                                    }
+                                }
+                            } finally {
+                                // Released even on cancellation — the
+                                // dialog can never get stuck busy.
+                                busy = false
+                            }
+                            when (result) {
+                                is BackupCrypto.DecryptResult.Ok -> {
+                                    pendingEncImport = null
+                                    showEncImport = false
+                                    pendingImport = result.plaintext
+                                    showRestoreConfirm = true
+                                }
+                                BackupCrypto.DecryptResult.AuthFailed ->
+                                    encImportFailed = true
+                                is BackupCrypto.DecryptResult.Malformed -> {
+                                    showEncImport = false
+                                    pendingEncImport = null
+                                    toast("Archivo de backup no válido")
+                                }
+                            }
+                        }
+                    }
+                ) { Text("Desbloquear") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showEncImport = false
+                        pendingEncImport = null
+                    }
+                ) { Text("Cancelar") }
+            }
+        )
+    }
+
     if (showRestoreConfirm) {
         AlertDialog(
             onDismissRequest = {
@@ -453,30 +897,50 @@ fun AjustesScreen(
                 Text("Esto reemplazará TODOS los datos actuales por los del archivo. ¿Continuar?")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val json = pendingImport
-                    pendingImport = null
-                    showRestoreConfirm = false
-                    if (json != null) {
-                        scope.launch {
-                            when (viewModel.restoreBackup(json)) {
-                                is BackupManager.RestoreResult.Success ->
-                                    toast("Backup restaurado")
-                                BackupManager.RestoreResult.LegacyConfirmationRequired -> {
-                                    pendingImport = json
-                                    showLegacyConfirm = true
+                TextButton(
+                    enabled = !pickerGate.busy,
+                    onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
+                        }
+                        val json = pendingImport
+                        pendingImport = null
+                        showRestoreConfirm = false
+                        if (json == null) {
+                            pickerGate.settle(op)
+                        } else {
+                            viewModel.activeJob = scope.launch {
+                                try {
+                                    // Validator parse + restore off the main
+                                    // thread — the file can be tens of MB.
+                                    when (withContext(Dispatchers.Default) {
+                                        viewModel.restoreBackup(json)
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.RestoreResult.Success ->
+                                            toast("Backup restaurado")
+                                        BackupManager.RestoreResult.LegacyConfirmationRequired -> {
+                                            pendingImport = json
+                                            showLegacyConfirm = true
+                                        }
+                                        is BackupManager.RestoreResult.Invalid ->
+                                            toast("Archivo de backup no válido")
+                                        is BackupManager.RestoreResult.UnsupportedVersion ->
+                                            toast("Versión de backup no soportada")
+                                        BackupManager.RestoreResult.Failed ->
+                                            toast("Error al restaurar el backup")
+                                    }
+                                    refreshRecoveryStatus()
+                                } finally {
+                                    pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
-                                is BackupManager.RestoreResult.Invalid ->
-                                    toast("Archivo de backup no válido")
-                                is BackupManager.RestoreResult.UnsupportedVersion ->
-                                    toast("Versión de backup no soportada")
-                                BackupManager.RestoreResult.Failed ->
-                                    toast("Error al restaurar el backup")
                             }
-                            recoveryStatus = viewModel.recoveryStatus()
                         }
                     }
-                }) { Text("Restaurar") }
+                ) { Text("Restaurar") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -502,27 +966,45 @@ fun AjustesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val json = pendingImport
-                    pendingImport = null
-                    showLegacyConfirm = false
-                    if (json != null) {
-                        scope.launch {
-                            when (viewModel.restoreBackup(json, confirmLegacy = true)) {
-                                is BackupManager.RestoreResult.Success ->
-                                    toast("Backup restaurado")
-                                is BackupManager.RestoreResult.Invalid ->
-                                    toast("Archivo de backup no válido")
-                                is BackupManager.RestoreResult.UnsupportedVersion ->
-                                    toast("Versión de backup no soportada")
-                                BackupManager.RestoreResult.LegacyConfirmationRequired,
-                                BackupManager.RestoreResult.Failed ->
-                                    toast("Error al restaurar el backup")
+                TextButton(
+                    enabled = !pickerGate.busy,
+                    onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
+                        }
+                        val json = pendingImport
+                        pendingImport = null
+                        showLegacyConfirm = false
+                        if (json == null) {
+                            pickerGate.settle(op)
+                        } else {
+                            viewModel.activeJob = scope.launch {
+                                try {
+                                    when (withContext(Dispatchers.Default) {
+                                        viewModel.restoreBackup(json, confirmLegacy = true)
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.RestoreResult.Success ->
+                                            toast("Backup restaurado")
+                                        is BackupManager.RestoreResult.Invalid ->
+                                            toast("Archivo de backup no válido")
+                                        is BackupManager.RestoreResult.UnsupportedVersion ->
+                                            toast("Versión de backup no soportada")
+                                        BackupManager.RestoreResult.LegacyConfirmationRequired,
+                                        BackupManager.RestoreResult.Failed ->
+                                            toast("Error al restaurar el backup")
+                                    }
+                                    refreshRecoveryStatus()
+                                } finally {
+                                    pickerGate.settle(op)
+                                    viewModel.activeJob = null
+                                }
                             }
-                            recoveryStatus = viewModel.recoveryStatus()
                         }
                     }
-                }) { Text("Restaurar") }
+                ) { Text("Restaurar") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -545,18 +1027,34 @@ fun AjustesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showUndoConfirm = false
-                    scope.launch {
-                        when (viewModel.undoRestore()) {
-                            is BackupManager.RestoreResult.Success ->
-                                toast("Restauración deshecha")
-                            else ->
-                                toast("No se pudo deshacer la restauración")
+                TextButton(
+                    enabled = !pickerGate.busy,
+                    onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
                         }
-                        recoveryStatus = viewModel.recoveryStatus()
+                        showUndoConfirm = false
+                        viewModel.activeJob = scope.launch {
+                            try {
+                                when (withContext(Dispatchers.Default) {
+                                    viewModel.undoRestore()
+                                }) {
+                                    null ->
+                                        toast("Ya hay una operación en curso")
+                                    is BackupManager.RestoreResult.Success ->
+                                        toast("Restauración deshecha")
+                                    else ->
+                                        toast("No se pudo deshacer la restauración")
+                                }
+                                refreshRecoveryStatus()
+                            } finally {
+                                pickerGate.settle(op)
+                                viewModel.activeJob = null
+                            }
+                        }
                     }
-                }) { Text("Deshacer") }
+                ) { Text("Deshacer") }
             },
             dismissButton = {
                 TextButton(onClick = { showUndoConfirm = false }) { Text("Cancelar") }
@@ -604,13 +1102,18 @@ fun AjustesScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    NotificationLogger.clear(context)
-                    logEntries = emptyList()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NotificationLogger.clear(context)
+                        }
+                        logEntries = emptyList()
+                    }
                 }) { Text("Limpiar") }
             }
         )
     }
 }
+
 
 @Composable
 private fun PackageRow(
@@ -637,4 +1140,90 @@ private fun PackageRow(
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
     }
+}
+
+/**
+ * Single-owner lifecycle of one backup operation, SAF picker included.
+ *
+ * arm()          - starts an operation and returns its owner token, or
+ *                  null while another operation is still active: the
+ *                  second one is rejected, never queued or merged.
+ * handOff(t, p)  - picker p actually opened: from now on only its
+ *                  launcher callback may finish the operation.
+ * pickerOwner(p) - token of the operation waiting on picker p, or null
+ *                  when the callback is stale (no such operation).
+ * resume(t)      - the picker callback claimed ownership back from the
+ *                  picker to its own worker phase.
+ * settle(t)      - the current phase ended (result, error or
+ *                  cancellation): releases unless handed to a picker.
+ * release(t)     - the operation finished (write done, SAF cancel or
+ *                  failure).
+ * abandonIfOrphaned - frees an owner whose worker vanished (the
+ *                  composition hosting its coroutine was destroyed). A
+ *                  pending SAF picker is NOT orphaned — its callback
+ *                  may still arrive.
+ *
+ * Every mutator demands the current token: a stale or foreign token is
+ * a no-op, so an old callback can never release a later operation.
+ * Main-thread confined (composition scope); busy is snapshot state.
+ */
+internal class PickerOpGate {
+    enum class Picker { EXPORT, IMPORT }
+
+    var busy by mutableStateOf(false)
+        private set
+    private var owner: Long? = null
+    private var picker: Picker? = null
+    private var nextToken = 0L
+
+    fun arm(): Long? {
+        if (owner != null) return null
+        val token = ++nextToken
+        owner = token
+        picker = null
+        busy = true
+        return token
+    }
+
+    fun handOff(token: Long, target: Picker) {
+        if (token == owner) picker = target
+    }
+
+    fun pickerOwner(target: Picker): Long? =
+        owner.takeIf { picker == target }
+
+    fun resume(token: Long) {
+        if (token == owner) picker = null
+    }
+
+    fun settle(token: Long) {
+        if (token == owner && picker == null) clear()
+    }
+
+    fun release(token: Long) {
+        if (token == owner) clear()
+    }
+
+    fun abandonIfOrphaned(workerAlive: Boolean): Boolean {
+        if (owner == null || picker != null || workerAlive) return false
+        clear()
+        return true
+    }
+
+    private fun clear() {
+        owner = null
+        picker = null
+        busy = false
+    }
+}
+
+/** What a SAF picker callback may do, decided from gate ownership plus
+ *  the saveable "picker was open" flag (which survives even process
+ *  death, unlike the gate and the pending payload). */
+internal enum class SafPickerOutcome { PROCEED, REPORT_LOST, IGNORE }
+
+internal fun safPickerOutcome(op: Long?, awaiting: Boolean): SafPickerOutcome = when {
+    op != null -> SafPickerOutcome.PROCEED
+    awaiting -> SafPickerOutcome.REPORT_LOST
+    else -> SafPickerOutcome.IGNORE
 }
