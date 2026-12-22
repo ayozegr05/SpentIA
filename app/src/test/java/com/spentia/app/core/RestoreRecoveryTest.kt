@@ -94,6 +94,8 @@ class RestoreRecoveryTest {
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
         RestoreRecovery.mover = RestoreRecovery.defaultMover
         RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
+        RestoreRecovery.pendingReader = RestoreRecovery.defaultPendingReader
+        RestoreRecovery.pendingLister = RestoreRecovery.defaultPendingLister
     }
 
     @After
@@ -104,6 +106,8 @@ class RestoreRecoveryTest {
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
         RestoreRecovery.mover = RestoreRecovery.defaultMover
         RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
+        RestoreRecovery.pendingReader = RestoreRecovery.defaultPendingReader
+        RestoreRecovery.pendingLister = RestoreRecovery.defaultPendingLister
         AutoBackups.databaseProvider = { SpentIADatabase.get(it) }
         AutoBackups.exporter = { BackupManager.export(it) }
         AutoBackups.fileWriter = AutoBackups.defaultFileWriter
@@ -649,13 +653,89 @@ class RestoreRecoveryTest {
         seedA(); seedB(); seedC()
         assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
         assertTrue(RestoreRecovery.capture(ctx, db))
-        // The commit marker exists but the staged snapshot is corrupt:
-        // no undo may be offered — pending AND stale slot are dropped.
+        val opId = pendingFiles().single().name
+            .removePrefix("pre_restore.").removeSuffix(".pending")
+        // Successfully-read-but-invalid JSON is DECISIVE (not a
+        // transient read failure): pending AND stale slot drop and the
+        // pass resolves — the marker is consumed too.
         pendingFiles().single().writeText("""{"version":2}""")
-        RestoreRecovery.reconcile(ctx, db)
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
         assertEquals(0, pendingFiles().size)
         assertTrue(!RestoreRecovery.status(ctx).available)
         assertEquals(null, RestoreRecovery.read(ctx))
+        assertTrue(!RestoreRecovery.defaultMarkerPresent(db, opId))
+    }
+
+    @Test
+    fun `committed pending read failure is unresolved and blocks consumers`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        val slotJson = RestoreRecovery.read(ctx)
+        // Restore C committed; its snapshot sits unresolved in staging.
+        assertEquals(RestoreResult.Success, restoreWithoutPromotion(exportJson(dbC)))
+        val mid = snapshot()
+        assertEquals(1, pendingFiles().size)
+        // An IOException reading the pending is NOT invalid content:
+        // the pass reports Unresolved and deletes NOTHING — pending,
+        // slot and marker all survive.
+        RestoreRecovery.pendingReader = { throw IOException("io fail") }
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Unresolved,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertEquals(1, pendingFiles().size)
+        assertEquals(slotJson, RestoreRecovery.read(ctx))
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        // Undo is blocked — the live slot may be the stale undo.
+        assertEquals(RestoreResult.Failed, undo())
+        assertEquals(mid, snapshot())
+        // A new restore is blocked before capture() can delete the
+        // undecidable pending.
+        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbB)))
+        assertEquals(mid, snapshot())
+        assertEquals(1, pendingFiles().size)
+        // Retry once reads work again: promotion + undo recover the
+        // state the committed restore replaced.
+        RestoreRecovery.pendingReader = RestoreRecovery.defaultPendingReader
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `recovery dir listing failure is unresolved and preserves state`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        val slotJson = RestoreRecovery.read(ctx)
+        // Stage a committed pending, then make the staging directory
+        // unlistable: invisible pendings are UNRESOLVED, never empty.
+        assertTrue(RestoreRecovery.capture(ctx, db))
+        RestoreRecovery.pendingLister = { null }
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Unresolved,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertEquals(slotJson, RestoreRecovery.read(ctx))
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Failed, undo())
+        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbC)))
+        // With the listing restored, the pass promotes the committed
+        // pending and undo recovers the correct snapshot.
+        RestoreRecovery.pendingLister = RestoreRecovery.defaultPendingLister
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
     }
 
     @Test

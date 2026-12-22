@@ -110,6 +110,29 @@ object RestoreRecovery {
     internal val defaultMarkerPresent: (SpentIADatabase, String) -> Boolean =
         markerPresent
 
+    /** Injectable pending-file read — tests simulate I/O failures.
+     * A read exception is NEVER treated as invalid content: callers
+     * must catch it separately and keep the pending unresolved. */
+    internal var pendingReader: (File) -> String = { it.readText() }
+    internal val defaultPendingReader: (File) -> String = pendingReader
+
+    /** Injectable staging list — tests simulate directory-listing
+     * failures. Null means the listing FAILED (I/O or security), not
+     * that staging is empty: callers must not confuse the two — an
+     * invisible pending is an unresolved one. A missing recovery dir
+     * yields an empty list (nothing was ever staged). */
+    internal var pendingLister: (File) -> List<File>? = { d ->
+        if (!d.isDirectory) {
+            emptyList()
+        } else {
+            d.listFiles()?.filter {
+                it.name.startsWith(PENDING_PREFIX) &&
+                    it.name.endsWith(PENDING_SUFFIX)
+            }
+        }
+    }
+    internal val defaultPendingLister: (File) -> List<File>? = pendingLister
+
     /** Outcome of a reconciliation pass. [Unresolved] means at least
      * one staged snapshot could not be proven (transient marker/DB
      * failure) or could not be promoted — callers MUST NOT proceed
@@ -123,13 +146,16 @@ object RestoreRecovery {
     /**
      * Availability requires a slot that actually parses under the
      * restore contract — file existence alone is not proof — AND no
-     * staged snapshot left undecided: while a pending file exists the
-     * live slot may be an older state than the restore it claims to
-     * undo, so it must never surface as usable.
+     * staged snapshot left undecided: while a pending file exists (or
+     * the staging directory cannot even be listed) the live slot may
+     * be an older state than the restore it claims to undo, so it
+     * must never surface as usable.
      */
     fun status(context: Context): Status {
+        val pendings = pendingLister(dir(context))
+            ?: return Status(available = false, createdMs = 0L)
         val f = file(context)
-        val usable = f.isFile && listPending(context).isEmpty() &&
+        val usable = f.isFile && pendings.isEmpty() &&
             runCatching { f.readText() }.getOrNull()
                 ?.let { BackupValidator.parse(it) is BackupValidator.Result.Ok } == true
         return Status(available = usable, createdMs = if (usable) f.lastModified() else 0L)
@@ -182,28 +208,12 @@ object RestoreRecovery {
      * could not be promoted yet.
      */
     suspend fun promote(context: Context, db: SpentIADatabase): Boolean {
-        val pendings = listPending(context)
+        val pendings = pendingLister(dir(context)) ?: return false
         if (pendings.isEmpty()) return true
+        val acc = db.openHelper.writableDatabase
         var ok = true
         for (p in pendings) {
-            val opId = tagOf(p) ?: continue
-            val committed = try {
-                markerPresent(db, opId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ok = false // transient — keep the pending for reconcile
-                continue
-            }
-            if (!committed) {
-                p.delete()
-                continue
-            }
-            if (promoteFile(context, p)) {
-                deleteMarker(db, opId)
-            } else {
-                ok = false
-            }
+            if (!resolveStaged(context, db, acc, p)) ok = false
         }
         return ok
     }
@@ -246,7 +256,10 @@ object RestoreRecovery {
      * best-effort so the table stays bounded.
      */
     suspend fun reconcileLocked(context: Context, db: SpentIADatabase): ReconcileOutcome {
-        val pendings = listPending(context)
+        val pendings = pendingLister(dir(context))
+            // Listing failure == invisible pendings == undecidable:
+            // resolve nothing, delete nothing.
+            ?: return ReconcileOutcome.Unresolved
         if (pendings.isEmpty()) return ReconcileOutcome.Clean
         val acc = db.openHelper.writableDatabase
         var unresolved = false
@@ -262,40 +275,7 @@ object RestoreRecovery {
         }
         val pendingIds = pendings.mapNotNull(::tagOf).toSet()
         for (p in pendings) {
-            val opId = tagOf(p)
-            if (opId == null) {
-                p.delete()
-                continue
-            }
-            val committed = try {
-                markerPresent(db, opId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Transient: stop the pass — keep this pending, the
-                // slot, and every later pending completely untouched.
-                return ReconcileOutcome.Unresolved
-            }
-            if (!committed) {
-                // Rolled back: the previous slot is still the correct undo.
-                p.delete()
-                continue
-            }
-            val usable = runCatching { p.readText() }.getOrNull()
-                ?.let { BackupValidator.parse(it) is BackupValidator.Result.Ok } == true
-            if (!usable) {
-                // Committed restore but unusable snapshot: drop both —
-                // a stale slot must not masquerade as this restore's undo.
-                p.delete()
-                file(context).delete()
-                deleteMarker(acc, opId)
-                continue
-            }
-            if (promoteFile(context, p)) {
-                deleteMarker(acc, opId)
-            } else {
-                unresolved = true
-            }
+            if (!resolveStaged(context, db, acc, p)) unresolved = true
         }
         // Orphan markers: committed ops whose pending is gone.
         try {
@@ -374,6 +354,64 @@ object RestoreRecovery {
         }
     }
 
+    /** Resolves one staged pending against its durable marker.
+     * Returns false when the pending must stay UNRESOLVED — everything
+     * is preserved for a later pass:
+     * - marker read fails -> transient: do not infer rollback from a
+     *   failed read, keep pending + slot + markers.
+     * - pending read fails -> an IOException is NOT invalid content:
+     *   keep pending + slot + markers.
+     * - promotion move fails -> the pending survives for retry.
+     * Returns true only when the pending was decisively handled:
+     * promoted (marker present + content valid), discarded (marker
+     * absent -> rollback), or dropped together with the stale slot
+     * (marker present + successfully-read-but-invalid content — an
+     * unverifiable undo is never offered). */
+    private fun resolveStaged(
+        context: Context,
+        db: SpentIADatabase,
+        acc: SupportSQLiteDatabase,
+        pending: File
+    ): Boolean {
+        val opId = tagOf(pending)
+        if (opId == null) {
+            pending.delete()
+            return true
+        }
+        val committed = try {
+            markerPresent(db, opId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return false // transient — keep pending and slot untouched
+        }
+        if (!committed) {
+            // Rolled back: the previous slot is still the correct undo.
+            pending.delete()
+            return true
+        }
+        val content = try {
+            pendingReader(pending)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return false // unreadable != invalid — preserve for retry
+        }
+        if (BackupValidator.parse(content) !is BackupValidator.Result.Ok) {
+            // Committed restore but genuinely unusable snapshot: drop
+            // both — a stale slot must not masquerade as this undo.
+            pending.delete()
+            file(context).delete()
+            deleteMarker(acc, opId)
+            return true
+        }
+        if (promoteFile(context, pending)) {
+            deleteMarker(acc, opId)
+            return true
+        }
+        return false // move failed — pending survives for reconcile
+    }
+
     /** Moves [pending] into the live slot; on move failure drops the
      * stale slot so it can never be offered as the undo for this
      * restore. */
@@ -401,8 +439,9 @@ object RestoreRecovery {
     private fun pendingFile(context: Context, tag: String): File =
         File(dir(context), "$PENDING_PREFIX$tag$PENDING_SUFFIX")
 
+    /** Best-effort staging list for deletion-only paths (capture's
+     * cleanup, discardPending): a failed listing just skips cleanup —
+     * real pendings stay put and reconciliation resolves them. */
     private fun listPending(context: Context): List<File> =
-        dir(context).listFiles()
-            ?.filter { it.name.startsWith(PENDING_PREFIX) && it.name.endsWith(PENDING_SUFFIX) }
-            .orEmpty()
+        pendingLister(dir(context)).orEmpty()
 }
