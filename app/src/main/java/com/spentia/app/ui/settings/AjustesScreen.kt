@@ -533,7 +533,7 @@ fun AjustesScreen(
                                             toast("No se pudo generar un backup válido")
                                     }
                                 } finally {
-                                    chars.fill(' ')
+                                    chars.fill('\u0000')
                                 }
                             }
                         }
@@ -595,7 +595,7 @@ fun AjustesScreen(
                                 try {
                                     BackupCrypto.decrypt(enc, chars)
                                 } finally {
-                                    chars.fill(' ')
+                                    chars.fill('\u0000')
                                 }
                             }
                             busy = false
