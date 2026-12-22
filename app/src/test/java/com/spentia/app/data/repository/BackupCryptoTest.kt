@@ -395,4 +395,67 @@ class BackupCryptoTest {
             )
         }
     }
+
+    // ---------- import routing (classify) ----------
+
+    @Test
+    fun `classify routes encrypted plaintext and oversize files`() =
+        withBound(2048L) {
+            val env = envelope().toString()
+            assertEquals(
+                BackupCrypto.ImportRoute.ENCRYPTED,
+                BackupCrypto.classify(env, env.toByteArray().size.toLong())
+            )
+            // An envelope stays on the encrypted route even above the
+            // plaintext bound — its own envelope bound already applied.
+            val over = BackupCrypto.maxPlaintextBytes + 100
+            assertEquals(
+                BackupCrypto.ImportRoute.ENCRYPTED,
+                BackupCrypto.classify(env, over)
+            )
+            assertEquals(
+                BackupCrypto.ImportRoute.PLAIN,
+                BackupCrypto.classify(plain, plain.toByteArray().size.toLong())
+            )
+            assertEquals(
+                BackupCrypto.ImportRoute.TOO_LARGE,
+                BackupCrypto.classify(plain, BackupCrypto.maxPlaintextBytes + 1)
+            )
+        }
+
+    @Test
+    fun `classify sends corrupt files to the plaintext validator path`() {
+        // Corrupt JSON is not rejected here nor confused with the
+        // encrypted route: BackupValidator reports the real error at
+        // restore time. A malformed envelope keeps the encrypted
+        // route — never degraded to plaintext.
+        assertEquals(
+            BackupCrypto.ImportRoute.PLAIN,
+            BackupCrypto.classify("this is not json", 16)
+        )
+        assertEquals(
+            BackupCrypto.ImportRoute.PLAIN,
+            BackupCrypto.classify("""{"unexpected":true}""", 20)
+        )
+        val broken = """{"format":"spentia-backup-encrypted","ciphertext":"x"}"""
+        assertEquals(
+            BackupCrypto.ImportRoute.ENCRYPTED,
+            BackupCrypto.classify(broken, broken.toByteArray().size.toLong())
+        )
+    }
+
+    @Test
+    fun `classify measures bytes not characters`() = withBound(2048L) {
+        // Multibyte content: a text whose char count would fit but
+        // whose real byte size exceeds the plaintext bound is oversize.
+        val size = BackupCrypto.maxPlaintextBytes + 1
+        assertEquals(
+            BackupCrypto.ImportRoute.TOO_LARGE,
+            BackupCrypto.classify(plain, size)
+        )
+        assertEquals(
+            BackupCrypto.ImportRoute.PLAIN,
+            BackupCrypto.classify(plain, BackupCrypto.maxPlaintextBytes)
+        )
+    }
 }

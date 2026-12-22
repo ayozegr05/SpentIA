@@ -97,12 +97,16 @@ fun AjustesScreen(
         val json = pendingExport
         pendingExport = null
         if (uri != null && json != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(json.toByteArray())
-                } ?: error("sin stream")
-            }.onSuccess { toast("Backup exportado") }
-                .onFailure { toast("Error al exportar") }
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(json.toByteArray())
+                        } ?: error("sin stream")
+                    }
+                }.onSuccess { toast("Backup exportado") }
+                    .onFailure { toast("Error al exportar") }
+            }
         }
     }
 
@@ -110,10 +114,12 @@ fun AjustesScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            // Bounded read BEFORE any JSON parse or KDF work, off the
+            // Bounded read + kind detection + size policy ALL off the
             // main thread: the stream is capped at the largest
             // acceptable file (the provider's declared size is never
-            // trusted). A rejection leaves DB and recovery untouched.
+            // trusted) and classify() runs its JSON parse where the
+            // read happens. The UI only sees the routing outcome.
+            // A rejection leaves DB and recovery untouched.
             scope.launch {
                 val read = withContext(Dispatchers.IO) {
                     try {
@@ -122,36 +128,38 @@ fun AjustesScreen(
                                 ins, BackupCrypto.maxImportFileBytes
                             )) {
                                 null -> ImportRead.TooLarge
-                                else -> ImportRead.Ok(
-                                    String(bytes, Charsets.UTF_8), bytes.size
-                                )
+                                else -> {
+                                    val text = String(bytes, Charsets.UTF_8)
+                                    when (BackupCrypto.classify(
+                                        text, bytes.size.toLong()
+                                    )) {
+                                        BackupCrypto.ImportRoute.ENCRYPTED ->
+                                            ImportRead.Encrypted(text)
+                                        BackupCrypto.ImportRoute.PLAIN ->
+                                            ImportRead.Plain(text)
+                                        BackupCrypto.ImportRoute.TOO_LARGE ->
+                                            ImportRead.TooLarge
+                                    }
+                                }
                             }
                         } ?: ImportRead.Unreadable
                     } catch (e: Exception) {
                         ImportRead.Unreadable
                     }
                 }
-                when {
-                    read == ImportRead.TooLarge ->
+                when (read) {
+                    ImportRead.TooLarge ->
                         toast("El archivo supera el tamaño máximo soportado")
-                    read is ImportRead.Ok -> {
-                        val kind = BackupCrypto.detect(read.text)
-                        when {
-                            kind == BackupCrypto.Kind.ENCRYPTED -> {
-                                pendingEncImport = read.text
-                                encImportFailed = false
-                                showEncImport = true
-                            }
-                            kind != BackupCrypto.Kind.ENCRYPTED &&
-                                read.bytes > BackupCrypto.maxPlaintextBytes ->
-                                toast("El archivo supera el tamaño máximo soportado")
-                            else -> {
-                                pendingImport = read.text
-                                showRestoreConfirm = true
-                            }
-                        }
+                    is ImportRead.Encrypted -> {
+                        pendingEncImport = read.text
+                        encImportFailed = false
+                        showEncImport = true
                     }
-                    else -> toast("No se pudo leer el archivo")
+                    is ImportRead.Plain -> {
+                        pendingImport = read.text
+                        showRestoreConfirm = true
+                    }
+                    ImportRead.Unreadable -> toast("No se pudo leer el archivo")
                 }
             }
         }
@@ -339,7 +347,11 @@ fun AjustesScreen(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                when (val r = viewModel.exportBackup()) {
+                                // DB dump + JSON serialization off
+                                // the main thread.
+                                when (val r = withContext(Dispatchers.Default) {
+                                    viewModel.exportBackup()
+                                }) {
                                     is BackupManager.ExportResult.Success -> {
                                         pendingExport = r.json
                                         exportLauncher.launch("spentia_backup.json")
@@ -548,7 +560,9 @@ fun AjustesScreen(
                             pw2 = ""
                             scope.launch {
                                 try {
-                                    when (val r = viewModel.exportBackup()) {
+                                    when (val r = withContext(Dispatchers.Default) {
+                                        viewModel.exportBackup()
+                                    }) {
                                         is BackupManager.ExportResult.Success -> {
                                             val enc = withContext(Dispatchers.Default) {
                                                 BackupCrypto.encrypt(r.json, chars)
@@ -685,7 +699,11 @@ fun AjustesScreen(
                     showRestoreConfirm = false
                     if (json != null) {
                         scope.launch {
-                            when (viewModel.restoreBackup(json)) {
+                            // Validator parse + restore off the main
+                            // thread — the file can be tens of MB.
+                            when (withContext(Dispatchers.Default) {
+                                viewModel.restoreBackup(json)
+                            }) {
                                 is BackupManager.RestoreResult.Success ->
                                     toast("Backup restaurado")
                                 BackupManager.RestoreResult.LegacyConfirmationRequired -> {
@@ -699,7 +717,9 @@ fun AjustesScreen(
                                 BackupManager.RestoreResult.Failed ->
                                     toast("Error al restaurar el backup")
                             }
-                            recoveryStatus = viewModel.recoveryStatus()
+                            recoveryStatus = withContext(Dispatchers.IO) {
+                                viewModel.recoveryStatus()
+                            }
                         }
                     }
                 }) { Text("Restaurar") }
@@ -734,7 +754,9 @@ fun AjustesScreen(
                     showLegacyConfirm = false
                     if (json != null) {
                         scope.launch {
-                            when (viewModel.restoreBackup(json, confirmLegacy = true)) {
+                            when (withContext(Dispatchers.Default) {
+                                viewModel.restoreBackup(json, confirmLegacy = true)
+                            }) {
                                 is BackupManager.RestoreResult.Success ->
                                     toast("Backup restaurado")
                                 is BackupManager.RestoreResult.Invalid ->
@@ -745,7 +767,9 @@ fun AjustesScreen(
                                 BackupManager.RestoreResult.Failed ->
                                     toast("Error al restaurar el backup")
                             }
-                            recoveryStatus = viewModel.recoveryStatus()
+                            recoveryStatus = withContext(Dispatchers.IO) {
+                                viewModel.recoveryStatus()
+                            }
                         }
                     }
                 }) { Text("Restaurar") }
@@ -774,13 +798,17 @@ fun AjustesScreen(
                 TextButton(onClick = {
                     showUndoConfirm = false
                     scope.launch {
-                        when (viewModel.undoRestore()) {
+                        when (withContext(Dispatchers.Default) {
+                            viewModel.undoRestore()
+                        }) {
                             is BackupManager.RestoreResult.Success ->
                                 toast("Restauración deshecha")
                             else ->
                                 toast("No se pudo deshacer la restauración")
                         }
-                        recoveryStatus = viewModel.recoveryStatus()
+                        recoveryStatus = withContext(Dispatchers.IO) {
+                            viewModel.recoveryStatus()
+                        }
                     }
                 }) { Text("Deshacer") }
             },
@@ -838,10 +866,11 @@ fun AjustesScreen(
     }
 }
 
-/** Bounded-read outcome for SAF import — distinguishes "too big"
- *  from "unreadable" so the user gets the honest message. */
+/** Import triage computed off the main thread — the UI only sees the
+ *  route already decided by [BackupCrypto.classify]. */
 private sealed interface ImportRead {
-    data class Ok(val text: String, val bytes: Int) : ImportRead
+    data class Plain(val text: String) : ImportRead
+    data class Encrypted(val text: String) : ImportRead
     data object TooLarge : ImportRead
     data object Unreadable : ImportRead
 }

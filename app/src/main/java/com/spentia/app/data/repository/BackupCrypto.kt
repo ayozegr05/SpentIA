@@ -139,6 +139,33 @@ object BackupCrypto {
         return Kind.UNKNOWN
     }
 
+    // ---------- import routing ----------
+
+    enum class ImportRoute {
+        /** Envelope — the decrypt dialog owns it next. */
+        ENCRYPTED,
+
+        /** Plaintext within [maxPlaintextBytes] — validator next. */
+        PLAIN,
+
+        /** Non-encrypted file over the plaintext bound. */
+        TOO_LARGE
+    }
+
+    /**
+     * Full routing decision for an already-read import file —
+     * detection AND the per-kind size policy in one place so the UI
+     * thread never sees the JSON work. Encrypted envelopes carry the
+     * bigger envelope bound (the stream read already capped it);
+     * anything else must fit the tighter [maxPlaintextBytes]. CPU-bound:
+     * call it off the main thread.
+     */
+    fun classify(text: String, sizeBytes: Long): ImportRoute = when {
+        detect(text) == Kind.ENCRYPTED -> ImportRoute.ENCRYPTED
+        sizeBytes > maxPlaintextBytes -> ImportRoute.TOO_LARGE
+        else -> ImportRoute.PLAIN
+    }
+
     // ---------- encrypt ----------
 
     sealed interface EncryptResult {
