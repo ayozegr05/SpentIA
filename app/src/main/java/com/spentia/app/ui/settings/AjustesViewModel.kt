@@ -7,10 +7,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
+import com.spentia.app.core.RestoreRecovery
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.widget.SpentIAWidget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 
 @HiltViewModel
@@ -41,6 +43,8 @@ class AjustesViewModel @Inject constructor(
 
     suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
 
+    fun recoveryStatus(): RestoreRecovery.Status = RestoreRecovery.status(context)
+
     suspend fun restoreBackup(
         json: String,
         confirmLegacy: Boolean = false
@@ -49,43 +53,117 @@ class AjustesViewModel @Inject constructor(
         // generation bump is durable BEFORE the destructive replace, so
         // a crash can never leave restored rows exposed to stale intents
         // — at worst, pre-issued actions die against preserved data.
+        // BAK-02b: the same pre-write hook stages the validated
+        // recovery snapshot inside the destructive transaction — if it
+        // cannot be persisted the restore is aborted and the current
+        // data is preserved. The staged file carries the restore's
+        // durable op marker and is promoted to the live slot ONLY on
+        // success: a failed or cancelled restore keeps the previous
+        // slot, and a crash between commit and promotion is reconciled
+        // on restart.
         return InstallmentReminders.withRestoreLock {
-            val result = BackupManager.restore(db, json, confirmLegacy) {
-                InstallmentReminders.bumpGeneration(context)
+            // Resolve any staged snapshot a dead process left behind
+            // BEFORE this restore's try/capture — under the same lock,
+            // so reconciliation can never race the restore it
+            // precedes. If a pending stays UNRESOLVED the restore is
+            // blocked: capture() would delete a snapshot that might
+            // belong to a committed restore. This check sits outside
+            // the try so a cancellation or transient failure here
+            // never reaches discardPending.
+            if (RestoreRecovery.reconcileLocked(context, db) ==
+                RestoreRecovery.ReconcileOutcome.Unresolved
+            ) {
+                return@withRestoreLock BackupManager.RestoreResult.Failed
             }
-            when (result) {
-                is BackupManager.RestoreResult.Success -> {
-                    // FX-01: los marcadores se limpian SOLO en éxito —
-                    // las categorías restauradas pueden reutilizar ids y
-                    // un marcador residual silenciaría una alerta.
-                    settings.clearBudgetAlertMarkers()
-                    // FX-01 audit r1: la restauración es un trigger de
-                    // revalidación — la caché de tipos se reemplazó y
-                    // las fechas restauradas pueden necesitar tipos.
-                    fxRates.afterExternalEvent(
-                        db.expenseDao().getAll()
-                            .filter { it.currency != "EUR" }
-                            .mapTo(mutableSetOf()) {
-                                com.spentia.app.data.money.FxDates.of(it)
-                            }
-                    )
-                    SpentIAWidget.updateAll(context)
-                    // Previously issued notifications reference rows the
-                    // restore replaced; drop them and re-issue whatever
-                    // is actually due under the new generation.
-                    cancelNotifications()
-                    InstallmentReminders.checkDueLocked(context, db)
+            try {
+                val result = BackupManager.restore(db, json, confirmLegacy) {
+                    InstallmentReminders.bumpGeneration(context) &&
+                        RestoreRecovery.capture(context, db)
                 }
-                is BackupManager.RestoreResult.Failed -> {
-                    // Invalidation may already have happened: drop
-                    // stale prompts and regenerate applicable ones for
-                    // the preserved database.
-                    cancelNotifications()
-                    InstallmentReminders.checkDueLocked(context, db)
+                // Promotion is the only path that makes the staged
+                // snapshot live, and even then it verifies the commit
+                // marker — never file existence. If the move fails,
+                // promote() already dropped the stale slot and keeps
+                // the pending so reconcile() can retry on a later run.
+                if (result is BackupManager.RestoreResult.Success) {
+                    RestoreRecovery.promote(context, db)
+                } else {
+                    RestoreRecovery.discardPending(context)
                 }
-                else -> {}
+                afterRestore(result)
+                result
+            } catch (e: CancellationException) {
+                // Cancellation is not an error to recover from:
+                // rethrow immediately — NO promotion retry (a second
+                // attempt succeeding would consume the pending and
+                // replace the live slot despite cancellation) and no
+                // cleanup. Pending and slot stay for reconciliation.
+                throw e
+            } catch (e: Exception) {
+                // Commit outcome is uncertain: staging is NEVER
+                // discarded solely because an exception occurred — a
+                // pending belonging to a COMMITTED restore must
+                // survive. Resolve it by durable marker evidence
+                // (committed -> promote, rolled back -> delete,
+                // undecidable -> keep for the next reconcile). If
+                // even that fails the pendings stay untouched.
+                try {
+                    RestoreRecovery.promote(context, db)
+                } catch (ignored: Exception) {
+                    // transient — reconcile() resolves them later
+                }
+                throw e
             }
+        }
+    }
+
+    /**
+     * BAK-02b undo: restores the pre-restore snapshot through the same
+     * validated path and generation lock. The slot is NOT rewritten
+     * during undo (the state being undone must not overwrite it) and
+     * is only consumed after the restore succeeds — a failed or
+     * cancelled undo keeps recovery available.
+     */
+    suspend fun undoRestore(): BackupManager.RestoreResult {
+        return InstallmentReminders.withRestoreLock {
+            val result = RestoreRecovery.undo(context, db)
+            afterRestore(result)
             result
+        }
+    }
+
+    private suspend fun afterRestore(result: BackupManager.RestoreResult) {
+        when (result) {
+            is BackupManager.RestoreResult.Success -> {
+                // FX-01: los marcadores se limpian SOLO en éxito —
+                // las categorías restauradas pueden reutilizar ids y
+                // un marcador residual silenciaría una alerta.
+                settings.clearBudgetAlertMarkers()
+                // FX-01 audit r1: la restauración es un trigger de
+                // revalidación — la caché de tipos se reemplazó y
+                // las fechas restauradas pueden necesitar tipos.
+                fxRates.afterExternalEvent(
+                    db.expenseDao().getAll()
+                        .filter { it.currency != "EUR" }
+                        .mapTo(mutableSetOf()) {
+                            com.spentia.app.data.money.FxDates.of(it)
+                        }
+                )
+                SpentIAWidget.updateAll(context)
+                // Previously issued notifications reference rows the
+                // restore replaced; drop them and re-issue whatever
+                // is actually due under the new generation.
+                cancelNotifications()
+                InstallmentReminders.checkDueLocked(context, db)
+            }
+            is BackupManager.RestoreResult.Failed -> {
+                // Invalidation may already have happened: drop
+                // stale prompts and regenerate applicable ones for
+                // the preserved database.
+                cancelNotifications()
+                InstallmentReminders.checkDueLocked(context, db)
+            }
+            else -> {}
         }
     }
 

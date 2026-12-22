@@ -10,6 +10,7 @@ import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.TripEntity
+import kotlinx.coroutines.CancellationException
 
 /**
  * Exports and imports the whole database as JSON.
@@ -112,20 +113,29 @@ object BackupManager {
      * for valid v1 files unless [confirmLegacy] is true.
      *
      * [beforeDestructiveWrite] runs after full validation (and legacy
-     * acceptance) but BEFORE the destructive transaction. Callers use it
-     * to durably invalidate external state referencing the old database
-     * (e.g. the notification-action generation): if it returns false the
-     * restore is aborted with [RestoreResult.Failed] and nothing is
-     * written. Ordering matters — a crash after the transaction commits
-     * but before invalidation persisted would leave restored rows
-     * exposed to stale pending intents; invalidating first keeps the
-     * failure mode safe (pre-issued actions die, data is preserved).
+     * acceptance), INSIDE the destructive transaction but before any
+     * table write. Callers use it to durably invalidate external state
+     * referencing the old database (e.g. the notification-action
+     * generation) and to capture the BAK-02b pre-restore recovery
+     * snapshot: if it returns false the transaction rolls back, the
+     * restore reports [RestoreResult.Failed] and nothing is written.
+     *
+     * Running the hook inside the transaction closes the
+     * snapshot/replace gap: a recovery snapshot exported here reads
+     * exactly the rows the same transaction is about to replace —
+     * no concurrent write can slip between snapshot and replacement.
+     * Ordering matters — a crash after the transaction commits but
+     * before invalidation persisted would leave restored rows exposed
+     * to stale pending intents; invalidating first keeps the failure
+     * mode safe (pre-issued actions die, data is preserved). A bump
+     * followed by a rollback is the documented trade-off: stale
+     * actions die against preserved data.
      */
     suspend fun restore(
         db: SpentIADatabase,
         json: String,
         confirmLegacy: Boolean = false,
-        beforeDestructiveWrite: () -> Boolean = { true }
+        beforeDestructiveWrite: suspend () -> Boolean = { true }
     ): RestoreResult {
         val parsed = when (val r = BackupValidator.parse(json)) {
             is BackupValidator.Result.Ok -> r.data
@@ -139,10 +149,10 @@ object BackupManager {
         if (parsed.version < 2 && !confirmLegacy) {
             return RestoreResult.LegacyConfirmationRequired
         }
-        if (!beforeDestructiveWrite()) return RestoreResult.Failed
 
         return runCatching {
             db.withTransaction {
+                if (!beforeDestructiveWrite()) throw RestoreAborted()
                 db.installmentDao().deleteAll()
                 db.expenseDao().deleteAll()
                 db.merchantRuleDao().deleteAll()
@@ -183,8 +193,21 @@ object BackupManager {
                 db.raiseIdFloors(parsed)
             }
             RestoreResult.Success
-        }.getOrElse { RestoreResult.Failed }
+        }.getOrElse { e ->
+            when (e) {
+                is RestoreAborted -> RestoreResult.Failed
+                // A cancelled coroutine must see the cancellation —
+                // folding it into Failed would misreport it and break
+                // structured cancellation for callers and WorkManager.
+                is CancellationException -> throw e
+                else -> RestoreResult.Failed
+            }
+        }
     }
+
+    /** Aborts the destructive transaction when the pre-write hook
+     * declines — the whole transaction rolls back, nothing is written. */
+    private class RestoreAborted : Exception()
 
     /**
      * The file may legitimately preserve references to deleted records

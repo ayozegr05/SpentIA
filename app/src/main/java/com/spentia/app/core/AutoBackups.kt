@@ -85,13 +85,23 @@ object AutoBackups {
     internal var databaseProvider: (Context) -> SpentIADatabase =
         { SpentIADatabase.get(it) }
 
-    /** Atomic write: tmp file + rename within the same directory. */
+    /** Atomic write: tmp file + atomic move within the same directory.
+     * REPLACE_EXISTING is required — same-day rewrites and repeated
+     * pre-restore captures overwrite an existing slot. */
     internal val defaultFileWriter: (File, String) -> Unit = { file, json ->
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(json)
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw IOException("rename failed for ${file.name}")
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                tmp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
         }
     }
 
