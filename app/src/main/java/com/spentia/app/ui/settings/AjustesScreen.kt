@@ -22,6 +22,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,7 +33,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
+import com.spentia.app.core.RestoreRecovery
 import com.spentia.app.data.repository.BackupCrypto
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.NotificationLogger
@@ -83,11 +87,40 @@ fun AjustesScreen(
     var showEncImport by remember { mutableStateOf(false) }
     var encImportFailed by remember { mutableStateOf(false) }
     var showUndoConfirm by remember { mutableStateOf(false) }
+    // null = still loading — the initial read parses the whole
+    // recovery snapshot and must never run on the main thread.
     var recoveryStatus by remember {
-        mutableStateOf(viewModel.recoveryStatus())
+        mutableStateOf<RestoreRecovery.Status?>(null)
     }
+    var autoStatus by remember {
+        mutableStateOf<com.spentia.app.core.AutoBackups.Status?>(null)
+    }
+    /** Monotonic counter so a slow earlier read can never overwrite
+     *  a newer status — only the latest issued refresh applies. */
+    var recoverySeq by remember { mutableIntStateOf(0) }
+    var backupBusy by remember { mutableStateOf(false) }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
+
+    /** Single in-flight backup operation: export, restore, undo, the
+     *  SAF write and any pending confirmation all block the others. */
+    val opInFlight = backupBusy || pendingExport != null ||
+        pendingImport != null || pendingEncImport != null
+
+    fun refreshRecoveryStatus() {
+        val seq = ++recoverySeq
+        scope.launch {
+            val s = withContext(Dispatchers.IO) { viewModel.recoveryStatus() }
+            if (seq == recoverySeq) recoveryStatus = s
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        autoStatus = withContext(Dispatchers.IO) {
+            com.spentia.app.core.AutoBackups.status(context)
+        }
+        refreshRecoveryStatus()
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -96,17 +129,25 @@ fun AjustesScreen(
     ) { uri ->
         val json = pendingExport
         pendingExport = null
+        // The picker callback always releases the busy gate — a SAF
+        // cancellation (uri == null) frees it exactly like a write.
         if (uri != null && json != null) {
             scope.launch {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use {
-                            it.write(json.toByteArray())
-                        } ?: error("sin stream")
-                    }
-                }.onSuccess { toast("Backup exportado") }
-                    .onFailure { toast("Error al exportar") }
+                try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use {
+                                it.write(json.toByteArray())
+                            } ?: error("sin stream")
+                        }
+                    }.onSuccess { toast("Backup exportado") }
+                        .onFailure { toast("Error al exportar") }
+                } finally {
+                    backupBusy = false
+                }
             }
+        } else {
+            backupBusy = false
         }
     }
 
@@ -120,6 +161,7 @@ fun AjustesScreen(
             // trusted) and classify() runs its JSON parse where the
             // read happens. The UI only sees the routing outcome.
             // A rejection leaves DB and recovery untouched.
+            backupBusy = true
             scope.launch {
                 val read = withContext(Dispatchers.IO) {
                     try {
@@ -161,6 +203,10 @@ fun AjustesScreen(
                     }
                     ImportRead.Unreadable -> toast("No se pudo leer el archivo")
                 }
+                // The gate releases as soon as triage ends — a pending
+                // dialog keeps other operations blocked through
+                // opInFlight, not through busy work.
+                backupBusy = false
             }
         }
     }
@@ -346,21 +392,32 @@ fun AjustesScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
+                            backupBusy = true
                             scope.launch {
                                 // DB dump + JSON serialization off
-                                // the main thread.
+                                // the main thread. The busy gate stays
+                                // held through the SAF picker — the
+                                // exportLauncher callback releases it
+                                // on write AND on cancel.
                                 when (val r = withContext(Dispatchers.Default) {
                                     viewModel.exportBackup()
                                 }) {
+                                    null -> {
+                                        toast("Ya hay una operación en curso")
+                                        backupBusy = false
+                                    }
                                     is BackupManager.ExportResult.Success -> {
                                         pendingExport = r.json
                                         exportLauncher.launch("spentia_backup.json")
                                     }
-                                    is BackupManager.ExportResult.Incompatible ->
+                                    is BackupManager.ExportResult.Incompatible -> {
                                         toast("No se pudo generar un backup válido")
+                                        backupBusy = false
+                                    }
                                 }
                             }
                         },
+                        enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Exportar")
@@ -371,6 +428,7 @@ fun AjustesScreen(
                                 arrayOf("application/json", "text/plain", "application/octet-stream")
                             )
                         },
+                        enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Restaurar")
@@ -378,17 +436,22 @@ fun AjustesScreen(
                 }
                 OutlinedButton(
                     onClick = { showEncExport = true },
+                    enabled = !opInFlight,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Exportar copia cifrada")
                 }
-                val autoStatus = com.spentia.app.core.AutoBackups.status(context)
+                if (backupBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                val auto = autoStatus
                 Text(
                     when {
-                        !autoStatus.attempted ->
+                        auto == null -> "Copia automática: comprobando…"
+                        !auto.attempted ->
                             "Copia automática: pendiente de la primera ejecución"
                         else -> {
-                            val whenStr = java.time.Instant.ofEpochMilli(autoStatus.lastAttemptMs)
+                            val whenStr = java.time.Instant.ofEpochMilli(auto.lastAttemptMs)
                                 .atZone(java.time.ZoneId.systemDefault())
                                 .format(
                                     java.time.format.DateTimeFormatter.ofPattern(
@@ -396,9 +459,9 @@ fun AjustesScreen(
                                     )
                                 )
                             val outcome = when {
-                                autoStatus.lastFile != null && !autoStatus.lastFileExists ->
+                                auto.lastFile != null && !auto.lastFileExists ->
                                     "archivo ausente"
-                                else -> when (autoStatus.lastResult) {
+                                else -> when (auto.lastResult) {
                                     com.spentia.app.core.AutoBackups.ResultCode.WRITTEN ->
                                         "guardada"
                                     com.spentia.app.core.AutoBackups.ResultCode.UNCHANGED ->
@@ -411,14 +474,21 @@ fun AjustesScreen(
                                 }
                             }
                             "Copia automática: $outcome ($whenStr) · " +
-                                "${autoStatus.dailyCount} diarias + ${autoStatus.weeklyCount} semanales"
+                                "${auto.dailyCount} diarias + ${auto.weeklyCount} semanales"
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (recoveryStatus.available) {
-                    val undoWhen = java.time.Instant.ofEpochMilli(recoveryStatus.createdMs)
+                val recovery = recoveryStatus
+                if (recovery == null) {
+                    Text(
+                        "Copia de recuperación: comprobando…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (recovery.available) {
+                    val undoWhen = java.time.Instant.ofEpochMilli(recovery.createdMs)
                         .atZone(java.time.ZoneId.systemDefault())
                         .format(
                             java.time.format.DateTimeFormatter.ofPattern(
@@ -432,6 +502,7 @@ fun AjustesScreen(
                     )
                     OutlinedButton(
                         onClick = { showUndoConfirm = true },
+                        enabled = !opInFlight,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Deshacer restauración")
@@ -450,8 +521,12 @@ fun AjustesScreen(
                 )
                 OutlinedButton(
                     onClick = {
-                        logEntries = NotificationLogger.getAll(context)
-                        showNotifLog = true
+                        scope.launch {
+                            logEntries = withContext(Dispatchers.IO) {
+                                NotificationLogger.getAll(context)
+                            }
+                            showNotifLog = true
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -558,11 +633,18 @@ fun AjustesScreen(
                             val chars = pw1.toCharArray()
                             pw1 = ""
                             pw2 = ""
+                            backupBusy = true
+                            // The busy gate stays held through the SAF
+                            // picker — the exportLauncher callback
+                            // releases it on write AND on cancel.
+                            var handedOff = false
                             scope.launch {
                                 try {
                                     when (val r = withContext(Dispatchers.Default) {
                                         viewModel.exportBackup()
                                     }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
                                         is BackupManager.ExportResult.Success -> {
                                             val enc = withContext(Dispatchers.Default) {
                                                 BackupCrypto.encrypt(r.json, chars)
@@ -573,6 +655,7 @@ fun AjustesScreen(
                                                     exportLauncher.launch(
                                                         "spentia_backup_cifrado.json"
                                                     )
+                                                    handedOff = true
                                                 }
                                                 BackupCrypto.EncryptResult.TooLarge ->
                                                     toast(
@@ -586,6 +669,7 @@ fun AjustesScreen(
                                     }
                                 } finally {
                                     chars.fill('\u0000')
+                                    if (!handedOff) backupBusy = false
                                 }
                             }
                         }
@@ -693,36 +777,44 @@ fun AjustesScreen(
                 Text("Esto reemplazará TODOS los datos actuales por los del archivo. ¿Continuar?")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val json = pendingImport
-                    pendingImport = null
-                    showRestoreConfirm = false
-                    if (json != null) {
-                        scope.launch {
-                            // Validator parse + restore off the main
-                            // thread — the file can be tens of MB.
-                            when (withContext(Dispatchers.Default) {
-                                viewModel.restoreBackup(json)
-                            }) {
-                                is BackupManager.RestoreResult.Success ->
-                                    toast("Backup restaurado")
-                                BackupManager.RestoreResult.LegacyConfirmationRequired -> {
-                                    pendingImport = json
-                                    showLegacyConfirm = true
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = {
+                        val json = pendingImport
+                        pendingImport = null
+                        showRestoreConfirm = false
+                        if (json != null) {
+                            backupBusy = true
+                            scope.launch {
+                                try {
+                                    // Validator parse + restore off the main
+                                    // thread — the file can be tens of MB.
+                                    when (withContext(Dispatchers.Default) {
+                                        viewModel.restoreBackup(json)
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.RestoreResult.Success ->
+                                            toast("Backup restaurado")
+                                        BackupManager.RestoreResult.LegacyConfirmationRequired -> {
+                                            pendingImport = json
+                                            showLegacyConfirm = true
+                                        }
+                                        is BackupManager.RestoreResult.Invalid ->
+                                            toast("Archivo de backup no válido")
+                                        is BackupManager.RestoreResult.UnsupportedVersion ->
+                                            toast("Versión de backup no soportada")
+                                        BackupManager.RestoreResult.Failed ->
+                                            toast("Error al restaurar el backup")
+                                    }
+                                    refreshRecoveryStatus()
+                                } finally {
+                                    backupBusy = false
                                 }
-                                is BackupManager.RestoreResult.Invalid ->
-                                    toast("Archivo de backup no válido")
-                                is BackupManager.RestoreResult.UnsupportedVersion ->
-                                    toast("Versión de backup no soportada")
-                                BackupManager.RestoreResult.Failed ->
-                                    toast("Error al restaurar el backup")
-                            }
-                            recoveryStatus = withContext(Dispatchers.IO) {
-                                viewModel.recoveryStatus()
                             }
                         }
                     }
-                }) { Text("Restaurar") }
+                ) { Text("Restaurar") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -748,31 +840,39 @@ fun AjustesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val json = pendingImport
-                    pendingImport = null
-                    showLegacyConfirm = false
-                    if (json != null) {
-                        scope.launch {
-                            when (withContext(Dispatchers.Default) {
-                                viewModel.restoreBackup(json, confirmLegacy = true)
-                            }) {
-                                is BackupManager.RestoreResult.Success ->
-                                    toast("Backup restaurado")
-                                is BackupManager.RestoreResult.Invalid ->
-                                    toast("Archivo de backup no válido")
-                                is BackupManager.RestoreResult.UnsupportedVersion ->
-                                    toast("Versión de backup no soportada")
-                                BackupManager.RestoreResult.LegacyConfirmationRequired,
-                                BackupManager.RestoreResult.Failed ->
-                                    toast("Error al restaurar el backup")
-                            }
-                            recoveryStatus = withContext(Dispatchers.IO) {
-                                viewModel.recoveryStatus()
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = {
+                        val json = pendingImport
+                        pendingImport = null
+                        showLegacyConfirm = false
+                        if (json != null) {
+                            backupBusy = true
+                            scope.launch {
+                                try {
+                                    when (withContext(Dispatchers.Default) {
+                                        viewModel.restoreBackup(json, confirmLegacy = true)
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.RestoreResult.Success ->
+                                            toast("Backup restaurado")
+                                        is BackupManager.RestoreResult.Invalid ->
+                                            toast("Archivo de backup no válido")
+                                        is BackupManager.RestoreResult.UnsupportedVersion ->
+                                            toast("Versión de backup no soportada")
+                                        BackupManager.RestoreResult.LegacyConfirmationRequired,
+                                        BackupManager.RestoreResult.Failed ->
+                                            toast("Error al restaurar el backup")
+                                    }
+                                    refreshRecoveryStatus()
+                                } finally {
+                                    backupBusy = false
+                                }
                             }
                         }
                     }
-                }) { Text("Restaurar") }
+                ) { Text("Restaurar") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -795,22 +895,30 @@ fun AjustesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showUndoConfirm = false
-                    scope.launch {
-                        when (withContext(Dispatchers.Default) {
-                            viewModel.undoRestore()
-                        }) {
-                            is BackupManager.RestoreResult.Success ->
-                                toast("Restauración deshecha")
-                            else ->
-                                toast("No se pudo deshacer la restauración")
-                        }
-                        recoveryStatus = withContext(Dispatchers.IO) {
-                            viewModel.recoveryStatus()
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = {
+                        showUndoConfirm = false
+                        backupBusy = true
+                        scope.launch {
+                            try {
+                                when (withContext(Dispatchers.Default) {
+                                    viewModel.undoRestore()
+                                }) {
+                                    null ->
+                                        toast("Ya hay una operación en curso")
+                                    is BackupManager.RestoreResult.Success ->
+                                        toast("Restauración deshecha")
+                                    else ->
+                                        toast("No se pudo deshacer la restauración")
+                                }
+                                refreshRecoveryStatus()
+                            } finally {
+                                backupBusy = false
+                            }
                         }
                     }
-                }) { Text("Deshacer") }
+                ) { Text("Deshacer") }
             },
             dismissButton = {
                 TextButton(onClick = { showUndoConfirm = false }) { Text("Cancelar") }
@@ -858,8 +966,12 @@ fun AjustesScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    NotificationLogger.clear(context)
-                    logEntries = emptyList()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NotificationLogger.clear(context)
+                        }
+                        logEntries = emptyList()
+                    }
                 }) { Text("Limpiar") }
             }
         )

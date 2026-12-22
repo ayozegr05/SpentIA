@@ -41,14 +41,20 @@ class AjustesViewModel @Inject constructor(
 
     fun removeIgnore(keyword: String) = settings.removeIgnoreKeyword(keyword)
 
-    suspend fun exportBackup(): BackupManager.ExportResult = BackupManager.export(db)
+    /** Null when another backup operation is already running — the
+     *  caller was refused, not queued. */
+    suspend fun exportBackup(): BackupManager.ExportResult? =
+        BackupManager.exclusiveOp { BackupManager.export(db) }
 
     fun recoveryStatus(): RestoreRecovery.Status = RestoreRecovery.status(context)
 
+    /** Null when another backup operation is already running — a
+     *  second restore can never start before the first finishes, so
+     *  it can never overwrite that restore's recovery snapshot. */
     suspend fun restoreBackup(
         json: String,
         confirmLegacy: Boolean = false
-    ): BackupManager.RestoreResult {
+    ): BackupManager.RestoreResult? = BackupManager.exclusiveOp {
         // The lock serializes this against notification actions; the
         // generation bump is durable BEFORE the destructive replace, so
         // a crash can never leave restored rows exposed to stale intents
@@ -61,7 +67,7 @@ class AjustesViewModel @Inject constructor(
         // success: a failed or cancelled restore keeps the previous
         // slot, and a crash between commit and promotion is reconciled
         // on restart.
-        return InstallmentReminders.withRestoreLock {
+        InstallmentReminders.withRestoreLock {
             // Resolve any staged snapshot a dead process left behind
             // BEFORE this restore's try/capture — under the same lock,
             // so reconciliation can never race the restore it
@@ -122,15 +128,17 @@ class AjustesViewModel @Inject constructor(
      * validated path and generation lock. The slot is NOT rewritten
      * during undo (the state being undone must not overwrite it) and
      * is only consumed after the restore succeeds — a failed or
-     * cancelled undo keeps recovery available.
+     * cancelled undo keeps recovery available. Null when another
+     * backup operation is already running.
      */
-    suspend fun undoRestore(): BackupManager.RestoreResult {
-        return InstallmentReminders.withRestoreLock {
-            val result = RestoreRecovery.undo(context, db)
-            afterRestore(result)
-            result
+    suspend fun undoRestore(): BackupManager.RestoreResult? =
+        BackupManager.exclusiveOp {
+            InstallmentReminders.withRestoreLock {
+                val result = RestoreRecovery.undo(context, db)
+                afterRestore(result)
+                result
+            }
         }
-    }
 
     private suspend fun afterRestore(result: BackupManager.RestoreResult) {
         when (result) {

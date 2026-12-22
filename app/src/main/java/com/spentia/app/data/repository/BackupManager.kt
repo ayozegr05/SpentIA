@@ -81,6 +81,25 @@ object BackupManager {
         data class Incompatible(val reason: String) : ExportResult
     }
 
+    /** Serializes UI-driven backup operations (export / restore /
+     *  undo). [tryLock] semantics are deliberate: a second call while
+     *  one is running is REFUSED (returns null), never queued — a
+     *  duplicated interface action can never overwrite the recovery
+     *  snapshot captured by the operation already in flight.
+     *  Cancellation inside [block] propagates and releases the gate. */
+    suspend fun <T> exclusiveOp(block: suspend () -> T): T? =
+        if (opMutex.tryLock()) {
+            try {
+                block()
+            } finally {
+                opMutex.unlock()
+            }
+        } else {
+            null
+        }
+
+    private val opMutex = kotlinx.coroutines.sync.Mutex()
+
     /**
      * Exports all five tables in one consistent snapshot. The output is
      * revalidated through the SAME contract restore enforces — a file
