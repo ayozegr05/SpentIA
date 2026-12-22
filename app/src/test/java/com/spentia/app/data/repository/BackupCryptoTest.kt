@@ -2,11 +2,14 @@ package com.spentia.app.data.repository
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.Base64
 
 /**
@@ -25,7 +28,27 @@ class BackupCryptoTest {
         """"rules":[],"expenses":[],"trips":[],"installments":[],"fxRates":[]}"""
 
     private fun envelope(plaintext: String = plain, password: CharArray = pw): JsonObject =
-        JsonParser.parseString(BackupCrypto.encrypt(plaintext, password)).asJsonObject
+        JsonParser.parseString(
+            (BackupCrypto.encrypt(plaintext, password)
+                as BackupCrypto.EncryptResult.Ok).envelope
+        ).asJsonObject
+
+    /** Runs [block] under a small ciphertext bound so boundary tests
+     *  exercise real enforcement without megabyte payloads. */
+    private fun <T> withBound(limit: Long, block: () -> T): T {
+        val saved = BackupCrypto.maxCiphertextBytes
+        BackupCrypto.maxCiphertextBytes = limit
+        try {
+            return block()
+        } finally {
+            BackupCrypto.maxCiphertextBytes = saved
+        }
+    }
+
+    @After
+    fun resetBounds() {
+        BackupCrypto.maxCiphertextBytes = 64L * 1024 * 1024
+    }
 
     private fun decrypt(obj: JsonObject, password: CharArray = pw) =
         BackupCrypto.decrypt(obj.toString(), password)
@@ -73,7 +96,8 @@ class BackupCryptoTest {
 
     @Test
     fun `envelope never embeds plaintext markers`() {
-        val env = BackupCrypto.encrypt(plain, pw)
+        val env = (BackupCrypto.encrypt(plain, pw)
+            as BackupCrypto.EncryptResult.Ok).envelope
         assertFalse(env.contains("Comida"))
         assertFalse(env.contains("categories"))
     }
@@ -149,7 +173,8 @@ class BackupCryptoTest {
 
     @Test
     fun `truncated envelope is malformed`() {
-        val env = BackupCrypto.encrypt(plain, pw)
+        val env = (BackupCrypto.encrypt(plain, pw)
+            as BackupCrypto.EncryptResult.Ok).envelope
         assertTrue(
             BackupCrypto.decrypt(env.substring(0, env.length / 2), pw)
                 is BackupCrypto.DecryptResult.Malformed
@@ -262,5 +287,112 @@ class BackupCryptoTest {
     @Test
     fun `password policy requires a minimum length`() {
         assertTrue(BackupCrypto.MIN_PASSWORD_CHARS >= 8)
+    }
+
+    // ---------- size limits (shared encrypt/decrypt) ----------
+
+    @Test
+    fun `plaintext at the exact byte limit encrypts and decrypts`() =
+        withBound(2048L) {
+            // maxPlaintextBytes = 2048 - 16 = 2032 real UTF-8 bytes.
+            val maxPlain = "a".repeat(BackupCrypto.maxPlaintextBytes.toInt())
+            val r = BackupCrypto.encrypt(maxPlain, pw)
+            assertTrue(r is BackupCrypto.EncryptResult.Ok)
+            val env = (r as BackupCrypto.EncryptResult.Ok).envelope
+            // The serialized envelope itself stays inside the
+            // importer bound — a copy we write is always re-importable.
+            assertTrue(env.length <= BackupCrypto.maxEnvelopeChars)
+            assertEquals(
+                maxPlain,
+                (decrypt(JsonParser.parseString(env).asJsonObject)
+                    as BackupCrypto.DecryptResult.Ok).plaintext
+            )
+        }
+
+    @Test
+    fun `one byte over the limit aborts the export`() = withBound(2048L) {
+        val tooBig = "a".repeat(BackupCrypto.maxPlaintextBytes.toInt() + 1)
+        assertEquals(
+            BackupCrypto.EncryptResult.TooLarge,
+            BackupCrypto.encrypt(tooBig, pw)
+        )
+    }
+
+    @Test
+    fun `the limit measures real bytes not characters`() = withBound(2048L) {
+        // '€' is 3 UTF-8 bytes: char count fits, byte count doesn't.
+        val tricky = "a".repeat(BackupCrypto.maxPlaintextBytes.toInt() - 2) + "€"
+        assertEquals(
+            BackupCrypto.EncryptResult.TooLarge,
+            BackupCrypto.encrypt(tricky, pw)
+        )
+    }
+
+    @Test
+    fun `decrypt rejects an envelope above the serialized bound`() = withBound(8192L) {
+        // ~10.9 KB serialized envelope produced under a fitting bound…
+        val env = (BackupCrypto.encrypt("x".repeat(8100), pw)
+            as BackupCrypto.EncryptResult.Ok).envelope
+        // …then rejected when the bound no longer admits it.
+        BackupCrypto.maxCiphertextBytes = 256L // maxEnvChars = 8533
+        assertTrue(env.length > BackupCrypto.maxEnvelopeChars)
+        assertTrue(
+            BackupCrypto.decrypt(env, pw) is BackupCrypto.DecryptResult.Malformed
+        )
+    }
+
+    // ---------- bounded stream reads ----------
+
+    /** Endless provider: reports data forever — the bounded read must
+     *  bail out at limit+1 without draining it. */
+    private class InfiniteStream : InputStream() {
+        var consumed = 0L
+        override fun read(): Int { consumed++; return 'x'.code }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            consumed += len
+            return len
+        }
+    }
+
+    @Test
+    fun `oversized stream is rejected without being fully read`() {
+        val ins = InfiniteStream()
+        val r = BackupCrypto.readBounded(ins, 4096L)
+        assertEquals(null, r)
+        // It consumed just past the bound — never the endless tail.
+        assertTrue("consumed ${ins.consumed}", ins.consumed <= 4096 + 8192)
+    }
+
+    @Test
+    fun `stream at and below the limit reads fine`() {
+        val exact = ByteArray(4096) { 'a'.code.toByte() }
+        assertEquals(
+            4096,
+            BackupCrypto.readBounded(ByteArrayInputStream(exact), 4096L)?.size
+        )
+        val small = ByteArray(10) { 'b'.code.toByte() }
+        assertEquals(
+            10,
+            BackupCrypto.readBounded(ByteArrayInputStream(small), 4096L)?.size
+        )
+        // One past the bound is where the cut happens.
+        assertEquals(
+            null,
+            BackupCrypto.readBounded(ByteArrayInputStream(ByteArray(4097)), 4096L)
+        )
+    }
+
+    @Test
+    fun `limit coherence keeps ciphertext tag inside the bound`() {
+        withBound(2048L) {
+            assertEquals(
+                BackupCrypto.maxCiphertextBytes - BackupCrypto.TAG_BYTES,
+                BackupCrypto.maxPlaintextBytes
+            )
+            assertEquals(
+                BackupCrypto.maxEnvelopeChars,
+                BackupCrypto.maxImportFileBytes
+            )
+        }
     }
 }

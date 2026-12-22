@@ -110,23 +110,50 @@ fun AjustesScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    String(it.readBytes())
-                } ?: error("sin stream")
-            }.onSuccess {
-                when (BackupCrypto.detect(it)) {
-                    BackupCrypto.Kind.ENCRYPTED -> {
-                        pendingEncImport = it
-                        encImportFailed = false
-                        showEncImport = true
-                    }
-                    else -> {
-                        pendingImport = it
-                        showRestoreConfirm = true
+            // Bounded read BEFORE any JSON parse or KDF work, off the
+            // main thread: the stream is capped at the largest
+            // acceptable file (the provider's declared size is never
+            // trusted). A rejection leaves DB and recovery untouched.
+            scope.launch {
+                val read = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { ins ->
+                            when (val bytes = BackupCrypto.readBounded(
+                                ins, BackupCrypto.maxImportFileBytes
+                            )) {
+                                null -> ImportRead.TooLarge
+                                else -> ImportRead.Ok(
+                                    String(bytes, Charsets.UTF_8), bytes.size
+                                )
+                            }
+                        } ?: ImportRead.Unreadable
+                    } catch (e: Exception) {
+                        ImportRead.Unreadable
                     }
                 }
-            }.onFailure { toast("No se pudo leer el archivo") }
+                when {
+                    read == ImportRead.TooLarge ->
+                        toast("El archivo supera el tamaño máximo soportado")
+                    read is ImportRead.Ok -> {
+                        val kind = BackupCrypto.detect(read.text)
+                        when {
+                            kind == BackupCrypto.Kind.ENCRYPTED -> {
+                                pendingEncImport = read.text
+                                encImportFailed = false
+                                showEncImport = true
+                            }
+                            kind != BackupCrypto.Kind.ENCRYPTED &&
+                                read.bytes > BackupCrypto.maxPlaintextBytes ->
+                                toast("El archivo supera el tamaño máximo soportado")
+                            else -> {
+                                pendingImport = read.text
+                                showRestoreConfirm = true
+                            }
+                        }
+                    }
+                    else -> toast("No se pudo leer el archivo")
+                }
+            }
         }
     }
 
@@ -523,11 +550,22 @@ fun AjustesScreen(
                                 try {
                                     when (val r = viewModel.exportBackup()) {
                                         is BackupManager.ExportResult.Success -> {
-                                            val envelope = withContext(Dispatchers.Default) {
+                                            val enc = withContext(Dispatchers.Default) {
                                                 BackupCrypto.encrypt(r.json, chars)
                                             }
-                                            pendingExport = envelope
-                                            exportLauncher.launch("spentia_backup_cifrado.json")
+                                            when (enc) {
+                                                is BackupCrypto.EncryptResult.Ok -> {
+                                                    pendingExport = enc.envelope
+                                                    exportLauncher.launch(
+                                                        "spentia_backup_cifrado.json"
+                                                    )
+                                                }
+                                                BackupCrypto.EncryptResult.TooLarge ->
+                                                    toast(
+                                                        "El backup supera el tamaño " +
+                                                            "máximo de cifrado"
+                                                    )
+                                            }
                                         }
                                         is BackupManager.ExportResult.Incompatible ->
                                             toast("No se pudo generar un backup válido")
@@ -798,6 +836,14 @@ fun AjustesScreen(
             }
         )
     }
+}
+
+/** Bounded-read outcome for SAF import — distinguishes "too big"
+ *  from "unreadable" so the user gets the honest message. */
+private sealed interface ImportRead {
+    data class Ok(val text: String, val bytes: Int) : ImportRead
+    data object TooLarge : ImportRead
+    data object Unreadable : ImportRead
 }
 
 @Composable

@@ -78,9 +78,28 @@ object BackupCrypto {
     internal const val MIN_SALT_BYTES = 8
     internal const val MAX_SALT_BYTES = 64
     internal const val TAG_BYTES = TAG_BITS / 8
-    internal const val MAX_CIPHERTEXT_BYTES = 64L * 1024 * 1024
-    internal const val MAX_ENVELOPE_CHARS =
-        (MAX_CIPHERTEXT_BYTES * 4 / 3) + 8192
+
+    /** Binary ciphertext bound (GCM tag included). The ONLY size
+     * constant every other limit derives from — shared by encrypt and
+     * decrypt so a writable copy is always re-importable. Injectable
+     * like the RestoreRecovery seams so tests exercise the real
+     * boundary cheaply; production code never overrides it. */
+    internal var maxCiphertextBytes = 64L * 1024 * 1024
+
+    /** Largest serialized envelope accepted. Any valid envelope is
+     * pure ASCII (base64 + JSON syntax), so its char count equals its
+     * byte count — the importer applies this bound to the STREAM
+     * before decoding, never trusting the SAF-declared size. */
+    val maxEnvelopeChars get() = maxCiphertextBytes * 4 / 3 + 8192
+
+    /** Plaintext bound shared by [encrypt] and plaintext imports: the
+     * ciphertext is exactly the plaintext plus [TAG_BYTES], so a
+     * plaintext at this bound always fits. */
+    val maxPlaintextBytes get() = maxCiphertextBytes - TAG_BYTES
+
+    /** Largest backup file the importer will stream at all — the
+     * envelope bound is always the bigger of the two. */
+    val maxImportFileBytes get() = maxOf(maxEnvelopeChars, maxPlaintextBytes)
 
     // ---------- detection ----------
 
@@ -122,18 +141,34 @@ object BackupCrypto {
 
     // ---------- encrypt ----------
 
+    sealed interface EncryptResult {
+        /** Envelope guaranteed to be accepted back by [decrypt]. */
+        data class Ok(val envelope: String) : EncryptResult
+
+        /** The plaintext exceeds [maxPlaintextBytes] — writing it
+         * would produce a copy decrypt() itself rejects. Never
+         * degraded to a plaintext export: the caller decides. */
+        data object TooLarge : EncryptResult
+    }
+
     /**
      * Encrypts [plaintext] under a fresh random salt + nonce.
      * [password] is consumed read-only — the caller zeroes its holder.
+     * The size check measures REAL UTF-8 bytes (not chars) against the
+     * same bound decrypt() enforces on the ciphertext + GCM tag.
      */
-    fun encrypt(plaintext: String, password: CharArray): String {
+    fun encrypt(plaintext: String, password: CharArray): EncryptResult {
+        val plainBytes = plaintext.toByteArray(Charsets.UTF_8)
+        if (plainBytes.size > maxPlaintextBytes) {
+            plainBytes.fill(0)
+            return EncryptResult.TooLarge
+        }
         val random = SecureRandom()
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
         val saltB64 = b64(salt)
         val nonceB64 = b64(nonce)
 
-        val plainBytes = plaintext.toByteArray(Charsets.UTF_8)
         return try {
             val cipher = Cipher.getInstance(JCE_CIPHER)
             cipher.init(
@@ -157,7 +192,7 @@ object BackupCrypto {
                     addProperty("nonce", nonceB64)
                 })
                 addProperty("ciphertext", b64(ciphertext))
-            }.toString()
+            }.toString().let { EncryptResult.Ok(it) }
         } finally {
             plainBytes.fill(0)
         }
@@ -184,7 +219,7 @@ object BackupCrypto {
      * oversized payloads are refused for free.
      */
     fun decrypt(envelope: String, password: CharArray): DecryptResult {
-        if (envelope.length > MAX_ENVELOPE_CHARS) {
+        if (envelope.length > maxEnvelopeChars) {
             return DecryptResult.Malformed("envelope too large")
         }
         val root = runCatching { JsonParser.parseString(envelope) }
@@ -234,12 +269,12 @@ object BackupCrypto {
             ?: return DecryptResult.Malformed("missing ciphertext")
         // Base64 encodes 3 bytes per 4 chars — bound the STRING length
         // so an oversized payload is rejected before decoding.
-        if (ctB64.isEmpty() || ctB64.length > MAX_CIPHERTEXT_BYTES * 4 / 3 + 4) {
+        if (ctB64.isEmpty() || ctB64.length > maxCiphertextBytes * 4 / 3 + 4) {
             return DecryptResult.Malformed("ciphertext size out of bounds")
         }
         val ciphertext = unb64(ctB64)
             ?: return DecryptResult.Malformed("ciphertext is not base64")
-        if (ciphertext.size <= TAG_BYTES || ciphertext.size > MAX_CIPHERTEXT_BYTES) {
+        if (ciphertext.size <= TAG_BYTES || ciphertext.size > maxCiphertextBytes) {
             return DecryptResult.Malformed("ciphertext size out of bounds")
         }
 
@@ -284,6 +319,31 @@ object BackupCrypto {
         } finally {
             spec.clearPassword()
         }
+    }
+
+    /**
+     * Reads at most [maxBytes] + 1 from [input] WITHOUT draining the
+     * stream: returns the bytes when they fit, or null the moment a
+     * single byte beyond the limit appears — an oversized or endless
+     * provider is rejected without ever holding its full payload in
+     * memory. The caller owns closing the stream; I/O failures
+     * propagate so they are reported, never confused with oversize.
+     */
+    internal fun readBounded(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 8192).toInt())
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            // At most one byte past the limit is ever consumed.
+            val want = minOf(buf.size.toLong(), maxBytes + 1 - total).toInt()
+            val n = input.read(buf, 0, want)
+            if (n < 0) break
+            if (n == 0) continue
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun b64(bytes: ByteArray): String =

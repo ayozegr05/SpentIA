@@ -108,6 +108,9 @@ class EncryptedRestoreTest {
     private suspend fun exportJson(d: SpentIADatabase) =
         (BackupManager.export(d) as BackupManager.ExportResult.Success).json
 
+    private fun encryptOk(json: String) =
+        (BackupCrypto.encrypt(json, pw) as BackupCrypto.EncryptResult.Ok).envelope
+
     /** The exact hook chain AjustesViewModel.restoreBackup installs. */
     private suspend fun restoreWithCapture(json: String) =
         InstallmentReminders.withRestoreLock {
@@ -155,7 +158,7 @@ class EncryptedRestoreTest {
     fun `encrypted export decrypts and restores into an independent database`() =
         runBlocking {
             seedA()
-            val envelope = BackupCrypto.encrypt(exportJson(db), pw)
+            val envelope = encryptOk(exportJson(db))
             // "Other phone": a fresh, empty database knows nothing
             // but the file + passphrase.
             val plaintext = decryptOk(envelope, pw)
@@ -170,7 +173,7 @@ class EncryptedRestoreTest {
     fun `encrypted restore captures slot and undo returns prior data`() =
         runBlocking {
             seedA()
-            val envelope = BackupCrypto.encrypt(exportJson(db), pw)
+            val envelope = encryptOk(exportJson(db))
 
             // Device now holds B; restoring the encrypted A file
             // goes through the full BAK-02b chain.
@@ -199,7 +202,7 @@ class EncryptedRestoreTest {
         runBlocking {
             seedA()
             val before = snapshot()
-            val envelope = BackupCrypto.encrypt(exportJson(db), pw)
+            val envelope = encryptOk(exportJson(db))
 
             val r = BackupCrypto.decrypt(envelope, "wrong pass 456".toCharArray())
             assertEquals(BackupCrypto.DecryptResult.AuthFailed, r)
@@ -214,7 +217,7 @@ class EncryptedRestoreTest {
         seedA()
         val before = snapshot()
         val env = com.google.gson.JsonParser.parseString(
-            BackupCrypto.encrypt(exportJson(db), pw)
+            encryptOk(exportJson(db))
         ).asJsonObject
         val ct = java.util.Base64.getDecoder().decode(env["ciphertext"].asString)
         ct[0] = (ct[0] + 1).toByte()
@@ -239,6 +242,26 @@ class EncryptedRestoreTest {
         assertEquals(before, snapshot())
         assertEquals(0, recoveryDir.listFiles()?.size ?: 0)
     }
+
+    @Test
+    fun `oversized envelope is rejected without touching db or slot`() =
+        runBlocking {
+            seedA()
+            val before = snapshot()
+            val saved = BackupCrypto.maxCiphertextBytes
+            BackupCrypto.maxCiphertextBytes = 128L
+            try {
+                // A file beyond the serialized bound dies at size
+                // validation — before any KDF, restore or capture.
+                // 9000 chars > maxEnvelopeChars (128*4/3 + 8192 = 8362).
+                val r = BackupCrypto.decrypt("x".repeat(9000), pw)
+                assertTrue(r is BackupCrypto.DecryptResult.Malformed)
+            } finally {
+                BackupCrypto.maxCiphertextBytes = saved
+            }
+            assertEquals(before, snapshot())
+            assertEquals(0, recoveryDir.listFiles()?.size ?: 0)
+        }
 
     @Test
     fun `historical plaintext backups still restore without a password`() =
