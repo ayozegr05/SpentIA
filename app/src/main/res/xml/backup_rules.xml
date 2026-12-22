@@ -1,12 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Auto Backup rules (API <31). The automatic local backups written by
-    AutoBackups and the pre-restore recovery snapshot written by
-    RestoreRecovery must never leave the device through platform backup:
-    both directories are excluded from cloud backup. Manual export
-    remains the user-controlled way to move data off-device.
+    Auto Backup rules (API <31). Legacy full-backup has ONE rule set
+    for every platform backup transport — there is no cloud vs
+    device-transfer split on these versions.
+
+    SpentIA stores financial data (expenses, notification text,
+    bank configuration, local backups and the pre-restore recovery
+    snapshot) that must never leave the device through automatic
+    backup. The entire app-data directory is therefore excluded —
+    equivalent to allowBackup="false" for backup transports on old
+    Android — so files, databases or preferences added later are
+    private by default and can only leave via the user-initiated
+    SAF export.
+
+    Consequence, documented: on API <31 Android migration cannot
+    carry the financial data either — moving to a new phone uses the
+    manual export/import path (Ajustes → Exportar/Restaurar).
 -->
 <full-backup-content>
-    <exclude domain="file" path="auto_backups/" />
-    <exclude domain="file" path="recovery/" />
+    <exclude domain="root" path="." />
 </full-backup-content>
