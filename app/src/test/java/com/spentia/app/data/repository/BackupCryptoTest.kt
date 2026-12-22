@@ -458,4 +458,93 @@ class BackupCryptoTest {
             BackupCrypto.classify(plain, BackupCrypto.maxPlaintextBytes)
         )
     }
+
+    // ---------- readImport / writeExport ----------
+
+    /** Stream whose every read throws the given failure. */
+    private class ThrowingStream(private val t: Throwable) : InputStream() {
+        override fun read(): Int = throw t
+        override fun read(b: ByteArray, off: Int, len: Int): Int = throw t
+    }
+
+    @Test
+    fun `readImport propagates cancellation instead of reporting unreadable`() {
+        try {
+            BackupCrypto.readImport(
+                ThrowingStream(
+                    kotlinx.coroutines.CancellationException("cancelled")
+                )
+            )
+            error("expected CancellationException")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals("cancelled", e.message)
+        }
+    }
+
+    @Test
+    fun `readImport maps ordinary failures and kinds`() = withBound(2048L) {
+        assertEquals(
+            BackupCrypto.ImportRead.Unreadable,
+            BackupCrypto.readImport(ThrowingStream(java.io.IOException("io")))
+        )
+        assertEquals(
+            BackupCrypto.ImportRead.Unreadable,
+            BackupCrypto.readImport(null)
+        )
+        val env = envelope().toString()
+        assertTrue(
+            BackupCrypto.readImport(ByteArrayInputStream(env.toByteArray()))
+                is BackupCrypto.ImportRead.Encrypted
+        )
+        assertTrue(
+            BackupCrypto.readImport(ByteArrayInputStream(plain.toByteArray()))
+                is BackupCrypto.ImportRead.Plain
+        )
+        // Plaintext past its bound is oversize; an oversized stream is
+        // rejected without draining it.
+        val big = ByteArray(BackupCrypto.maxPlaintextBytes.toInt() + 1)
+        assertEquals(
+            BackupCrypto.ImportRead.TooLarge,
+            BackupCrypto.readImport(ByteArrayInputStream(big))
+        )
+        val endless = InfiniteStream()
+        assertEquals(
+            BackupCrypto.ImportRead.TooLarge,
+            BackupCrypto.readImport(endless)
+        )
+        assertTrue(
+            "consumed ${endless.consumed}",
+            endless.consumed <= BackupCrypto.maxImportFileBytes + 8192
+        )
+    }
+
+    private class ThrowingSink(private val t: Throwable) : java.io.OutputStream() {
+        override fun write(b: Int) = throw t
+    }
+
+    @Test
+    fun `writeExport propagates cancellation and maps ordinary failures`() {
+        try {
+            BackupCrypto.writeExport(
+                ThrowingSink(
+                    kotlinx.coroutines.CancellationException("cancelled")
+                ),
+                byteArrayOf(1)
+            )
+            error("expected CancellationException")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals("cancelled", e.message)
+        }
+        assertEquals(
+            false,
+            BackupCrypto.writeExport(
+                ThrowingSink(java.io.IOException("io")), byteArrayOf(1)
+            )
+        )
+        assertEquals(false, BackupCrypto.writeExport(null, byteArrayOf(1)))
+        assertEquals(
+            true,
+            BackupCrypto.writeExport(java.io.ByteArrayOutputStream(), byteArrayOf(1))
+        )
+    }
 }

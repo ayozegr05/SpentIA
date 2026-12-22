@@ -166,6 +166,64 @@ object BackupCrypto {
         else -> ImportRoute.PLAIN
     }
 
+    /** Triage result for a SAF import file. */
+    sealed interface ImportRead {
+        /** Plaintext backup within bounds — restore confirm next. */
+        data class Plain(val text: String) : ImportRead
+
+        /** Encrypted envelope — the unlock dialog owns it next. */
+        data class Encrypted(val text: String) : ImportRead
+
+        /** Stream over the bound for its kind. */
+        data object TooLarge : ImportRead
+
+        /** Stream could not be opened or read at all. */
+        data object Unreadable : ImportRead
+    }
+
+    /**
+     * Bounded read + routing of an import stream — call it off the
+     * main thread. CancellationException is NEVER folded into
+     * [ImportRead.Unreadable]: it propagates so a cancelled import
+     * reports nothing and writes nothing. Ordinary I/O failures map
+     * to [ImportRead.Unreadable]; the stream is closed either way.
+     */
+    fun readImport(input: java.io.InputStream?): ImportRead {
+        if (input == null) return ImportRead.Unreadable
+        val bytes = try {
+            input.use { readBounded(it, maxImportFileBytes) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ImportRead.Unreadable
+        }
+        if (bytes == null) return ImportRead.TooLarge
+        val text = String(bytes, Charsets.UTF_8)
+        return when (classify(text, bytes.size.toLong())) {
+            ImportRoute.ENCRYPTED -> ImportRead.Encrypted(text)
+            ImportRoute.PLAIN -> ImportRead.Plain(text)
+            ImportRoute.TOO_LARGE -> ImportRead.TooLarge
+        }
+    }
+
+    /**
+     * Writes an export payload to a SAF stream — call it off the main
+     * thread. CancellationException propagates (a cancelled write is
+     * never reported as an export error); ordinary failures map to
+     * false. The stream is closed either way.
+     */
+    fun writeExport(output: java.io.OutputStream?, bytes: ByteArray): Boolean {
+        if (output == null) return false
+        return try {
+            output.use { it.write(bytes) }
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ---------- encrypt ----------
 
     sealed interface EncryptResult {

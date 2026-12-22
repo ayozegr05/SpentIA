@@ -134,14 +134,19 @@ fun AjustesScreen(
         if (uri != null && json != null) {
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            context.contentResolver.openOutputStream(uri)?.use {
-                                it.write(json.toByteArray())
-                            } ?: error("sin stream")
-                        }
-                    }.onSuccess { toast("Backup exportado") }
-                        .onFailure { toast("Error al exportar") }
+                    val ok = withContext(Dispatchers.IO) {
+                        BackupCrypto.writeExport(
+                            context.contentResolver.openOutputStream(uri),
+                            json.toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                    toast(if (ok) "Backup exportado" else "Error al exportar")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Cancelled work reports nothing — never an
+                    // export error toast.
+                    throw e
+                } catch (e: Exception) {
+                    toast("Error al exportar")
                 } finally {
                     backupBusy = false
                 }
@@ -154,59 +159,50 @@ fun AjustesScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
+        // Busy was armed BEFORE the picker opened — a SAF
+        // cancellation releases it exactly like a finished triage.
+        if (uri == null) {
+            backupBusy = false
+        } else {
             // Bounded read + kind detection + size policy ALL off the
-            // main thread: the stream is capped at the largest
-            // acceptable file (the provider's declared size is never
-            // trusted) and classify() runs its JSON parse where the
-            // read happens. The UI only sees the routing outcome.
-            // A rejection leaves DB and recovery untouched.
-            backupBusy = true
+            // main thread inside BackupCrypto.readImport; the UI only
+            // sees the routing outcome. A rejection leaves DB and
+            // recovery untouched.
             scope.launch {
-                val read = withContext(Dispatchers.IO) {
-                    try {
-                        context.contentResolver.openInputStream(uri)?.use { ins ->
-                            when (val bytes = BackupCrypto.readBounded(
-                                ins, BackupCrypto.maxImportFileBytes
-                            )) {
-                                null -> ImportRead.TooLarge
-                                else -> {
-                                    val text = String(bytes, Charsets.UTF_8)
-                                    when (BackupCrypto.classify(
-                                        text, bytes.size.toLong()
-                                    )) {
-                                        BackupCrypto.ImportRoute.ENCRYPTED ->
-                                            ImportRead.Encrypted(text)
-                                        BackupCrypto.ImportRoute.PLAIN ->
-                                            ImportRead.Plain(text)
-                                        BackupCrypto.ImportRoute.TOO_LARGE ->
-                                            ImportRead.TooLarge
-                                    }
-                                }
-                            }
-                        } ?: ImportRead.Unreadable
-                    } catch (e: Exception) {
-                        ImportRead.Unreadable
+                try {
+                    when (
+                        val read = withContext(Dispatchers.IO) {
+                            BackupCrypto.readImport(
+                                context.contentResolver.openInputStream(uri)
+                            )
+                        }
+                    ) {
+                        BackupCrypto.ImportRead.TooLarge ->
+                            toast("El archivo supera el tamaño máximo soportado")
+                        is BackupCrypto.ImportRead.Encrypted -> {
+                            pendingEncImport = read.text
+                            encImportFailed = false
+                            showEncImport = true
+                        }
+                        is BackupCrypto.ImportRead.Plain -> {
+                            pendingImport = read.text
+                            showRestoreConfirm = true
+                        }
+                        BackupCrypto.ImportRead.Unreadable ->
+                            toast("No se pudo leer el archivo")
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Cancelled work reports nothing — never an
+                    // unreadable-file toast.
+                    throw e
+                } catch (e: Exception) {
+                    toast("No se pudo leer el archivo")
+                } finally {
+                    // The gate releases with the triage — a pending
+                    // dialog keeps other operations blocked through
+                    // opInFlight, not through busy work.
+                    backupBusy = false
                 }
-                when (read) {
-                    ImportRead.TooLarge ->
-                        toast("El archivo supera el tamaño máximo soportado")
-                    is ImportRead.Encrypted -> {
-                        pendingEncImport = read.text
-                        encImportFailed = false
-                        showEncImport = true
-                    }
-                    is ImportRead.Plain -> {
-                        pendingImport = read.text
-                        showRestoreConfirm = true
-                    }
-                    ImportRead.Unreadable -> toast("No se pudo leer el archivo")
-                }
-                // The gate releases as soon as triage ends — a pending
-                // dialog keeps other operations blocked through
-                // opInFlight, not through busy work.
-                backupBusy = false
             }
         }
     }
@@ -424,9 +420,19 @@ fun AjustesScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            importLauncher.launch(
-                                arrayOf("application/json", "text/plain", "application/octet-stream")
-                            )
+                            // Exclusion armed BEFORE the selector
+                            // opens: it covers selection, read and
+                            // classification, and releases on SAF
+                            // cancel or triage completion.
+                            backupBusy = true
+                            runCatching {
+                                importLauncher.launch(
+                                    arrayOf(
+                                        "application/json", "text/plain",
+                                        "application/octet-stream"
+                                    )
+                                )
+                            }.onFailure { backupBusy = false }
                         },
                         enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
@@ -727,14 +733,19 @@ fun AjustesScreen(
                         pw = ""
                         busy = true
                         scope.launch {
-                            val result = withContext(Dispatchers.Default) {
-                                try {
-                                    BackupCrypto.decrypt(enc, chars)
-                                } finally {
-                                    chars.fill('\u0000')
+                            val result = try {
+                                withContext(Dispatchers.Default) {
+                                    try {
+                                        BackupCrypto.decrypt(enc, chars)
+                                    } finally {
+                                        chars.fill('\u0000')
+                                    }
                                 }
+                            } finally {
+                                // Released even on cancellation — the
+                                // dialog can never get stuck busy.
+                                busy = false
                             }
-                            busy = false
                             when (result) {
                                 is BackupCrypto.DecryptResult.Ok -> {
                                     pendingEncImport = null
@@ -978,14 +989,6 @@ fun AjustesScreen(
     }
 }
 
-/** Import triage computed off the main thread — the UI only sees the
- *  route already decided by [BackupCrypto.classify]. */
-private sealed interface ImportRead {
-    data class Plain(val text: String) : ImportRead
-    data class Encrypted(val text: String) : ImportRead
-    data object TooLarge : ImportRead
-    data object Unreadable : ImportRead
-}
 
 @Composable
 private fun PackageRow(
