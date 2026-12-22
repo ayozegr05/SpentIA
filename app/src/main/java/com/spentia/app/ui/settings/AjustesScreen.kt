@@ -128,6 +128,10 @@ fun AjustesScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        // Only the operation that opened THIS picker may finish it —
+        // a stale callback owns nothing and changes nothing.
+        val op = pickerGate.pickerOwner(PickerOpGate.Picker.EXPORT)
+            ?: return@rememberLauncherForActivityResult
         val json = pendingExport
         pendingExport = null
         // The picker callback always releases the busy gate — a SAF
@@ -149,21 +153,23 @@ fun AjustesScreen(
                 } catch (e: Exception) {
                     toast("Error al exportar")
                 } finally {
-                    pickerGate.release()
+                    pickerGate.release(op)
                 }
             }
         } else {
-            pickerGate.release()
+            pickerGate.release(op)
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+        val op = pickerGate.pickerOwner(PickerOpGate.Picker.IMPORT)
+            ?: return@rememberLauncherForActivityResult
         // Busy was armed BEFORE the picker opened — a SAF
         // cancellation releases it exactly like a finished triage.
         if (uri == null) {
-            pickerGate.release()
+            pickerGate.release(op)
         } else {
             // Bounded read + kind detection + size policy ALL off the
             // main thread inside BackupCrypto.readImport; the UI only
@@ -202,7 +208,7 @@ fun AjustesScreen(
                     // The gate releases with the triage — a pending
                     // dialog keeps other operations blocked through
                     // opInFlight, not through busy work.
-                    pickerGate.settle()
+                    pickerGate.release(op)
                 }
             }
         }
@@ -389,7 +395,8 @@ fun AjustesScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            pickerGate.arm()
+                            val op = pickerGate.arm()
+                                ?: return@OutlinedButton
                             // busy is only handed to the SAF callback
                             // once the picker is actually open — every
                             // earlier exit (failure, launch throw,
@@ -409,7 +416,9 @@ fun AjustesScreen(
                                                 exportLauncher.launch(
                                                     "spentia_backup.json"
                                                 )
-                                                pickerGate.handOff()
+                                                pickerGate.handOff(
+                                                    op, PickerOpGate.Picker.EXPORT
+                                                )
                                             } catch (e: kotlinx.coroutines.CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
@@ -425,7 +434,7 @@ fun AjustesScreen(
                                 } catch (e: Exception) {
                                     toast("Error al exportar")
                                 } finally {
-                                    pickerGate.settle()
+                                    pickerGate.settle(op)
                                 }
                             }
                         },
@@ -440,7 +449,8 @@ fun AjustesScreen(
                             // opens: it covers selection, read and
                             // classification, and releases on SAF
                             // cancel or triage completion.
-                            pickerGate.arm()
+                            val op = pickerGate.arm()
+                                ?: return@OutlinedButton
                             try {
                                 importLauncher.launch(
                                     arrayOf(
@@ -448,11 +458,12 @@ fun AjustesScreen(
                                         "application/octet-stream"
                                     )
                                 )
+                                pickerGate.handOff(op, PickerOpGate.Picker.IMPORT)
                             } catch (e: kotlinx.coroutines.CancellationException) {
-                                pickerGate.release()
+                                pickerGate.release(op)
                                 throw e
                             } catch (e: Exception) {
-                                pickerGate.release()
+                                pickerGate.release(op)
                             }
                         },
                         enabled = !opInFlight,
@@ -660,7 +671,11 @@ fun AjustesScreen(
                             val chars = pw1.toCharArray()
                             pw1 = ""
                             pw2 = ""
-                            pickerGate.arm()
+                            val op = pickerGate.arm() ?: run {
+                                chars.fill('\u0000')
+                                toast("Ya hay una operación en curso")
+                                return@TextButton
+                            }
                             // The busy gate stays held through the SAF
                             // picker — the exportLauncher callback
                             // releases it on write AND on cancel.
@@ -682,7 +697,10 @@ fun AjustesScreen(
                                                         exportLauncher.launch(
                                                             "spentia_backup_cifrado.json"
                                                         )
-                                                        pickerGate.handOff()
+                                                        pickerGate.handOff(
+                                                            op,
+                                                            PickerOpGate.Picker.EXPORT
+                                                        )
                                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                                         throw e
                                                     } catch (e: Exception) {
@@ -709,7 +727,7 @@ fun AjustesScreen(
                                     toast("Error al exportar")
                                 } finally {
                                     chars.fill('\u0000')
-                                    pickerGate.settle()
+                                    pickerGate.settle(op)
                                 }
                             }
                         }
@@ -825,11 +843,16 @@ fun AjustesScreen(
                 TextButton(
                     enabled = !pickerGate.busy,
                     onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
+                        }
                         val json = pendingImport
                         pendingImport = null
                         showRestoreConfirm = false
-                        if (json != null) {
-                            pickerGate.arm()
+                        if (json == null) {
+                            pickerGate.settle(op)
+                        } else {
                             scope.launch {
                                 try {
                                     // Validator parse + restore off the main
@@ -854,7 +877,7 @@ fun AjustesScreen(
                                     }
                                     refreshRecoveryStatus()
                                 } finally {
-                                    pickerGate.settle()
+                                    pickerGate.settle(op)
                                 }
                             }
                         }
@@ -888,11 +911,16 @@ fun AjustesScreen(
                 TextButton(
                     enabled = !pickerGate.busy,
                     onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
+                        }
                         val json = pendingImport
                         pendingImport = null
                         showLegacyConfirm = false
-                        if (json != null) {
-                            pickerGate.arm()
+                        if (json == null) {
+                            pickerGate.settle(op)
+                        } else {
                             scope.launch {
                                 try {
                                     when (withContext(Dispatchers.Default) {
@@ -912,7 +940,7 @@ fun AjustesScreen(
                                     }
                                     refreshRecoveryStatus()
                                 } finally {
-                                    pickerGate.settle()
+                                    pickerGate.settle(op)
                                 }
                             }
                         }
@@ -943,8 +971,11 @@ fun AjustesScreen(
                 TextButton(
                     enabled = !pickerGate.busy,
                     onClick = {
+                        val op = pickerGate.arm() ?: run {
+                            toast("Ya hay una operación en curso")
+                            return@TextButton
+                        }
                         showUndoConfirm = false
-                        pickerGate.arm()
                         scope.launch {
                             try {
                                 when (withContext(Dispatchers.Default) {
@@ -959,7 +990,7 @@ fun AjustesScreen(
                                 }
                                 refreshRecoveryStatus()
                             } finally {
-                                pickerGate.settle()
+                                pickerGate.settle(op)
                             }
                         }
                     }
@@ -1052,39 +1083,59 @@ private fun PackageRow(
 }
 
 /**
- * Lifecycle of a single backup operation spanning the SAF picker.
+ * Single-owner lifecycle of one backup operation, SAF picker included.
  *
- * arm()     - the operation starts; busy until told otherwise.
- * handOff() - the picker actually opened: its callback now owns the
- *             release (write, cancel and failure all end there).
- * settle()  - the current phase ended (result, error or
- *             cancellation): releases unless ownership was already
- *             handed to the picker.
- * release() - the picker callback completed or was cancelled.
+ * arm()          - starts an operation and returns its owner token, or
+ *                  null while another operation is still active: the
+ *                  second one is rejected, never queued or merged.
+ * handOff(t, p)  - picker p actually opened: from now on only its
+ *                  launcher callback may finish the operation.
+ * pickerOwner(p) - token of the operation waiting on picker p, or null
+ *                  when the callback is stale (no such operation).
+ * settle(t)      - the current phase ended (result, error or
+ *                  cancellation): releases unless handed to a picker.
+ * release(t)     - the picker callback completed or was cancelled.
  *
- * Kept as a class so the release rules stay unit-testable; the
- * composable mirrors every transition through it. busy is snapshot
- * state, so reads recompose.
+ * Every mutator demands the current token: a stale or foreign token is
+ * a no-op, so an old callback can never release a later operation.
+ * Main-thread confined (composition scope); busy is snapshot state.
  */
 internal class PickerOpGate {
+    enum class Picker { EXPORT, IMPORT }
+
     var busy by mutableStateOf(false)
         private set
-    private var handedOff = false
+    private var owner: Long? = null
+    private var picker: Picker? = null
+    private var nextToken = 0L
 
-    fun arm() {
-        handedOff = false
+    fun arm(): Long? {
+        if (owner != null) return null
+        val token = ++nextToken
+        owner = token
+        picker = null
         busy = true
+        return token
     }
 
-    fun handOff() {
-        handedOff = true
+    fun handOff(token: Long, target: Picker) {
+        if (token == owner) picker = target
     }
 
-    fun settle() {
-        if (!handedOff) busy = false
+    fun pickerOwner(target: Picker): Long? =
+        owner.takeIf { picker == target }
+
+    fun settle(token: Long) {
+        if (token == owner && picker == null) clear()
     }
 
-    fun release() {
+    fun release(token: Long) {
+        if (token == owner) clear()
+    }
+
+    private fun clear() {
+        owner = null
+        picker = null
         busy = false
     }
 }

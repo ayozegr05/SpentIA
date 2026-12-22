@@ -1,77 +1,138 @@
 package com.spentia.app.ui.settings
 
+import com.spentia.app.ui.settings.PickerOpGate.Picker
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Release rules for the single-operation gate used by the backup
- * buttons: the busy flag must survive the SAF picker and be freed on
- * every exit — success, error, launch failure and cancellation.
+ * Ownership rules for the single-operation gate used by the backup
+ * buttons: one owner at a time across the whole cycle (start, picker,
+ * read/write, result/cancel), and stale tokens or callbacks can never
+ * touch a later operation.
  */
 class PickerOpGateTest {
 
     @Test
-    fun `failure before the picker releases the gate`() {
+    fun `second arm is rejected while the gate is busy`() {
         val gate = PickerOpGate()
-        gate.arm()
-        // exportBackup() threw or returned null before launch() —
-        // the finally's settle() must free the gate.
-        gate.settle()
-        assertFalse(gate.busy)
-    }
-
-    @Test
-    fun `launch failure without handoff releases the gate`() {
-        val gate = PickerOpGate()
-        gate.arm()
-        // launch() threw before handOff() — settle() releases.
-        gate.settle()
-        assertFalse(gate.busy)
-    }
-
-    @Test
-    fun `an open picker keeps the gate busy until the callback`() {
-        val gate = PickerOpGate()
-        gate.arm()
-        gate.handOff()
-        // The coroutine body finished but the picker is still
-        // pending — settle() must NOT release here.
-        gate.settle()
+        val a = gate.arm()
+        assertNotNull(a)
+        assertNull(gate.arm())
+        // Still rejected while A waits on its picker.
+        gate.handOff(a!!, Picker.EXPORT)
+        gate.settle(a)
+        assertNull(gate.arm())
         assertTrue(gate.busy)
-        // The launcher callback owns the release: SAF write done
-        // or the user cancelled — both free the gate.
-        gate.release()
+    }
+
+    @Test
+    fun `codex probe - release A cannot free B`() {
+        val gate = PickerOpGate()
+        val a = gate.arm()!!
+        gate.handOff(a, Picker.EXPORT)
+        gate.settle(a)
+        // arm B while A's picker is open: rejected, A keeps ownership.
+        assertNull(gate.arm())
+        gate.release(a)
+        assertFalse(gate.busy)
+
+        val b = gate.arm()!!
+        // A late duplicate release of A must not free B.
+        gate.release(a)
+        assertTrue(gate.busy)
+        gate.settle(b)
         assertFalse(gate.busy)
     }
 
     @Test
-    fun `picker cancellation frees the gate`() {
+    fun `stale picker callback does not release a new operation`() {
         val gate = PickerOpGate()
-        gate.arm()
-        gate.handOff()
-        gate.settle()
-        gate.release() // uri == null in the callback
+        val a = gate.arm()!!
+        gate.handOff(a, Picker.EXPORT)
+        assertEquals(a, gate.pickerOwner(Picker.EXPORT))
+        gate.release(a)
+
+        val b = gate.arm()!!
+        gate.handOff(b, Picker.IMPORT)
+        // An old export callback finds no owner for its picker.
+        assertNull(gate.pickerOwner(Picker.EXPORT))
+        // B's own picker resolves to B only.
+        assertEquals(b, gate.pickerOwner(Picker.IMPORT))
+        assertTrue(gate.busy)
+
+        // Before any handoff, no picker callback owns anything.
+        gate.release(b)
+        val c = gate.arm()!!
+        assertNull(gate.pickerOwner(Picker.EXPORT))
+        assertNull(gate.pickerOwner(Picker.IMPORT))
+        gate.settle(c)
+    }
+
+    @Test
+    fun `stale handOff and settle do not alter the current owner`() {
+        val gate = PickerOpGate()
+        val a = gate.arm()!!
+        gate.settle(a)
+        val b = gate.arm()!!
+        assertNotEquals(a, b)
+
+        gate.handOff(a, Picker.EXPORT)
+        assertNull(gate.pickerOwner(Picker.EXPORT))
+        gate.settle(a)
+        assertTrue(gate.busy)
+
+        // B handed to its picker: a stale settle(A) still cannot end it,
+        // and B's own settle keeps it held for the callback.
+        gate.handOff(b, Picker.EXPORT)
+        gate.settle(a)
+        gate.settle(b)
+        assertTrue(gate.busy)
+        assertEquals(b, gate.pickerOwner(Picker.EXPORT))
+        gate.release(b)
         assertFalse(gate.busy)
     }
 
     @Test
-    fun `a new operation works after failure or cancel`() {
+    fun `normal cycle, picker cancel and failure all release`() {
         val gate = PickerOpGate()
-        gate.arm()
-        gate.settle()
+
+        // Normal: start -> picker -> write -> callback release.
+        val ok = gate.arm()!!
+        gate.handOff(ok, Picker.EXPORT)
+        gate.settle(ok)
+        assertTrue(gate.busy)
+        gate.release(gate.pickerOwner(Picker.EXPORT)!!)
         assertFalse(gate.busy)
 
-        // Reuse after a failure: arm() must reset the handoff state
-        // or a later settle() would wrongly keep the gate held.
-        gate.arm()
-        gate.settle()
+        // Picker cancelled (uri == null): same callback release.
+        val cancel = gate.arm()!!
+        gate.handOff(cancel, Picker.IMPORT)
+        gate.release(gate.pickerOwner(Picker.IMPORT)!!)
         assertFalse(gate.busy)
 
-        gate.arm()
-        gate.handOff()
-        gate.settle()
-        gate.release()
+        // Failure or cancellation before the picker opened.
+        val fail = gate.arm()!!
+        gate.settle(fail)
+        assertFalse(gate.busy)
+    }
+
+    @Test
+    fun `after A completes a new operation B can start`() {
+        val gate = PickerOpGate()
+        val a = gate.arm()!!
+        gate.handOff(a, Picker.IMPORT)
+        gate.release(a)
+
+        val b = gate.arm()
+        assertNotNull(b)
+        assertNotEquals(a, b)
+        assertTrue(gate.busy)
+        gate.settle(b!!)
         assertFalse(gate.busy)
     }
 }
