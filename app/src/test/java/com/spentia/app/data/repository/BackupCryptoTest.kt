@@ -1,0 +1,266 @@
+package com.spentia.app.data.repository
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+/**
+ * BAK-02c-ENC — encrypted backup envelope regression tests.
+ * Pure JVM: javax.crypto + Gson need no Android runtime. Fully
+ * synthetic fixtures.
+ */
+class BackupCryptoTest {
+
+    private val pw = "frase de prueba 123".toCharArray()
+    private val wrongPw = "otra frase distinta".toCharArray()
+
+    /** Minimal but structurally valid v4 plaintext payload. */
+    private val plain = """{"version":4,"exportedAt":1700000000000,""" +
+        """"categories":[{"id":1,"name":"Comida","icon":"r","colorHex":"#FF0000"}],""" +
+        """"rules":[],"expenses":[],"trips":[],"installments":[],"fxRates":[]}"""
+
+    private fun envelope(plaintext: String = plain, password: CharArray = pw): JsonObject =
+        JsonParser.parseString(BackupCrypto.encrypt(plaintext, password)).asJsonObject
+
+    private fun decrypt(obj: JsonObject, password: CharArray = pw) =
+        BackupCrypto.decrypt(obj.toString(), password)
+
+    // ---------- happy path ----------
+
+    @Test
+    fun `roundtrip restores the exact plaintext`() {
+        val env = envelope()
+        assertEquals(BackupCrypto.Kind.ENCRYPTED, BackupCrypto.detect(env.toString()))
+        val r = decrypt(env)
+        assertTrue(r is BackupCrypto.DecryptResult.Ok)
+        assertEquals(plain, (r as BackupCrypto.DecryptResult.Ok).plaintext)
+    }
+
+    @Test
+    fun `envelope carries the declared format and parameters`() {
+        val env = envelope()
+        assertEquals("spentia-backup-encrypted", env["format"].asString)
+        assertEquals(1, env["encVersion"].asInt)
+        assertEquals("PBKDF2-HmacSHA256", env["kdf"].asJsonObject["algo"].asString)
+        assertEquals(600_000, env["kdf"].asJsonObject["iterations"].asInt)
+        assertEquals("AES-256-GCM", env["cipher"].asJsonObject["algo"].asString)
+        assertEquals(
+            BackupCrypto.SALT_BYTES,
+            Base64.getDecoder().decode(env["kdf"].asJsonObject["salt"].asString).size
+        )
+        assertEquals(
+            BackupCrypto.NONCE_BYTES,
+            Base64.getDecoder().decode(env["cipher"].asJsonObject["nonce"].asString).size
+        )
+    }
+
+    @Test
+    fun `every export produces fresh salt nonce and ciphertext`() {
+        val a = envelope()
+        val b = envelope()
+        assertNotEquals(a["kdf"].asJsonObject["salt"].asString, b["kdf"].asJsonObject["salt"].asString)
+        assertNotEquals(
+            a["cipher"].asJsonObject["nonce"].asString,
+            b["cipher"].asJsonObject["nonce"].asString
+        )
+        assertNotEquals(a["ciphertext"].asString, b["ciphertext"].asString)
+    }
+
+    @Test
+    fun `envelope never embeds plaintext markers`() {
+        val env = BackupCrypto.encrypt(plain, pw)
+        assertFalse(env.contains("Comida"))
+        assertFalse(env.contains("categories"))
+    }
+
+    // ---------- authentication failures ----------
+
+    @Test
+    fun `wrong password fails authentication`() {
+        assertEquals(
+            BackupCrypto.DecryptResult.AuthFailed,
+            decrypt(envelope(), wrongPw)
+        )
+    }
+
+    @Test
+    fun `tampered ciphertext fails authentication`() {
+        val env = envelope()
+        val raw = Base64.getDecoder().decode(env["ciphertext"].asString)
+        raw[raw.size - 1] = (raw[raw.size - 1] + 1).toByte()
+        env.addProperty("ciphertext", Base64.getEncoder().encodeToString(raw))
+        assertEquals(BackupCrypto.DecryptResult.AuthFailed, decrypt(env))
+    }
+
+    @Test
+    fun `tampered nonce fails authentication`() {
+        val env = envelope()
+        val nonce = Base64.getDecoder().decode(env["cipher"].asJsonObject["nonce"].asString)
+        nonce[0] = (nonce[0] + 1).toByte()
+        env["cipher"].asJsonObject.addProperty(
+            "nonce", Base64.getEncoder().encodeToString(nonce)
+        )
+        assertEquals(BackupCrypto.DecryptResult.AuthFailed, decrypt(env))
+    }
+
+    @Test
+    fun `tampered salt fails authentication`() {
+        val env = envelope()
+        val salt = Base64.getDecoder().decode(env["kdf"].asJsonObject["salt"].asString)
+        salt[0] = (salt[0] + 1).toByte()
+        env["kdf"].asJsonObject.addProperty(
+            "salt", Base64.getEncoder().encodeToString(salt)
+        )
+        assertEquals(BackupCrypto.DecryptResult.AuthFailed, decrypt(env))
+    }
+
+    @Test
+    fun `tampered kdf iterations fail authentication via AAD`() {
+        val env = envelope()
+        // Still inside the accepted bounds — the failure must come
+        // from the AEAD tag, not from parameter validation.
+        env["kdf"].asJsonObject.addProperty(
+            "iterations", BackupCrypto.KDF_ITERATIONS + 1
+        )
+        assertEquals(BackupCrypto.DecryptResult.AuthFailed, decrypt(env))
+    }
+
+    // ---------- malformed envelopes ----------
+
+    private fun assertMalformed(env: JsonObject) {
+        assertTrue(
+            "expected Malformed, got ${decrypt(env)}",
+            decrypt(env) is BackupCrypto.DecryptResult.Malformed
+        )
+    }
+
+    @Test
+    fun `non-json input is malformed`() {
+        assertTrue(
+            BackupCrypto.decrypt("this is not json", pw)
+                is BackupCrypto.DecryptResult.Malformed
+        )
+    }
+
+    @Test
+    fun `truncated envelope is malformed`() {
+        val env = BackupCrypto.encrypt(plain, pw)
+        assertTrue(
+            BackupCrypto.decrypt(env.substring(0, env.length / 2), pw)
+                is BackupCrypto.DecryptResult.Malformed
+        )
+    }
+
+    @Test
+    fun `plaintext backup fed to decrypt is rejected not degraded`() {
+        assertTrue(
+            BackupCrypto.decrypt(plain, pw)
+                is BackupCrypto.DecryptResult.Malformed
+        )
+    }
+
+    @Test
+    fun `wrong or missing format marker is malformed`() {
+        val a = envelope(); a.addProperty("format", "other-format")
+        assertMalformed(a)
+        val b = envelope(); b.remove("format")
+        assertMalformed(b)
+    }
+
+    @Test
+    fun `unsupported envelope version is malformed`() {
+        val env = envelope(); env.addProperty("encVersion", 2)
+        assertMalformed(env)
+        env.addProperty("encVersion", "1")
+        assertMalformed(env)
+    }
+
+    @Test
+    fun `unknown kdf or cipher algorithms are malformed`() {
+        val a = envelope()
+        a["kdf"].asJsonObject.addProperty("algo", "scrypt")
+        assertMalformed(a)
+        val b = envelope()
+        b["cipher"].asJsonObject.addProperty("algo", "AES-256-CBC")
+        assertMalformed(b)
+    }
+
+    @Test
+    fun `kdf iterations outside bounds are malformed`() {
+        for (bad in listOf(0L, -1L, 99_999L, 2_000_001L, Long.MAX_VALUE)) {
+            val env = envelope()
+            env["kdf"].asJsonObject.addProperty("iterations", bad)
+            assertMalformed(env)
+        }
+    }
+
+    @Test
+    fun `salt outside size bounds is malformed`() {
+        for (size in listOf(0, 4, 7, 65, 128)) {
+            val env = envelope()
+            env["kdf"].asJsonObject.addProperty(
+                "salt", Base64.getEncoder().encodeToString(ByteArray(size))
+            )
+            assertMalformed(env)
+        }
+    }
+
+    @Test
+    fun `nonce outside size bounds is malformed`() {
+        for (size in listOf(0, 8, 11, 13, 16)) {
+            val env = envelope()
+            env["cipher"].asJsonObject.addProperty(
+                "nonce", Base64.getEncoder().encodeToString(ByteArray(size))
+            )
+            assertMalformed(env)
+        }
+    }
+
+    @Test
+    fun `ciphertext that is not base64 or too small is malformed`() {
+        val a = envelope()
+        a.addProperty("ciphertext", "!!!not-base64!!!")
+        assertMalformed(a)
+        val b = envelope()
+        // <= GCM tag size carries no payload at all.
+        b.addProperty(
+            "ciphertext",
+            Base64.getEncoder().encodeToString(ByteArray(BackupCrypto.TAG_BYTES))
+        )
+        assertMalformed(b)
+    }
+
+    // ---------- detection ----------
+
+    @Test
+    fun `detect routes plaintext encrypted and unknown files`() {
+        for (v in 1..BackupManager.VERSION) {
+            assertEquals(
+                BackupCrypto.Kind.PLAIN,
+                BackupCrypto.detect("""{"version":$v,"categories":[]}""")
+            )
+        }
+        assertEquals(BackupCrypto.Kind.ENCRYPTED, BackupCrypto.detect(envelope().toString()))
+        assertEquals(BackupCrypto.Kind.UNKNOWN, BackupCrypto.detect("not json"))
+        assertEquals(BackupCrypto.Kind.UNKNOWN, BackupCrypto.detect("[1,2,3]"))
+        assertEquals(BackupCrypto.Kind.UNKNOWN, BackupCrypto.detect("""{"foo":"bar"}"""))
+        // A plaintext file whose content mentions the marker string is
+        // still routed by the real `format` field, never by content.
+        assertEquals(
+            BackupCrypto.Kind.PLAIN,
+            BackupCrypto.detect(
+                """{"version":4,"note":"spentia-backup-encrypted"}"""
+            )
+        )
+    }
+
+    @Test
+    fun `password policy requires a minimum length`() {
+        assertTrue(BackupCrypto.MIN_PASSWORD_CHARS >= 8)
+    }
+}

@@ -40,15 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spentia.app.BuildConfig
+import com.spentia.app.data.repository.BackupCrypto
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.NotificationLogger
 import com.spentia.app.data.repository.SettingsRepository
 import com.spentia.app.ui.components.TicketConsentDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,8 +76,12 @@ fun AjustesScreen(
     val scope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
+    var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showLegacyConfirm by remember { mutableStateOf(false) }
+    var showEncExport by remember { mutableStateOf(false) }
+    var showEncImport by remember { mutableStateOf(false) }
+    var encImportFailed by remember { mutableStateOf(false) }
     var showUndoConfirm by remember { mutableStateOf(false) }
     var recoveryStatus by remember {
         mutableStateOf(viewModel.recoveryStatus())
@@ -105,8 +115,17 @@ fun AjustesScreen(
                     String(it.readBytes())
                 } ?: error("sin stream")
             }.onSuccess {
-                pendingImport = it
-                showRestoreConfirm = true
+                when (BackupCrypto.detect(it)) {
+                    BackupCrypto.Kind.ENCRYPTED -> {
+                        pendingEncImport = it
+                        encImportFailed = false
+                        showEncImport = true
+                    }
+                    else -> {
+                        pendingImport = it
+                        showRestoreConfirm = true
+                    }
+                }
             }.onFailure { toast("No se pudo leer el archivo") }
         }
     }
@@ -318,6 +337,12 @@ fun AjustesScreen(
                         Text("Restaurar")
                     }
                 }
+                OutlinedButton(
+                    onClick = { showEncExport = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Exportar copia cifrada")
+                }
                 val autoStatus = com.spentia.app.core.AutoBackups.status(context)
                 Text(
                     when {
@@ -439,6 +464,169 @@ fun AjustesScreen(
                 showTicketConsent = false
             },
             onReject = { showTicketConsent = false }
+        )
+    }
+
+    if (showEncExport) {
+        var pw1 by remember { mutableStateOf("") }
+        var pw2 by remember { mutableStateOf("") }
+        var pwError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showEncExport = false },
+            title = { Text("Copia cifrada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "La copia se cifrará con esta contraseña (AES-256-GCM). " +
+                            "Si la pierdes, nadie podrá recuperar los datos: " +
+                            "la contraseña no se guarda en ningún sitio.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pw1,
+                        onValueChange = { pw1 = it; pwError = null },
+                        label = { Text("Contraseña") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    OutlinedTextField(
+                        value = pw2,
+                        onValueChange = { pw2 = it; pwError = null },
+                        label = { Text("Repetir contraseña") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    pwError?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        pw1.length < BackupCrypto.MIN_PASSWORD_CHARS ->
+                            pwError = "Mínimo ${BackupCrypto.MIN_PASSWORD_CHARS} caracteres"
+                        pw1 != pw2 ->
+                            pwError = "Las contraseñas no coinciden"
+                        else -> {
+                            showEncExport = false
+                            val chars = pw1.toCharArray()
+                            pw1 = ""
+                            pw2 = ""
+                            scope.launch {
+                                try {
+                                    when (val r = viewModel.exportBackup()) {
+                                        is BackupManager.ExportResult.Success -> {
+                                            val envelope = withContext(Dispatchers.Default) {
+                                                BackupCrypto.encrypt(r.json, chars)
+                                            }
+                                            pendingExport = envelope
+                                            exportLauncher.launch("spentia_backup_cifrado.json")
+                                        }
+                                        is BackupManager.ExportResult.Incompatible ->
+                                            toast("No se pudo generar un backup válido")
+                                    }
+                                } finally {
+                                    chars.fill(' ')
+                                }
+                            }
+                        }
+                    }
+                }) { Text("Cifrar y exportar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncExport = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showEncImport) {
+        var pw by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) {
+                    showEncImport = false
+                    pendingEncImport = null
+                }
+            },
+            title = { Text("Copia cifrada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Esta copia está protegida con contraseña. " +
+                            "Introdúcela para poder restaurarla.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = { pw = it; encImportFailed = false },
+                        label = { Text("Contraseña") },
+                        singleLine = true,
+                        enabled = !busy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    if (encImportFailed) {
+                        Text(
+                            "Contraseña incorrecta o archivo dañado",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && pw.isNotEmpty(),
+                    onClick = {
+                        val enc = pendingEncImport ?: return@TextButton
+                        val chars = pw.toCharArray()
+                        pw = ""
+                        busy = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.Default) {
+                                try {
+                                    BackupCrypto.decrypt(enc, chars)
+                                } finally {
+                                    chars.fill(' ')
+                                }
+                            }
+                            busy = false
+                            when (result) {
+                                is BackupCrypto.DecryptResult.Ok -> {
+                                    pendingEncImport = null
+                                    showEncImport = false
+                                    pendingImport = result.plaintext
+                                    showRestoreConfirm = true
+                                }
+                                BackupCrypto.DecryptResult.AuthFailed ->
+                                    encImportFailed = true
+                                is BackupCrypto.DecryptResult.Malformed -> {
+                                    showEncImport = false
+                                    pendingEncImport = null
+                                    toast("Archivo de backup no válido")
+                                }
+                            }
+                        }
+                    }
+                ) { Text("Desbloquear") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showEncImport = false
+                        pendingEncImport = null
+                    }
+                ) { Text("Cancelar") }
+            }
         )
     }
 
