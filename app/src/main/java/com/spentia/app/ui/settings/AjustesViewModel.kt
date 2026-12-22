@@ -61,12 +61,20 @@ class AjustesViewModel @Inject constructor(
         // slot, and a crash between commit and promotion is reconciled
         // on restart.
         return InstallmentReminders.withRestoreLock {
+            // Resolve any staged snapshot a dead process left behind
+            // BEFORE this restore's try/capture — under the same lock,
+            // so reconciliation can never race the restore it
+            // precedes. If a pending stays UNRESOLVED the restore is
+            // blocked: capture() would delete a snapshot that might
+            // belong to a committed restore. This check sits outside
+            // the try so a cancellation or transient failure here
+            // never reaches discardPending.
+            if (RestoreRecovery.reconcileLocked(context, db) ==
+                RestoreRecovery.ReconcileOutcome.Unresolved
+            ) {
+                return@withRestoreLock BackupManager.RestoreResult.Failed
+            }
             try {
-                // Resolve any staged snapshot a dead process left
-                // behind BEFORE this restore clears staging — under
-                // the same lock, so reconciliation can never race the
-                // restore it precedes.
-                RestoreRecovery.reconcileLocked(context, db)
                 val result = BackupManager.restore(db, json, confirmLegacy) {
                     InstallmentReminders.bumpGeneration(context) &&
                         RestoreRecovery.capture(context, db)

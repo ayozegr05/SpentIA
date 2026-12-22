@@ -110,17 +110,26 @@ object RestoreRecovery {
     internal val defaultMarkerPresent: (SpentIADatabase, String) -> Boolean =
         markerPresent
 
+    /** Outcome of a reconciliation pass. [Unresolved] means at least
+     * one staged snapshot could not be proven (transient marker/DB
+     * failure) or could not be promoted — callers MUST NOT proceed
+     * with an undo or a new destructive restore while unresolved
+     * staging exists: the live slot may be the stale undo. */
+    enum class ReconcileOutcome { Clean, Unresolved }
+
     /** Snapshot of what the Settings screen shows. */
     data class Status(val available: Boolean, val createdMs: Long)
 
     /**
      * Availability requires a slot that actually parses under the
-     * restore contract — file existence alone is not proof (a corrupt
-     * or truncated write must never surface as a usable undo).
+     * restore contract — file existence alone is not proof — AND no
+     * staged snapshot left undecided: while a pending file exists the
+     * live slot may be an older state than the restore it claims to
+     * undo, so it must never surface as usable.
      */
     fun status(context: Context): Status {
         val f = file(context)
-        val usable = f.isFile &&
+        val usable = f.isFile && listPending(context).isEmpty() &&
             runCatching { f.readText() }.getOrNull()
                 ?.let { BackupValidator.parse(it) is BackupValidator.Result.Ok } == true
         return Status(available = usable, createdMs = if (usable) f.lastModified() else 0L)
@@ -213,10 +222,10 @@ object RestoreRecovery {
      * resolves staged snapshots left by a process that died between
      * the restore commit and promotion. NEVER restores data — it only
      * moves or deletes files. Transient failures (DB unreadable,
-     * marker query failing) abort the pass and preserve EVERYTHING;
-     * cancellation propagates.
+     * marker query failing) abort the pass preserving EVERYTHING and
+     * report [ReconcileOutcome.Unresolved]; cancellation propagates.
      */
-    suspend fun reconcile(context: Context, db: SpentIADatabase) =
+    suspend fun reconcile(context: Context, db: SpentIADatabase): ReconcileOutcome =
         InstallmentReminders.withRestoreLock { reconcileLocked(context, db) }
 
     /**
@@ -229,13 +238,18 @@ object RestoreRecovery {
      * - marker absent -> restore rolled back -> discard pending, keep
      *   the previous still-valid slot.
      * - marker check fails -> transient: stop the pass, keep pending
-     *   and slot untouched.
+     *   and slot untouched, report [ReconcileOutcome.Unresolved].
+     * - promotion move fails -> the pending stays for retry and the
+     *   pass reports [ReconcileOutcome.Unresolved] — a new restore
+     *   must not run capture() over it.
      * Orphan markers (committed op whose pending is gone) are pruned
      * best-effort so the table stays bounded.
      */
-    suspend fun reconcileLocked(context: Context, db: SpentIADatabase) {
+    suspend fun reconcileLocked(context: Context, db: SpentIADatabase): ReconcileOutcome {
         val pendings = listPending(context)
+        if (pendings.isEmpty()) return ReconcileOutcome.Clean
         val acc = db.openHelper.writableDatabase
+        var unresolved = false
         // A rolled-back first restore can leave pendings while the
         // table itself was rolled away — create it idempotently so the
         // marker query is always decidable.
@@ -244,7 +258,7 @@ object RestoreRecovery {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return // transient — keep pending and slot for the next pass
+            return ReconcileOutcome.Unresolved // keep pending and slot
         }
         val pendingIds = pendings.mapNotNull(::tagOf).toSet()
         for (p in pendings) {
@@ -258,7 +272,9 @@ object RestoreRecovery {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                return // transient — keep pending and slot untouched
+                // Transient: stop the pass — keep this pending, the
+                // slot, and every later pending completely untouched.
+                return ReconcileOutcome.Unresolved
             }
             if (!committed) {
                 // Rolled back: the previous slot is still the correct undo.
@@ -275,7 +291,11 @@ object RestoreRecovery {
                 deleteMarker(acc, opId)
                 continue
             }
-            if (promoteFile(context, p)) deleteMarker(acc, opId)
+            if (promoteFile(context, p)) {
+                deleteMarker(acc, opId)
+            } else {
+                unresolved = true
+            }
         }
         // Orphan markers: committed ops whose pending is gone.
         try {
@@ -286,6 +306,7 @@ object RestoreRecovery {
         } catch (e: Exception) {
             // best-effort housekeeping only
         }
+        return if (unresolved) ReconcileOutcome.Unresolved else ReconcileOutcome.Clean
     }
 
     /**
@@ -299,11 +320,18 @@ object RestoreRecovery {
      * reports success; any failure (invalid file, rolled-back
      * transaction) or cancellation keeps it available.
      *
+     * If reconciliation is [ReconcileOutcome.Unresolved] the undo is
+     * BLOCKED and returns Failed without touching the database: a
+     * newer committed snapshot may still be pending, which would make
+     * the live slot the stale undo.
+     *
      * Callers MUST hold [InstallmentReminders.withRestoreLock] — the
      * generation bump requires it, exactly like a regular restore.
      */
     suspend fun undo(context: Context, db: SpentIADatabase): BackupManager.RestoreResult {
-        reconcileLocked(context, db)
+        if (reconcileLocked(context, db) == ReconcileOutcome.Unresolved) {
+            return BackupManager.RestoreResult.Failed
+        }
         val json = read(context) ?: return BackupManager.RestoreResult.Failed
         val result = BackupManager.restore(db, json) {
             InstallmentReminders.bumpGeneration(context)

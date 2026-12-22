@@ -148,15 +148,20 @@ class RestoreRecoveryTest {
         (BackupManager.export(d) as BackupManager.ExportResult.Success).json
 
     /** The exact hook chain AjustesViewModel.restoreBackup installs:
-     * reconcile leftovers first, stage inside the transaction, promote
-     * only on success (a failed promote keeps the pending for
-     * reconcile), discard on failure or cancellation. */
+     * block on unresolved staging BEFORE the try, then stage inside
+     * the transaction, promote only on success (a failed promote
+     * keeps the pending for reconcile), discard on failure or
+     * cancellation. */
     private suspend fun restoreWithCapture(
         json: String,
         confirmLegacy: Boolean = false
     ) = InstallmentReminders.withRestoreLock {
+        if (RestoreRecovery.reconcileLocked(ctx, db) ==
+            RestoreRecovery.ReconcileOutcome.Unresolved
+        ) {
+            return@withRestoreLock RestoreResult.Failed
+        }
         try {
-            RestoreRecovery.reconcileLocked(ctx, db)
             val result = BackupManager.restore(db, json, confirmLegacy) {
                 InstallmentReminders.bumpGeneration(ctx) &&
                     RestoreRecovery.capture(ctx, db)
@@ -574,19 +579,69 @@ class RestoreRecoveryTest {
         assertTrue(RestoreRecovery.capture(ctx, db))
         assertEquals(1, pendingFiles().size)
         // A failing marker read is transient: nothing may be deleted —
-        // neither the pending nor the previously usable slot.
+        // neither the pending nor the previously usable slot — and the
+        // pass reports the pending as UNRESOLVED, never as absent.
         RestoreRecovery.markerPresent = { _, _ -> throw IOException("db busy") }
-        RestoreRecovery.reconcile(ctx, db)
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Unresolved,
+            RestoreRecovery.reconcile(ctx, db)
+        )
         assertEquals(1, pendingFiles().size)
         assertEquals(slotJson, RestoreRecovery.read(ctx))
+        // The slot must not be offered as usable while the pending is
+        // undecided — it may be the stale undo.
+        assertTrue(!RestoreRecovery.status(ctx).available)
         // Once the read recovers, the commit is proven and promotion
         // installs the snapshot for the committed op.
         RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
-        RestoreRecovery.reconcile(ctx, db)
+        assertEquals(
+            RestoreRecovery.ReconcileOutcome.Clean,
+            RestoreRecovery.reconcile(ctx, db)
+        )
         assertEquals(0, pendingFiles().size)
         assertTrue(RestoreRecovery.status(ctx).available)
         assertEquals(RestoreResult.Success, undo())
         assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `unresolved pending blocks undo without touching the database`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // Restore C commits but dies before promotion: the slot still
+        // holds the pre-B snapshot — the STALE undo — while the
+        // pre-C snapshot sits unresolved in staging.
+        assertEquals(RestoreResult.Success, restoreWithoutPromotion(exportJson(dbC)))
+        val mid = snapshot()
+        assertEquals(1, pendingFiles().size)
+        RestoreRecovery.markerPresent = { _, _ -> throw IOException("db busy") }
+        // Undo must refuse and leave the database untouched.
+        assertEquals(RestoreResult.Failed, undo())
+        assertEquals(mid, snapshot())
+        assertEquals(1, pendingFiles().size)
+    }
+
+    @Test
+    fun `unresolved pending blocks a new restore before staging`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        assertEquals(RestoreResult.Success, restoreWithoutPromotion(exportJson(dbC)))
+        val mid = snapshot()
+        assertEquals(1, pendingFiles().size)
+        RestoreRecovery.markerPresent = { _, _ -> throw IOException("db busy") }
+        // A new restore must not reach capture(): it would delete the
+        // unresolved committed pending.
+        assertEquals(RestoreResult.Failed, restoreWithCapture(exportJson(dbB)))
+        assertEquals(mid, snapshot())
+        assertEquals(1, pendingFiles().size)
+        // Retry once the transient failure clears: reconcile promotes
+        // the committed pending, the restore proceeds, and undo then
+        // recovers the state the new restore replaced.
+        RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        assertEquals(snapshot(dbB), snapshot())
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbC), snapshot())
     }
 
     @Test
