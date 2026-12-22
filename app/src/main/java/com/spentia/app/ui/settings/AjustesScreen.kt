@@ -98,13 +98,14 @@ fun AjustesScreen(
     /** Monotonic counter so a slow earlier read can never overwrite
      *  a newer status — only the latest issued refresh applies. */
     var recoverySeq by remember { mutableIntStateOf(0) }
-    var backupBusy by remember { mutableStateOf(false) }
+    // The gate holds busy as snapshot state — reads recompose.
+    val pickerGate = remember { PickerOpGate() }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
 
     /** Single in-flight backup operation: export, restore, undo, the
      *  SAF write and any pending confirmation all block the others. */
-    val opInFlight = backupBusy || pendingExport != null ||
+    val opInFlight = pickerGate.busy || pendingExport != null ||
         pendingImport != null || pendingEncImport != null
 
     fun refreshRecoveryStatus() {
@@ -148,11 +149,11 @@ fun AjustesScreen(
                 } catch (e: Exception) {
                     toast("Error al exportar")
                 } finally {
-                    backupBusy = false
+                    pickerGate.release()
                 }
             }
         } else {
-            backupBusy = false
+            pickerGate.release()
         }
     }
 
@@ -162,7 +163,7 @@ fun AjustesScreen(
         // Busy was armed BEFORE the picker opened — a SAF
         // cancellation releases it exactly like a finished triage.
         if (uri == null) {
-            backupBusy = false
+            pickerGate.release()
         } else {
             // Bounded read + kind detection + size policy ALL off the
             // main thread inside BackupCrypto.readImport; the UI only
@@ -201,7 +202,7 @@ fun AjustesScreen(
                     // The gate releases with the triage — a pending
                     // dialog keeps other operations blocked through
                     // opInFlight, not through busy work.
-                    backupBusy = false
+                    pickerGate.settle()
                 }
             }
         }
@@ -388,28 +389,43 @@ fun AjustesScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            backupBusy = true
+                            pickerGate.arm()
+                            // busy is only handed to the SAF callback
+                            // once the picker is actually open — every
+                            // earlier exit (failure, launch throw,
+                            // cancellation) releases it here.
                             scope.launch {
-                                // DB dump + JSON serialization off
-                                // the main thread. The busy gate stays
-                                // held through the SAF picker — the
-                                // exportLauncher callback releases it
-                                // on write AND on cancel.
-                                when (val r = withContext(Dispatchers.Default) {
-                                    viewModel.exportBackup()
-                                }) {
-                                    null -> {
-                                        toast("Ya hay una operación en curso")
-                                        backupBusy = false
+                                try {
+                                    // DB dump + JSON serialization off
+                                    // the main thread.
+                                    when (val r = withContext(Dispatchers.Default) {
+                                        viewModel.exportBackup()
+                                    }) {
+                                        null ->
+                                            toast("Ya hay una operación en curso")
+                                        is BackupManager.ExportResult.Success -> {
+                                            pendingExport = r.json
+                                            try {
+                                                exportLauncher.launch(
+                                                    "spentia_backup.json"
+                                                )
+                                                pickerGate.handOff()
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                pendingExport = null
+                                                toast("No se pudo abrir el selector")
+                                            }
+                                        }
+                                        is BackupManager.ExportResult.Incompatible ->
+                                            toast("No se pudo generar un backup válido")
                                     }
-                                    is BackupManager.ExportResult.Success -> {
-                                        pendingExport = r.json
-                                        exportLauncher.launch("spentia_backup.json")
-                                    }
-                                    is BackupManager.ExportResult.Incompatible -> {
-                                        toast("No se pudo generar un backup válido")
-                                        backupBusy = false
-                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toast("Error al exportar")
+                                } finally {
+                                    pickerGate.settle()
                                 }
                             }
                         },
@@ -424,15 +440,20 @@ fun AjustesScreen(
                             // opens: it covers selection, read and
                             // classification, and releases on SAF
                             // cancel or triage completion.
-                            backupBusy = true
-                            runCatching {
+                            pickerGate.arm()
+                            try {
                                 importLauncher.launch(
                                     arrayOf(
                                         "application/json", "text/plain",
                                         "application/octet-stream"
                                     )
                                 )
-                            }.onFailure { backupBusy = false }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                pickerGate.release()
+                                throw e
+                            } catch (e: Exception) {
+                                pickerGate.release()
+                            }
                         },
                         enabled = !opInFlight,
                         modifier = Modifier.weight(1f)
@@ -447,7 +468,7 @@ fun AjustesScreen(
                 ) {
                     Text("Exportar copia cifrada")
                 }
-                if (backupBusy) {
+                if (pickerGate.busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 val auto = autoStatus
@@ -639,11 +660,10 @@ fun AjustesScreen(
                             val chars = pw1.toCharArray()
                             pw1 = ""
                             pw2 = ""
-                            backupBusy = true
+                            pickerGate.arm()
                             // The busy gate stays held through the SAF
                             // picker — the exportLauncher callback
                             // releases it on write AND on cancel.
-                            var handedOff = false
                             scope.launch {
                                 try {
                                     when (val r = withContext(Dispatchers.Default) {
@@ -658,10 +678,20 @@ fun AjustesScreen(
                                             when (enc) {
                                                 is BackupCrypto.EncryptResult.Ok -> {
                                                     pendingExport = enc.envelope
-                                                    exportLauncher.launch(
-                                                        "spentia_backup_cifrado.json"
-                                                    )
-                                                    handedOff = true
+                                                    try {
+                                                        exportLauncher.launch(
+                                                            "spentia_backup_cifrado.json"
+                                                        )
+                                                        pickerGate.handOff()
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        pendingExport = null
+                                                        toast(
+                                                            "No se pudo abrir " +
+                                                                "el selector"
+                                                        )
+                                                    }
                                                 }
                                                 BackupCrypto.EncryptResult.TooLarge ->
                                                     toast(
@@ -673,9 +703,13 @@ fun AjustesScreen(
                                         is BackupManager.ExportResult.Incompatible ->
                                             toast("No se pudo generar un backup válido")
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toast("Error al exportar")
                                 } finally {
                                     chars.fill('\u0000')
-                                    if (!handedOff) backupBusy = false
+                                    pickerGate.settle()
                                 }
                             }
                         }
@@ -789,13 +823,13 @@ fun AjustesScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !backupBusy,
+                    enabled = !pickerGate.busy,
                     onClick = {
                         val json = pendingImport
                         pendingImport = null
                         showRestoreConfirm = false
                         if (json != null) {
-                            backupBusy = true
+                            pickerGate.arm()
                             scope.launch {
                                 try {
                                     // Validator parse + restore off the main
@@ -820,7 +854,7 @@ fun AjustesScreen(
                                     }
                                     refreshRecoveryStatus()
                                 } finally {
-                                    backupBusy = false
+                                    pickerGate.settle()
                                 }
                             }
                         }
@@ -852,13 +886,13 @@ fun AjustesScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !backupBusy,
+                    enabled = !pickerGate.busy,
                     onClick = {
                         val json = pendingImport
                         pendingImport = null
                         showLegacyConfirm = false
                         if (json != null) {
-                            backupBusy = true
+                            pickerGate.arm()
                             scope.launch {
                                 try {
                                     when (withContext(Dispatchers.Default) {
@@ -878,7 +912,7 @@ fun AjustesScreen(
                                     }
                                     refreshRecoveryStatus()
                                 } finally {
-                                    backupBusy = false
+                                    pickerGate.settle()
                                 }
                             }
                         }
@@ -907,10 +941,10 @@ fun AjustesScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !backupBusy,
+                    enabled = !pickerGate.busy,
                     onClick = {
                         showUndoConfirm = false
-                        backupBusy = true
+                        pickerGate.arm()
                         scope.launch {
                             try {
                                 when (withContext(Dispatchers.Default) {
@@ -925,7 +959,7 @@ fun AjustesScreen(
                                 }
                                 refreshRecoveryStatus()
                             } finally {
-                                backupBusy = false
+                                pickerGate.settle()
                             }
                         }
                     }
@@ -1014,5 +1048,43 @@ private fun PackageRow(
             }
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
+    }
+}
+
+/**
+ * Lifecycle of a single backup operation spanning the SAF picker.
+ *
+ * arm()     - the operation starts; busy until told otherwise.
+ * handOff() - the picker actually opened: its callback now owns the
+ *             release (write, cancel and failure all end there).
+ * settle()  - the current phase ended (result, error or
+ *             cancellation): releases unless ownership was already
+ *             handed to the picker.
+ * release() - the picker callback completed or was cancelled.
+ *
+ * Kept as a class so the release rules stay unit-testable; the
+ * composable mirrors every transition through it. busy is snapshot
+ * state, so reads recompose.
+ */
+internal class PickerOpGate {
+    var busy by mutableStateOf(false)
+        private set
+    private var handedOff = false
+
+    fun arm() {
+        handedOff = false
+        busy = true
+    }
+
+    fun handOff() {
+        handedOff = true
+    }
+
+    fun settle() {
+        if (!handedOff) busy = false
+    }
+
+    fun release() {
+        busy = false
     }
 }
