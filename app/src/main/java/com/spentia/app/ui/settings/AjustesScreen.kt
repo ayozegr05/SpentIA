@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +79,6 @@ fun AjustesScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -98,14 +98,22 @@ fun AjustesScreen(
     /** Monotonic counter so a slow earlier read can never overwrite
      *  a newer status — only the latest issued refresh applies. */
     var recoverySeq by remember { mutableIntStateOf(0) }
-    // The gate holds busy as snapshot state — reads recompose.
-    val pickerGate = remember { PickerOpGate() }
+    // Gate and pending payload live in the ViewModel: they survive an
+    // Activity recreation so a picker callback still finds its owner
+    // and the export content. Never persisted — memory only.
+    val pickerGate = viewModel.pickerGate
+    // rememberSaveable flags DO survive process death (unlike the
+    // ViewModel): they are the only evidence left when a picker result
+    // arrives and both owner and payload are gone — they let the
+    // callback tell "lost operation" apart from "stale callback".
+    var exportAwaitingPicker by rememberSaveable { mutableStateOf(false) }
+    var importAwaitingPicker by rememberSaveable { mutableStateOf(false) }
     var showNotifLog by remember { mutableStateOf(false) }
     var logEntries by remember { mutableStateOf(listOf<NotificationLogger.Entry>()) }
 
     /** Single in-flight backup operation: export, restore, undo, the
      *  SAF write and any pending confirmation all block the others. */
-    val opInFlight = pickerGate.busy || pendingExport != null ||
+    val opInFlight = pickerGate.busy || viewModel.pendingExport != null ||
         pendingImport != null || pendingEncImport != null
 
     fun refreshRecoveryStatus() {
@@ -117,6 +125,17 @@ fun AjustesScreen(
     }
 
     LaunchedEffect(Unit) {
+        // A worker coroutine that died with the previous composition
+        // (recreation mid-operation) leaves the ViewModel-held gate
+        // busy — free it and inform, never silently. A pending SAF
+        // picker is NOT orphaned: its callback can still arrive.
+        if (viewModel.reconcileOrphanedBackupOp()) {
+            Toast.makeText(
+                context,
+                "La operación de copia fue cancelada al recargar la pantalla",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         autoStatus = withContext(Dispatchers.IO) {
             com.spentia.app.core.AutoBackups.status(context)
         }
@@ -128,16 +147,34 @@ fun AjustesScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        // Only the operation that opened THIS picker may finish it —
-        // a stale callback owns nothing and changes nothing.
+        // Only the operation that opened THIS picker may finish it.
+        // The saveable flag tells a lost pending export (Activity
+        // recreation destroyed ViewModel + payload) apart from a
+        // genuinely stale callback.
+        val awaiting = exportAwaitingPicker
+        exportAwaitingPicker = false
         val op = pickerGate.pickerOwner(PickerOpGate.Picker.EXPORT)
-            ?: return@rememberLauncherForActivityResult
-        val json = pendingExport
-        pendingExport = null
+        when (safPickerOutcome(op, awaiting)) {
+            SafPickerOutcome.IGNORE ->
+                return@rememberLauncherForActivityResult
+            SafPickerOutcome.REPORT_LOST -> {
+                // Nothing was written — including any empty document
+                // the provider may already have created — and the
+                // user is told to repeat the export.
+                toast(
+                    "La exportación fue cancelada: no se guardó el " +
+                        "archivo. Repite la operación."
+                )
+                return@rememberLauncherForActivityResult
+            }
+            SafPickerOutcome.PROCEED -> pickerGate.resume(op!!)
+        }
+        val json = viewModel.pendingExport
+        viewModel.pendingExport = null
         // The picker callback always releases the busy gate — a SAF
         // cancellation (uri == null) frees it exactly like a write.
         if (uri != null && json != null) {
-            scope.launch {
+            viewModel.activeJob = scope.launch {
                 try {
                     val ok = withContext(Dispatchers.IO) {
                         BackupCrypto.writeExport(
@@ -154,6 +191,7 @@ fun AjustesScreen(
                     toast("Error al exportar")
                 } finally {
                     pickerGate.release(op)
+                    viewModel.activeJob = null
                 }
             }
         } else {
@@ -164,8 +202,21 @@ fun AjustesScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+        val awaiting = importAwaitingPicker
+        importAwaitingPicker = false
         val op = pickerGate.pickerOwner(PickerOpGate.Picker.IMPORT)
-            ?: return@rememberLauncherForActivityResult
+        when (safPickerOutcome(op, awaiting)) {
+            SafPickerOutcome.IGNORE ->
+                return@rememberLauncherForActivityResult
+            SafPickerOutcome.REPORT_LOST -> {
+                toast(
+                    "La importación fue cancelada: vuelve a elegir " +
+                        "el archivo."
+                )
+                return@rememberLauncherForActivityResult
+            }
+            SafPickerOutcome.PROCEED -> pickerGate.resume(op!!)
+        }
         // Busy was armed BEFORE the picker opened — a SAF
         // cancellation releases it exactly like a finished triage.
         if (uri == null) {
@@ -175,7 +226,7 @@ fun AjustesScreen(
             // main thread inside BackupCrypto.readImport; the UI only
             // sees the routing outcome. A rejection leaves DB and
             // recovery untouched.
-            scope.launch {
+            viewModel.activeJob = scope.launch {
                 try {
                     when (
                         val read = withContext(Dispatchers.IO) {
@@ -209,6 +260,7 @@ fun AjustesScreen(
                     // dialog keeps other operations blocked through
                     // opInFlight, not through busy work.
                     pickerGate.release(op)
+                    viewModel.activeJob = null
                 }
             }
         }
@@ -401,7 +453,7 @@ fun AjustesScreen(
                             // once the picker is actually open — every
                             // earlier exit (failure, launch throw,
                             // cancellation) releases it here.
-                            scope.launch {
+                            viewModel.activeJob = scope.launch {
                                 try {
                                     // DB dump + JSON serialization off
                                     // the main thread.
@@ -411,18 +463,19 @@ fun AjustesScreen(
                                         null ->
                                             toast("Ya hay una operación en curso")
                                         is BackupManager.ExportResult.Success -> {
-                                            pendingExport = r.json
+                                            viewModel.pendingExport = r.json
                                             try {
                                                 exportLauncher.launch(
                                                     "spentia_backup.json"
                                                 )
+                                                exportAwaitingPicker = true
                                                 pickerGate.handOff(
                                                     op, PickerOpGate.Picker.EXPORT
                                                 )
                                             } catch (e: kotlinx.coroutines.CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                pendingExport = null
+                                                viewModel.pendingExport = null
                                                 toast("No se pudo abrir el selector")
                                             }
                                         }
@@ -435,6 +488,7 @@ fun AjustesScreen(
                                     toast("Error al exportar")
                                 } finally {
                                     pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
                             }
                         },
@@ -458,6 +512,7 @@ fun AjustesScreen(
                                         "application/octet-stream"
                                     )
                                 )
+                                importAwaitingPicker = true
                                 pickerGate.handOff(op, PickerOpGate.Picker.IMPORT)
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 pickerGate.release(op)
@@ -679,7 +734,7 @@ fun AjustesScreen(
                             // The busy gate stays held through the SAF
                             // picker — the exportLauncher callback
                             // releases it on write AND on cancel.
-                            scope.launch {
+                            viewModel.activeJob = scope.launch {
                                 try {
                                     when (val r = withContext(Dispatchers.Default) {
                                         viewModel.exportBackup()
@@ -692,11 +747,12 @@ fun AjustesScreen(
                                             }
                                             when (enc) {
                                                 is BackupCrypto.EncryptResult.Ok -> {
-                                                    pendingExport = enc.envelope
+                                                    viewModel.pendingExport = enc.envelope
                                                     try {
                                                         exportLauncher.launch(
                                                             "spentia_backup_cifrado.json"
                                                         )
+                                                        exportAwaitingPicker = true
                                                         pickerGate.handOff(
                                                             op,
                                                             PickerOpGate.Picker.EXPORT
@@ -704,7 +760,7 @@ fun AjustesScreen(
                                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                                         throw e
                                                     } catch (e: Exception) {
-                                                        pendingExport = null
+                                                        viewModel.pendingExport = null
                                                         toast(
                                                             "No se pudo abrir " +
                                                                 "el selector"
@@ -728,6 +784,7 @@ fun AjustesScreen(
                                 } finally {
                                     chars.fill('\u0000')
                                     pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
                             }
                         }
@@ -853,7 +910,7 @@ fun AjustesScreen(
                         if (json == null) {
                             pickerGate.settle(op)
                         } else {
-                            scope.launch {
+                            viewModel.activeJob = scope.launch {
                                 try {
                                     // Validator parse + restore off the main
                                     // thread — the file can be tens of MB.
@@ -878,6 +935,7 @@ fun AjustesScreen(
                                     refreshRecoveryStatus()
                                 } finally {
                                     pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
                             }
                         }
@@ -921,7 +979,7 @@ fun AjustesScreen(
                         if (json == null) {
                             pickerGate.settle(op)
                         } else {
-                            scope.launch {
+                            viewModel.activeJob = scope.launch {
                                 try {
                                     when (withContext(Dispatchers.Default) {
                                         viewModel.restoreBackup(json, confirmLegacy = true)
@@ -941,6 +999,7 @@ fun AjustesScreen(
                                     refreshRecoveryStatus()
                                 } finally {
                                     pickerGate.settle(op)
+                                    viewModel.activeJob = null
                                 }
                             }
                         }
@@ -976,7 +1035,7 @@ fun AjustesScreen(
                             return@TextButton
                         }
                         showUndoConfirm = false
-                        scope.launch {
+                        viewModel.activeJob = scope.launch {
                             try {
                                 when (withContext(Dispatchers.Default) {
                                     viewModel.undoRestore()
@@ -991,6 +1050,7 @@ fun AjustesScreen(
                                 refreshRecoveryStatus()
                             } finally {
                                 pickerGate.settle(op)
+                                viewModel.activeJob = null
                             }
                         }
                     }
@@ -1092,9 +1152,16 @@ private fun PackageRow(
  *                  launcher callback may finish the operation.
  * pickerOwner(p) - token of the operation waiting on picker p, or null
  *                  when the callback is stale (no such operation).
+ * resume(t)      - the picker callback claimed ownership back from the
+ *                  picker to its own worker phase.
  * settle(t)      - the current phase ended (result, error or
  *                  cancellation): releases unless handed to a picker.
- * release(t)     - the picker callback completed or was cancelled.
+ * release(t)     - the operation finished (write done, SAF cancel or
+ *                  failure).
+ * abandonIfOrphaned - frees an owner whose worker vanished (the
+ *                  composition hosting its coroutine was destroyed). A
+ *                  pending SAF picker is NOT orphaned — its callback
+ *                  may still arrive.
  *
  * Every mutator demands the current token: a stale or foreign token is
  * a no-op, so an old callback can never release a later operation.
@@ -1125,6 +1192,10 @@ internal class PickerOpGate {
     fun pickerOwner(target: Picker): Long? =
         owner.takeIf { picker == target }
 
+    fun resume(token: Long) {
+        if (token == owner) picker = null
+    }
+
     fun settle(token: Long) {
         if (token == owner && picker == null) clear()
     }
@@ -1133,9 +1204,26 @@ internal class PickerOpGate {
         if (token == owner) clear()
     }
 
+    fun abandonIfOrphaned(workerAlive: Boolean): Boolean {
+        if (owner == null || picker != null || workerAlive) return false
+        clear()
+        return true
+    }
+
     private fun clear() {
         owner = null
         picker = null
         busy = false
     }
+}
+
+/** What a SAF picker callback may do, decided from gate ownership plus
+ *  the saveable "picker was open" flag (which survives even process
+ *  death, unlike the gate and the pending payload). */
+internal enum class SafPickerOutcome { PROCEED, REPORT_LOST, IGNORE }
+
+internal fun safPickerOutcome(op: Long?, awaiting: Boolean): SafPickerOutcome = when {
+    op != null -> SafPickerOutcome.PROCEED
+    awaiting -> SafPickerOutcome.REPORT_LOST
+    else -> SafPickerOutcome.IGNORE
 }
