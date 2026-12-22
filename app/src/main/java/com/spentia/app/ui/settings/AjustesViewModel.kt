@@ -55,22 +55,29 @@ class AjustesViewModel @Inject constructor(
         // BAK-02b: the same pre-write hook stages the validated
         // recovery snapshot inside the destructive transaction — if it
         // cannot be persisted the restore is aborted and the current
-        // data is preserved. The staged file carries the target
-        // fingerprint and is promoted to the live slot ONLY on success:
-        // a failed or cancelled restore keeps the previous slot, and a
-        // crash between commit and promotion is reconciled on restart.
+        // data is preserved. The staged file carries the restore's
+        // durable op marker and is promoted to the live slot ONLY on
+        // success: a failed or cancelled restore keeps the previous
+        // slot, and a crash between commit and promotion is reconciled
+        // on restart.
         return InstallmentReminders.withRestoreLock {
             try {
+                // Resolve any staged snapshot a dead process left
+                // behind BEFORE this restore clears staging — under
+                // the same lock, so reconciliation can never race the
+                // restore it precedes.
+                RestoreRecovery.reconcileLocked(context, db)
                 val result = BackupManager.restore(db, json, confirmLegacy) {
                     InstallmentReminders.bumpGeneration(context) &&
-                        RestoreRecovery.capture(context, db, json)
+                        RestoreRecovery.capture(context, db)
                 }
                 // Promotion is the only path that makes the staged
-                // snapshot live. If it fails, promote() already dropped
-                // the stale slot and the pending file is kept so
-                // reconcile() can retry on a later run.
+                // snapshot live, and even then it verifies the commit
+                // marker — never file existence. If the move fails,
+                // promote() already dropped the stale slot and keeps
+                // the pending so reconcile() can retry on a later run.
                 if (result is BackupManager.RestoreResult.Success) {
-                    RestoreRecovery.promote(context)
+                    RestoreRecovery.promote(context, db)
                 } else {
                     RestoreRecovery.discardPending(context)
                 }

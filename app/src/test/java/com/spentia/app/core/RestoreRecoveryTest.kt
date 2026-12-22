@@ -93,6 +93,7 @@ class RestoreRecoveryTest {
         RestoreRecovery.exporter = { BackupManager.export(it) }
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
         RestoreRecovery.mover = RestoreRecovery.defaultMover
+        RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
     }
 
     @After
@@ -102,6 +103,7 @@ class RestoreRecoveryTest {
         RestoreRecovery.exporter = { BackupManager.export(it) }
         RestoreRecovery.fileWriter = RestoreRecovery.defaultFileWriter
         RestoreRecovery.mover = RestoreRecovery.defaultMover
+        RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
         AutoBackups.databaseProvider = { SpentIADatabase.get(it) }
         AutoBackups.exporter = { BackupManager.export(it) }
         AutoBackups.fileWriter = AutoBackups.defaultFileWriter
@@ -146,20 +148,21 @@ class RestoreRecoveryTest {
         (BackupManager.export(d) as BackupManager.ExportResult.Success).json
 
     /** The exact hook chain AjustesViewModel.restoreBackup installs:
-     * stage inside the transaction, promote only on success (a failed
-     * promote keeps the pending for reconcile), discard on failure or
-     * cancellation. */
+     * reconcile leftovers first, stage inside the transaction, promote
+     * only on success (a failed promote keeps the pending for
+     * reconcile), discard on failure or cancellation. */
     private suspend fun restoreWithCapture(
         json: String,
         confirmLegacy: Boolean = false
     ) = InstallmentReminders.withRestoreLock {
         try {
+            RestoreRecovery.reconcileLocked(ctx, db)
             val result = BackupManager.restore(db, json, confirmLegacy) {
                 InstallmentReminders.bumpGeneration(ctx) &&
-                    RestoreRecovery.capture(ctx, db, json)
+                    RestoreRecovery.capture(ctx, db)
             }
             if (result is RestoreResult.Success) {
-                RestoreRecovery.promote(ctx)
+                RestoreRecovery.promote(ctx, db)
             } else {
                 RestoreRecovery.discardPending(ctx)
             }
@@ -457,26 +460,35 @@ class RestoreRecoveryTest {
         assertEquals(before, snapshot())
     }
 
-    // ---------- crash-safety: staging, promotion, reconcile ----------
+    // ---------- crash-safety: marker staging, promotion, reconcile ----------
 
-    @Test
-    fun `commit then process death before promotion is reconciled`() = runBlocking {
-        seedA(); seedB()
-        val snapA = snapshot()
-        // Simulate the crash window: run the raw chain WITHOUT the
-        // post-commit promote — the transaction commits, the staged
-        // file stays unpromoted, the slot was never written.
-        val jsonB = exportJson(dbB)
-        val result = InstallmentReminders.withRestoreLock {
-            BackupManager.restore(db, jsonB) {
+    private fun pendingFiles() = recoveryDir.listFiles()
+        ?.filter { it.name.startsWith("pre_restore.") && it.name.endsWith(".pending") }
+        .orEmpty()
+
+    /** Runs the restore chain WITHOUT post-commit promotion — the
+     * commit marker lands durably, the staged file stays unpromoted:
+     * the exact state a process death between commit and promote()
+     * leaves behind. */
+    private suspend fun restoreWithoutPromotion(json: String) =
+        InstallmentReminders.withRestoreLock {
+            BackupManager.restore(db, json) {
                 InstallmentReminders.bumpGeneration(ctx) &&
-                    RestoreRecovery.capture(ctx, db, jsonB)
+                    RestoreRecovery.capture(ctx, db)
             }
         }
-        assertEquals(RestoreResult.Success, result)
+
+    @Test
+    fun `commit death then ordinary writes still recover via marker`() = runBlocking {
+        seedA(); seedB()
+        val snapA = snapshot()
+        assertEquals(RestoreResult.Success, restoreWithoutPromotion(exportJson(dbB)))
         assertTrue(!RestoreRecovery.status(ctx).available)
-        // Restart reconciliation: DB fingerprint proves the commit —
-        // the pending is promoted and undo recovers state A.
+        assertEquals(1, pendingFiles().size)
+        // Ordinary post-commit writes (startup jobs, user edits) must
+        // NOT invalidate the commit evidence: the op marker is a row
+        // committed with the restore, not a whole-DB fingerprint.
+        db.expenseDao().insert(expA2.copy(id = 90, merchant = "after crash"))
         RestoreRecovery.reconcile(ctx, db)
         assertTrue(RestoreRecovery.status(ctx).available)
         assertEquals(RestoreResult.Success, undo())
@@ -493,8 +505,9 @@ class RestoreRecoveryTest {
         RestoreRecovery.mover = { _, _ -> throw IOException("fs busy") }
         assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbC)))
         assertTrue(!RestoreRecovery.status(ctx).available)
-        // Retry on a later run with the move working again: the commit
-        // is proven by fingerprint and the correct slot is installed.
+        assertEquals(1, pendingFiles().size)
+        // Retry on a later run with the move working again: the marker
+        // proves the commit and the correct slot is installed.
         RestoreRecovery.mover = RestoreRecovery.defaultMover
         RestoreRecovery.reconcile(ctx, db)
         assertTrue(RestoreRecovery.status(ctx).available)
@@ -513,33 +526,93 @@ class RestoreRecoveryTest {
             "CREATE TRIGGER fail_restore BEFORE INSERT ON expenses " +
                 "BEGIN SELECT RAISE(ABORT, 'forced'); END"
         )
-        val jsonC = exportJson(dbC)
-        val result = InstallmentReminders.withRestoreLock {
-            BackupManager.restore(db, jsonC) {
-                InstallmentReminders.bumpGeneration(ctx) &&
-                    RestoreRecovery.capture(ctx, db, jsonC)
-            }
-        }
+        val result = restoreWithoutPromotion(exportJson(dbC))
         assertEquals(RestoreResult.Failed, result)
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_restore")
-        // Reconcile: DB fingerprint equals the STAGED snapshot, proving
-        // rollback — the pending is discarded and slot A survives.
+        assertEquals(1, pendingFiles().size)
+        // Reconcile: the op's marker rolled back with the transaction,
+        // so the pending is discarded and slot A survives untouched.
         RestoreRecovery.reconcile(ctx, db)
+        assertEquals(0, pendingFiles().size)
         assertTrue(RestoreRecovery.status(ctx).available)
         assertEquals(RestoreResult.Success, undo())
         assertEquals(snapA, snapshot())
     }
 
     @Test
-    fun `ambiguous post-commit state drops pending and stale slot`() = runBlocking {
+    fun `reconcile serializes with restore under the same lock`() = runBlocking {
+        seedA(); seedB()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        // A crash-left pending (its marker committed directly).
+        assertTrue(RestoreRecovery.capture(ctx, db))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val checked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        RestoreRecovery.markerPresent = { d, id ->
+            checked.complete(Unit)
+            RestoreRecovery.defaultMarkerPresent(d, id)
+        }
+        // Hold the restore lock; reconcile must not touch recovery
+        // state until it is released — no stale-observe/delete race.
+        val holder = async {
+            InstallmentReminders.withRestoreLock { gate.await() }
+        }
+        val rec = async { RestoreRecovery.reconcile(ctx, db) }
+        repeat(5) { kotlinx.coroutines.yield() }
+        assertTrue(!checked.isCompleted)
+        gate.complete(Unit)
+        holder.await(); rec.await()
+        assertTrue(checked.isCompleted)
+    }
+
+    @Test
+    fun `transient marker failure preserves pending and slot`() = runBlocking {
         seedA(); seedB(); seedC()
         assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
-        // Stage a pending, then change the DB so neither fingerprint
-        // matches — nothing provable, no undo may be offered.
-        RestoreRecovery.capture(ctx, db, exportJson(dbC))
-        db.expenseDao().insert(expA2.copy(id = 55, merchant = "unrelated"))
+        val slotJson = RestoreRecovery.read(ctx)
+        // Stage a committed pending (marker autocommits outside the
+        // restore transaction in this direct call).
+        assertTrue(RestoreRecovery.capture(ctx, db))
+        assertEquals(1, pendingFiles().size)
+        // A failing marker read is transient: nothing may be deleted —
+        // neither the pending nor the previously usable slot.
+        RestoreRecovery.markerPresent = { _, _ -> throw IOException("db busy") }
         RestoreRecovery.reconcile(ctx, db)
+        assertEquals(1, pendingFiles().size)
+        assertEquals(slotJson, RestoreRecovery.read(ctx))
+        // Once the read recovers, the commit is proven and promotion
+        // installs the snapshot for the committed op.
+        RestoreRecovery.markerPresent = RestoreRecovery.defaultMarkerPresent
+        RestoreRecovery.reconcile(ctx, db)
+        assertEquals(0, pendingFiles().size)
+        assertTrue(RestoreRecovery.status(ctx).available)
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapshot(dbB), snapshot())
+    }
+
+    @Test
+    fun `committed restore with corrupt staged snapshot drops both`() = runBlocking {
+        seedA(); seedB(); seedC()
+        assertEquals(RestoreResult.Success, restoreWithCapture(exportJson(dbB)))
+        assertTrue(RestoreRecovery.capture(ctx, db))
+        // The commit marker exists but the staged snapshot is corrupt:
+        // no undo may be offered — pending AND stale slot are dropped.
+        pendingFiles().single().writeText("""{"version":2}""")
+        RestoreRecovery.reconcile(ctx, db)
+        assertEquals(0, pendingFiles().size)
         assertTrue(!RestoreRecovery.status(ctx).available)
         assertEquals(null, RestoreRecovery.read(ctx))
+    }
+
+    @Test
+    fun `undo resolves an interrupted promotion itself`() = runBlocking {
+        seedA(); seedB()
+        val snapA = snapshot()
+        assertEquals(RestoreResult.Success, restoreWithoutPromotion(exportJson(dbB)))
+        assertTrue(!RestoreRecovery.status(ctx).available)
+        // The explicit undo action reconciles first: it promotes the
+        // committed snapshot, then restores it through the same path.
+        assertEquals(RestoreResult.Success, undo())
+        assertEquals(snapA, snapshot())
+        assertTrue(!RestoreRecovery.status(ctx).available)
     }
 }

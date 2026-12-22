@@ -1,15 +1,15 @@
 package com.spentia.app.core
 
 import android.content.Context
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.spentia.app.data.local.SpentIADatabase
-import com.spentia.app.data.local.entity.ExpenseType
-import com.spentia.app.data.money.FxDates
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.BackupValidator
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 /**
  * BAK-02b — pre-restore recovery snapshot and undo.
@@ -21,23 +21,35 @@ import java.nio.file.StandardCopyOption
  * rows that transaction is about to replace, so no concurrent write
  * can slip between snapshot and replacement.
  *
- * Crash-safe staging: the staged file is named
- * `pre_restore.<targetFingerprint>.pending`, where the tag is the
- * canonical fingerprint of the incoming backup as restored. That
- * binds the pending file to its restore's COMMIT without any DB
- * schema change:
- * - A rolled-back restore leaves the DB equal to the staged snapshot
- *   (fingerprint match) — safe to discard the pending file.
- * - A committed restore leaves the DB equal to the tagged target —
- *   the pending file may be promoted to the live slot, even after a
- *   process died between commit and promotion ([reconcile]).
- * - Anything else is unverifiable: the pending is dropped and the
- *   (potentially stale) slot is removed rather than offered as an
- *   undo for a restore it may not belong to.
+ * Crash-safe staging — durable commit evidence: the staged file is
+ * named `pre_restore.<opId>.pending` and [capture] inserts `opId`
+ * into the support table `spentia_restore_ops` inside the SAME
+ * destructive transaction that replaces the data. Marker presence is
+ * therefore exact commit evidence, independent of later writes:
+ * - Marker present -> the restore committed -> the pending may be
+ *   promoted to the live slot, even after a process died between
+ *   commit and promotion ([reconcile]).
+ * - Marker absent -> the transaction rolled back -> the pending is
+ *   discarded and the previous (still correct) slot is kept.
+ * - The marker cannot be invalidated by ordinary post-commit writes
+ *   (startup jobs, user edits): it is a separate row that outlives
+ *   them. It is also invisible to exports — `spentia_restore_ops` is
+ *   not a Room entity, so backups never contain it and restores never
+ *   wipe it.
+ * - An undecidable state (failed marker read, corrupt DB access) is
+ *   transient: NOTHING is deleted — the pending and the slot survive
+ *   for the next reconcile.
+ *
+ * Concurrency: every recovery-file mutation runs under
+ * [InstallmentReminders.withRestoreLock]. Callers that already hold
+ * the lock (undo, the restore path before staging) use
+ * [reconcileLocked]; [reconcile] acquires it — the mutex is not
+ * reentrant, so the two entry points never nest.
  *
  * Safety properties:
  * - Exactly one recovery slot. Promotion is an explicit post-success
- *   step — never driven by pending-file existence alone.
+ *   step verified against the marker — never driven by pending-file
+ *   existence alone.
  * - The undo action never writes the slot: it is consumed only AFTER
  *   a successful undo restore, so failures and cancellations keep
  *   recovery available.
@@ -45,9 +57,9 @@ import java.nio.file.StandardCopyOption
  *   retention can never prune it; `backup_rules.xml` /
  *   `data_extraction_rules.xml` exclude `recovery/` from cloud backup
  *   (device-to-device transfer allowed, like the automatic backups).
- * - Nothing is restored automatically: [reconcile] only moves files;
- *   the slot is only read through the explicit, confirmed "Deshacer
- *   restauración" action.
+ * - Nothing is restored automatically: [reconcile] only moves or
+ *   deletes files; the slot is only read through the explicit,
+ *   confirmed "Deshacer restauración" action.
  * - No financial content is ever logged — the snapshot is opaque JSON
  *   handled like the manual export.
  */
@@ -57,6 +69,7 @@ object RestoreRecovery {
     private const val FILE_NAME = "pre_restore.json"
     private const val PENDING_PREFIX = "pre_restore."
     private const val PENDING_SUFFIX = ".pending"
+    private const val OPS_TABLE = "spentia_restore_ops"
 
     /** Injectable export — tests simulate an incompatible snapshot. */
     internal var exporter: suspend (SpentIADatabase) -> BackupManager.ExportResult =
@@ -86,6 +99,17 @@ object RestoreRecovery {
     }
     internal val defaultMover: (File, File) -> Unit = mover
 
+    /** Injectable commit-evidence check — tests simulate transient
+     * read failures. True means the op's marker row exists, i.e. the
+     * transaction that staged it COMMITTED. */
+    internal var markerPresent: (SpentIADatabase, String) -> Boolean = { db, opId ->
+        db.openHelper.writableDatabase.compileStatement(
+            "SELECT COUNT(*) FROM $OPS_TABLE WHERE op_id = ?"
+        ).use { it.bindString(1, opId); it.simpleQueryForLong() > 0 }
+    }
+    internal val defaultMarkerPresent: (SpentIADatabase, String) -> Boolean =
+        markerPresent
+
     /** Snapshot of what the Settings screen shows. */
     data class Status(val available: Boolean, val createdMs: Long)
 
@@ -104,17 +128,15 @@ object RestoreRecovery {
 
     /**
      * Exports the current database and stages it as
-     * `pre_restore.<targetFp>.pending` (atomic write), where the tag
-     * is the fingerprint of the incoming backup as it will exist once
-     * restored. Returns false on an incompatible export, an
-     * unparseable incoming file or any storage failure — callers must
+     * `pre_restore.<opId>.pending` (atomic write). `opId` is inserted
+     * into `spentia_restore_ops` — which MUST run inside the restore's
+     * destructive transaction so the marker commits or rolls back
+     * together with the data replacement. Returns false on an
+     * incompatible export or any storage/DB failure — callers must
      * then ABORT the restore. Cancellation is never swallowed: it
      * propagates like any worker cancellation.
-     *
-     * Must be called INSIDE the restore's destructive transaction so
-     * the staged snapshot matches the exact rows being replaced.
      */
-    suspend fun capture(context: Context, db: SpentIADatabase, incomingJson: String): Boolean {
+    suspend fun capture(context: Context, db: SpentIADatabase): Boolean {
         val export = try {
             exporter(db)
         } catch (e: CancellationException) {
@@ -123,11 +145,14 @@ object RestoreRecovery {
             return false
         }
         if (export !is BackupManager.ExportResult.Success) return false
-        val target = expectedFingerprint(incomingJson) ?: return false
+        val opId = UUID.randomUUID().toString()
         return try {
+            val acc = db.openHelper.writableDatabase
+            ensureOpsTable(acc)
+            acc.execSQL("INSERT INTO $OPS_TABLE(op_id) VALUES(?)", arrayOf(opId))
             dir(context).mkdirs()
             listPending(context).forEach { it.delete() }
-            fileWriter(pendingFile(context, target), export.json)
+            fileWriter(pendingFile(context, opId), export.json)
             true
         } catch (e: CancellationException) {
             throw e
@@ -138,15 +163,40 @@ object RestoreRecovery {
 
     /**
      * Promotes the staged snapshot to the live slot (atomic replace).
-     * Call ONLY after the restore transaction reports success — never
-     * on staging-file existence. If the move fails the stale slot is
-     * removed rather than offered as an undo for a restore it does not
-     * belong to; the pending file stays so [reconcile] can retry.
-     * Returns false when promotion could not complete.
+     * Call ONLY after the restore transaction reports success — and
+     * even then the pending is promoted only when its marker proves
+     * the commit; existence alone is never enough. On move failure the
+     * stale slot is dropped (never offered as the undo for a restore
+     * it does not belong to) and the pending is kept so [reconcile]
+     * can retry. A pending whose marker is absent (rolled-back
+     * restore) is discarded. Returns false when a committed pending
+     * could not be promoted yet.
      */
-    fun promote(context: Context): Boolean {
-        val pending = listPending(context).singleOrNull() ?: return true
-        return promoteFile(context, pending)
+    suspend fun promote(context: Context, db: SpentIADatabase): Boolean {
+        val pendings = listPending(context)
+        if (pendings.isEmpty()) return true
+        var ok = true
+        for (p in pendings) {
+            val opId = tagOf(p) ?: continue
+            val committed = try {
+                markerPresent(db, opId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ok = false // transient — keep the pending for reconcile
+                continue
+            }
+            if (!committed) {
+                p.delete()
+                continue
+            }
+            if (promoteFile(context, p)) {
+                deleteMarker(db, opId)
+            } else {
+                ok = false
+            }
+        }
+        return ok
     }
 
     /** Drops staged-but-unpromoted snapshots (failed/cancelled
@@ -159,58 +209,101 @@ object RestoreRecovery {
     }
 
     /**
-     * Startup/retry reconciliation: resolves any staged snapshot left
-     * by a process that died between the restore commit and promotion.
-     * NEVER restores data — it only moves or deletes files:
-     * - DB fingerprint == pending tag && != snapshot fingerprint → the
-     *   restore committed → promote (this is proof, not existence).
-     * - DB fingerprint == snapshot fingerprint → the restore rolled
-     *   back → discard pending, keep the previous (still correct) slot.
-     * - Anything else (ambiguous state, corrupt pending) → discard the
-     *   pending and drop the slot: an unverifiable undo is worse than
-     *   none.
-     * - DB fingerprint uncomputable → drop the stale slot but keep the
-     *   pending for a later reconcile.
+     * Startup reconciliation under [InstallmentReminders.withRestoreLock]:
+     * resolves staged snapshots left by a process that died between
+     * the restore commit and promotion. NEVER restores data — it only
+     * moves or deletes files. Transient failures (DB unreadable,
+     * marker query failing) abort the pass and preserve EVERYTHING;
+     * cancellation propagates.
      */
-    suspend fun reconcile(context: Context, db: SpentIADatabase) {
+    suspend fun reconcile(context: Context, db: SpentIADatabase) =
+        InstallmentReminders.withRestoreLock { reconcileLocked(context, db) }
+
+    /**
+     * [reconcile] without the lock — callers MUST already hold
+     * [InstallmentReminders.withRestoreLock] (the mutex is not
+     * reentrant). Per pending:
+     * - marker present -> restore committed -> validate the snapshot
+     *   and promote it (a corrupt staged file drops pending AND slot:
+     *   no undo may be offered for a restore it cannot prove).
+     * - marker absent -> restore rolled back -> discard pending, keep
+     *   the previous still-valid slot.
+     * - marker check fails -> transient: stop the pass, keep pending
+     *   and slot untouched.
+     * Orphan markers (committed op whose pending is gone) are pruned
+     * best-effort so the table stays bounded.
+     */
+    suspend fun reconcileLocked(context: Context, db: SpentIADatabase) {
         val pendings = listPending(context)
-        if (pendings.isEmpty()) return
-        val dbFp = currentFingerprint(db)
-        pendings.forEach { p ->
-            val tag = p.name
-                .removePrefix(PENDING_PREFIX).removeSuffix(PENDING_SUFFIX)
-            val snapFp = fingerprintOfJson(
-                runCatching { p.readText() }.getOrNull()
-            )
-            when {
-                dbFp != null && snapFp != null && dbFp == tag && dbFp != snapFp ->
-                    promoteFile(context, p)
-                dbFp == null -> file(context).delete()
-                snapFp != null && dbFp == snapFp -> p.delete()
-                else -> {
-                    p.delete()
-                    file(context).delete()
-                }
+        val acc = db.openHelper.writableDatabase
+        // A rolled-back first restore can leave pendings while the
+        // table itself was rolled away — create it idempotently so the
+        // marker query is always decidable.
+        try {
+            ensureOpsTable(acc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return // transient — keep pending and slot for the next pass
+        }
+        val pendingIds = pendings.mapNotNull(::tagOf).toSet()
+        for (p in pendings) {
+            val opId = tagOf(p)
+            if (opId == null) {
+                p.delete()
+                continue
             }
+            val committed = try {
+                markerPresent(db, opId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return // transient — keep pending and slot untouched
+            }
+            if (!committed) {
+                // Rolled back: the previous slot is still the correct undo.
+                p.delete()
+                continue
+            }
+            val usable = runCatching { p.readText() }.getOrNull()
+                ?.let { BackupValidator.parse(it) is BackupValidator.Result.Ok } == true
+            if (!usable) {
+                // Committed restore but unusable snapshot: drop both —
+                // a stale slot must not masquerade as this restore's undo.
+                p.delete()
+                file(context).delete()
+                deleteMarker(acc, opId)
+                continue
+            }
+            if (promoteFile(context, p)) deleteMarker(acc, opId)
+        }
+        // Orphan markers: committed ops whose pending is gone.
+        try {
+            val c = acc.query("SELECT op_id FROM $OPS_TABLE")
+            val ids = mutableListOf<String>()
+            c.use { while (it.moveToNext()) ids.add(it.getString(0)) }
+            ids.filter { it !in pendingIds }.forEach { deleteMarker(acc, it) }
+        } catch (e: Exception) {
+            // best-effort housekeeping only
         }
     }
 
     /**
-     * Undo: reconciles any leftover staging (extra safety — a crash
-     * mid-undo is impossible here but harmless to cover), then restores
-     * the slot through the same validated path — the file is
-     * re-validated, then all tables are replaced in one transaction
-     * under the usual generation invalidation. The slot is
-     * deliberately NOT recaptured: the state being undone must never
-     * overwrite the recovery snapshot. The slot is consumed only after
-     * the restore reports success; any failure (invalid file,
-     * rolled-back transaction) or cancellation keeps it available.
+     * Undo: reconciles any leftover staging (a crash between commit
+     * and promotion is resolved here too), then restores the slot
+     * through the same validated path — the file is re-validated, then
+     * all tables are replaced in one transaction under the usual
+     * generation invalidation. The slot is deliberately NOT
+     * recaptured: the state being undone must never overwrite the
+     * recovery snapshot. The slot is consumed only after the restore
+     * reports success; any failure (invalid file, rolled-back
+     * transaction) or cancellation keeps it available.
      *
      * Callers MUST hold [InstallmentReminders.withRestoreLock] — the
      * generation bump requires it, exactly like a regular restore.
      */
     suspend fun undo(context: Context, db: SpentIADatabase): BackupManager.RestoreResult {
-        reconcile(context, db)
+        reconcileLocked(context, db)
         val json = read(context) ?: return BackupManager.RestoreResult.Failed
         val result = BackupManager.restore(db, json) {
             InstallmentReminders.bumpGeneration(context)
@@ -237,41 +330,21 @@ object RestoreRecovery {
 
     // ---------- internals ----------
 
-    /** Canonical fingerprint of the DB as it would exist AFTER
-     * restoring [json] — same normalization restore applies (default
-     * type, frozen fxDate, current format version, missing tables as
-     * empty lists). */
-    internal fun expectedFingerprint(json: String): String? {
-        val parsed = (BackupValidator.parse(json) as? BackupValidator.Result.Ok)?.data
-            ?: return null
-        val normalized = parsed.copy(
-            version = BackupManager.VERSION,
-            categories = parsed.categories.orEmpty(),
-            rules = parsed.rules.orEmpty(),
-            expenses = parsed.expenses.orEmpty().map {
-                it.copy(
-                    type = it.type ?: ExpenseType.EXPENSE,
-                    fxDate = it.fxDate ?: FxDates.fxDateOf(it.timestamp)
-                )
-            },
-            trips = parsed.trips.orEmpty(),
-            installments = parsed.installments.orEmpty(),
-            fxRates = parsed.fxRates.orEmpty()
+    private fun ensureOpsTable(acc: SupportSQLiteDatabase) =
+        acc.execSQL(
+            "CREATE TABLE IF NOT EXISTS $OPS_TABLE(op_id TEXT PRIMARY KEY)"
         )
-        return AutoBackups.fingerprint(normalized)
-    }
 
-    private fun fingerprintOfJson(json: String?): String? {
-        val data = (json?.let { BackupValidator.parse(it) }
-            as? BackupValidator.Result.Ok)?.data ?: return null
-        return AutoBackups.fingerprint(data)
-    }
+    private fun deleteMarker(db: SpentIADatabase, opId: String) =
+        deleteMarker(db.openHelper.writableDatabase, opId)
 
-    private suspend fun currentFingerprint(db: SpentIADatabase): String? =
-        when (val e = try { exporter(db) } catch (x: Exception) { null }) {
-            is BackupManager.ExportResult.Success -> fingerprintOfJson(e.json)
-            else -> null
+    private fun deleteMarker(acc: SupportSQLiteDatabase, opId: String) {
+        try {
+            acc.execSQL("DELETE FROM $OPS_TABLE WHERE op_id = ?", arrayOf(opId))
+        } catch (e: Exception) {
+            // orphan markers are pruned by the next reconcile pass
         }
+    }
 
     /** Moves [pending] into the live slot; on move failure drops the
      * stale slot so it can never be offered as the undo for this
@@ -282,10 +355,16 @@ object RestoreRecovery {
             mover(pending, slot)
             true
         } catch (e: Exception) {
-            file(context).delete()
+            slot.delete()
             false
         }
     }
+
+    private fun tagOf(pending: File): String? =
+        pending.name
+            .takeIf { it.startsWith(PENDING_PREFIX) && it.endsWith(PENDING_SUFFIX) }
+            ?.removePrefix(PENDING_PREFIX)?.removeSuffix(PENDING_SUFFIX)
+            ?.takeIf { it.isNotBlank() }
 
     private fun dir(context: Context): File = File(context.filesDir, DIR_NAME)
 
