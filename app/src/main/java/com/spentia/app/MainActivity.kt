@@ -326,7 +326,15 @@ fun SpentIARoot(
                 )
             }
             composable(Screen.Ajustes.route) {
-                AjustesScreen(onBack = { navController.popBackStack() })
+                AjustesScreen(
+                    onBack = { navController.popBackStack() },
+                    onCsvImport = { navController.navigate(Screen.CsvImport.route) }
+                )
+            }
+            composable(Screen.CsvImport.route) {
+                com.spentia.app.ui.csvimport.CsvImportScreen(
+                    onBack = { navController.popBackStack() }
+                )
             }
         }
     }

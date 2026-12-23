@@ -8,4 +8,5 @@ sealed class Screen(val route: String, val label: String) {
     data object Trips : Screen("trips", "Viajes")
     data object Annual : Screen("annual", "Resumen anual")
     data object Ajustes : Screen("ajustes", "Ajustes")
+    data object CsvImport : Screen("csvImport", "Importar CSV")
 }

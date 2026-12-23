@@ -1,0 +1,210 @@
+package com.spentia.app.ui.csvimport
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.spentia.app.core.TrCsvImport
+import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ExpenseEntity
+import com.spentia.app.data.parser.TrCsvParser
+import com.spentia.app.data.repository.BackupManager
+import com.spentia.app.data.repository.FxRateRepository
+import com.spentia.app.data.repository.SettingsRepository
+import com.spentia.app.widget.SpentIAWidget
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * CSV-01: review-import flow state. The whole lifecycle lives in this
+ * screen: SAF pick → bounded read → parse → analyze → review →
+ * transacted commit. The CSV and the parsed batch stay in memory only
+ * (never persisted, logged or copied to Bundle/SavedStateHandle).
+ */
+@HiltViewModel
+class CsvImportViewModel @Inject constructor(
+    private val db: SpentIADatabase,
+    @ApplicationContext private val context: Context,
+    private val settings: SettingsRepository,
+    private val fxRates: FxRateRepository
+) : ViewModel() {
+
+    enum class Stage { IDLE, READING, REVIEW, IMPORTING, DONE }
+
+    /** One reviewable row: parser row + classification + user choice. */
+    data class UiRow(
+        val row: TrCsvParser.Row,
+        val bucket: TrCsvImport.Bucket,
+        val type: String?,
+        val categoryId: Long?,
+        val selected: Boolean,
+        val matched: ExpenseEntity?,
+        val reason: String?,
+        val suggestedCategoryId: Long?
+    )
+
+    var stage by mutableStateOf(Stage.IDLE); private set
+    var rows by mutableStateOf<List<UiRow>>(emptyList()); private set
+    var rejected by mutableStateOf<List<TrCsvParser.RejectedRow>>(emptyList())
+        private set
+    var unknownColumns by mutableStateOf<List<String>>(emptyList()); private set
+    var fileRange by mutableStateOf<Pair<String, String>?>(null); private set
+    var categories by mutableStateOf<List<CategoryEntity>>(emptyList())
+        private set
+    var summary by mutableStateOf<TrCsvImport.Summary?>(null); private set
+    var busy by mutableStateOf(false); private set
+    var pickerOpen by mutableStateOf(false); private set
+
+    fun launchPicker() {
+        pickerOpen = true
+        stage = Stage.READING
+    }
+
+    fun onPicked(uri: Uri?) {
+        pickerOpen = false
+        if (uri == null) {
+            if (stage == Stage.READING) stage = Stage.IDLE
+            return
+        }
+        stage = Stage.READING
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = TrCsvParser.readBounded(
+                context.contentResolver.openInputStream(uri)
+            )
+            val outcome = when {
+                bytes == null -> TrCsvParser.Outcome.Invalid(
+                    "archivo ilegible o demasiado grande"
+                )
+                else -> TrCsvParser.decode(bytes)?.let { TrCsvParser.parse(it) }
+                    ?: TrCsvParser.Outcome.Invalid("codificación no reconocida")
+            }
+            when (outcome) {
+                is TrCsvParser.Outcome.Invalid -> {
+                    message = outcome.reason
+                    stage = Stage.IDLE
+                }
+                is TrCsvParser.Outcome.Ok -> {
+                    val batch = outcome.batch
+                    val window = TrCsvImport.windowFor(batch)
+                    val existing = if (window != null) {
+                        db.expenseDao().getBetween(window.first, window.second)
+                    } else emptyList()
+                    val analysed = TrCsvImport.analyze(
+                        batch, existing, db.merchantRuleDao().getEnabled()
+                    )
+                    categories = db.categoryDao().getAll()
+                    rejected = batch.rejected
+                    unknownColumns = batch.unknownColumns
+                    fileRange = batch.minDate?.let { it to batch.maxDate!! }
+                    rows = analysed.map {
+                        UiRow(
+                            it.row, it.bucket, it.type, it.categoryId,
+                            it.selected, it.matched, it.reason,
+                            it.suggestedCategoryId
+                        )
+                    }
+                    stage = Stage.REVIEW
+                }
+            }
+        }
+    }
+
+    private fun update(i: Int, f: (UiRow) -> UiRow) {
+        rows = rows.toMutableList().also { it[i] = f(it[i]) }
+    }
+
+    /** Toggle import of a decidable row (NEW / duplicates forced). */
+    fun toggle(i: Int) = update(i) { r ->
+        when (r.bucket) {
+            TrCsvImport.Bucket.NEW, TrCsvImport.Bucket.DUP_EXACT,
+            TrCsvImport.Bucket.DUP_POSSIBLE -> r.copy(selected = !r.selected)
+            else -> r
+        }
+    }
+
+    /** Explicit type choice — required for NEEDS_TYPE and for
+     *  reactivating an EXCLUDED row. */
+    fun setType(i: Int, type: String) = update(i) { r ->
+        when (r.bucket) {
+            TrCsvImport.Bucket.NEEDS_TYPE, TrCsvImport.Bucket.EXCLUDED,
+            TrCsvImport.Bucket.DUP_EXACT, TrCsvImport.Bucket.DUP_POSSIBLE,
+            TrCsvImport.Bucket.NEW ->
+                r.copy(type = type, selected = true)
+            else -> r
+        }
+    }
+
+    fun setCategory(i: Int, categoryId: Long?) = update(i) { r ->
+        r.copy(categoryId = categoryId)
+    }
+
+    val selectedCount: Int get() = rows.count { it.selected }
+
+    /** Transacted commit under the exclusive operation gate: a
+     *  concurrent backup/restore is refused, never interleaved. */
+    fun confirm() {
+        if (busy) return
+        val selections = rows.filter { it.selected && it.type != null }
+            .map { TrCsvImport.Selection(it.row, it.type!!, it.categoryId) }
+        if (selections.isEmpty()) { message = "Nada seleccionado"; return }
+        busy = true
+        stage = Stage.IMPORTING
+        viewModelScope.launch {
+            val done = withContext(Dispatchers.IO) {
+                BackupManager.exclusiveOp {
+                    val inserted = TrCsvImport.commit(db, selections)
+                    TrCsvImport.reevaluateBudgets(
+                        context, db, settings, fxRates, inserted
+                    )
+                    inserted.size
+                }
+            }
+            busy = false
+            if (done == null) {
+                message = "Ya hay una operación en curso"
+                stage = Stage.REVIEW
+            } else {
+                SpentIAWidget.updateAll(context)
+                summary = TrCsvImport.Summary(
+                    imported = done,
+                    alreadyImported =
+                        rows.count { it.bucket == TrCsvImport.Bucket.ALREADY_IMPORTED },
+                    dupSkipped = rows.count {
+                        it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
+                            it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE
+                    } - rows.count {
+                        it.selected && (
+                            it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
+                                it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE)
+                    },
+                    excluded = rows.count {
+                        it.bucket == TrCsvImport.Bucket.EXCLUDED && !it.selected
+                    },
+                    unparsed = rows.count {
+                        it.bucket == TrCsvImport.Bucket.UNPARSED
+                    } + rejected.size,
+                    unparsedReasons = rows.filter {
+                        it.bucket == TrCsvImport.Bucket.UNPARSED
+                    }.mapNotNull { it.reason } +
+                        rejected.map { "línea ${it.lineNo}: ${it.reason}" }
+                )
+                stage = Stage.DONE
+            }
+        }
+    }
+
+    fun back() {
+        if (!busy && stage != Stage.IMPORTING) stage = Stage.IDLE
+    }
+
+    var message by mutableStateOf<String?>(null)
+    fun consumeMessage() { message = null }
+}

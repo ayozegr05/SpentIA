@@ -112,4 +112,11 @@ interface ExpenseDao {
 
     @Query("SELECT * FROM expenses WHERE timestamp >= :since AND sourcePackage != :excludePkg")
     suspend fun findRecentFromOtherSources(since: Long, excludePkg: String): List<ExpenseEntity>
+
+    /** CSV-01: stable source identity for idempotent reimports. */
+    @Query(
+        "SELECT * FROM expenses WHERE sourcePackage = :pkg " +
+            "AND externalId = :externalId LIMIT 1"
+    )
+    suspend fun findByExternalId(pkg: String, externalId: String): ExpenseEntity?
 }

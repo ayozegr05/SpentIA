@@ -55,7 +55,29 @@ data class ExpenseEntity(
      * once at restore); the converter falls back to deriving it from
      * [timestamp] so reads never block.
      */
-    val fxDate: String? = null
+    val fxDate: String? = null,
+    /**
+     * Original charge amount in [originalCurrency], signed cents
+     * (CSV-01): a Trade Republic international card charge stores the
+     * merchant's currency amount here (e.g. -2.99 USD → -299) while
+     * [amountCents] keeps the EUR amount actually posted to the
+     * account. Context only — totals and conversion ALWAYS use
+     * [amountCents]/[currency]; this value is never summed or
+     * converted again. NULL when the source reported no original
+     * amount.
+     */
+    val originalAmountCents: Long? = null,
+    /** ISO code of [originalAmountCents]' currency; NULL together. */
+    val originalCurrency: String? = null,
+    /**
+     * Stable identifier assigned by the import source (CSV-01): the
+     * CSV `transaction_id` for Trade Republic rows. Together with
+     * [sourcePackage] it makes reimporting the same file idempotent —
+     * an already-imported row is recognised without depending on
+     * amount/date text matching. NULL on rows from notifications,
+     * manual entry, tickets or restores of older backups.
+     */
+    val externalId: String? = null
 )
 
 object ExpenseType {

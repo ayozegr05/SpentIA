@@ -128,6 +128,29 @@ class BackupManagerTest {
     }
 
     @Test
+    fun `CSV-01 provenance and original-amount fields round-trip`() = runBlocking {
+        seed()
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 259, currency = "EUR", merchant = "APPSMKT* X",
+                categoryId = 1, sourcePackage = "traderepublic-csv",
+                rawText = "desc", timestamp = 1_700_300_000_000L,
+                type = "EXPENSE", seenSources = "traderepublic-csv",
+                fxDate = "2023-11-20",
+                originalAmountCents = -299, originalCurrency = "USD",
+                externalId = "tx-abc"
+            )
+        )
+        val json = exportJson()
+        assertTrue(json.contains("\"externalId\":\"tx-abc\""))
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
+        db.expenseDao().getAll().first { it.externalId == "tx-abc" }.let {
+            assertEquals(-299L, it.originalAmountCents)
+            assertEquals("USD", it.originalCurrency)
+        }
+    }
+
+    @Test
     fun `export contains all six arrays and format version 4`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject

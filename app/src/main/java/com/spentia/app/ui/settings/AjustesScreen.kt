@@ -68,6 +68,7 @@ import java.util.Locale
 @Composable
 fun AjustesScreen(
     onBack: () -> Unit,
+    onCsvImport: () -> Unit = {},
     viewModel: AjustesViewModel = hiltViewModel()
 ) {
     val packages by viewModel.packages.collectAsState()
@@ -533,6 +534,16 @@ fun AjustesScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Exportar copia cifrada")
+                }
+                // CSV-01: importación revisable de movimientos de
+                // Trade Republic — la revisión vive en su propia
+                // pantalla (picker, análisis y commit transaccional).
+                OutlinedButton(
+                    onClick = onCsvImport,
+                    enabled = !opInFlight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Importar CSV de Trade Republic")
                 }
                 if (pickerGate.busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
