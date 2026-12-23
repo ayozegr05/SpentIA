@@ -145,7 +145,7 @@ object TrCsvImport {
         return batch.rows.map { row ->
             val suggestedCat = suggestCategory(row, rules)
             when {
-                row.transactionId != null && row.transactionId in importedIds ->
+                row.transactionId in importedIds ->
                     Candidate(row, Bucket.ALREADY_IMPORTED, null, null, false,
                         null, "ya importado (transaction_id)", suggestedCat)
 
@@ -279,7 +279,9 @@ object TrCsvImport {
         val recurring = TripLinker.recurringMerchants(db)
         selections.mapNotNull { sel ->
             val row = sel.row
-            val id = row.transactionId ?: return@mapNotNull null
+            // Non-null by parser contract — a row without an id was
+            // rejected before it could become a Selection.
+            val id = row.transactionId
             // Re-check identity inside the transaction: an import
             // committed since the review was analysed makes this a no-op.
             if (db.expenseDao().findByExternalId(SOURCE_PACKAGE, id) != null) {

@@ -21,9 +21,13 @@ import java.time.ZoneId
  * comma-separated, every field quoted, UTF-8, dot decimals, six
  * fraction digits on `amount`, ISO-8601 `date` + `datetime` UTC and a
  * UUID `transaction_id` unique per row. Unknown columns are tolerated
- * and REPORTED; rows missing required fields or carrying
- * non-representable amounts are rejected individually — the batch
- * keeps going instead of failing the whole file.
+ * and REPORTED; rows missing required fields — `transaction_id`
+ * included, since source identity depends on it — or carrying
+ * non-representable amounts are rejected individually and reported;
+ * a second row reusing an id already seen in the same file is
+ * rejected too. The batch keeps going instead of failing the whole
+ * file — except when a REQUIRED COLUMN is absent entirely, which
+ * invalidates the file (idempotent reimport could not be honoured).
  *
  * `amount`/`currency` is the amount actually posted to the account
  * (EUR in the observed file); `original_amount`/`original_currency`
@@ -64,7 +68,10 @@ object TrCsvParser {
         val feeCents: Long?,
         val taxCents: Long?,
         val description: String?,
-        val transactionId: String?
+        /** Source identity — always present: rows lacking it are
+         *  rejected at parse time, so a selectable review row can
+         *  never reach commit without an id. */
+        val transactionId: String
     )
 
     /** A row that could not be interpreted; line is 1-based. */
@@ -214,7 +221,7 @@ object TrCsvParser {
 
         val headers = records.first().second.map { it.trim() }
         val index = headers.mapIndexed { i, h -> h to i }.toMap()
-        val required = listOf("date", "type", "amount", "currency")
+        val required = listOf("date", "type", "amount", "currency", "transaction_id")
         val missing = required.filter { it !in index }
         if (missing.isNotEmpty()) {
             return Outcome.Invalid("columnas requeridas ausentes: ${missing.joinToString()}")
@@ -226,6 +233,7 @@ object TrCsvParser {
 
         val rows = mutableListOf<Row>()
         val rejected = mutableListOf<RejectedRow>()
+        val seenIds = mutableSetOf<String>()
         records.drop(1).forEach { (lineNo, fields) ->
             if (fields.size == 1 && fields[0].isBlank()) return@forEach
             when {
@@ -240,6 +248,7 @@ object TrCsvParser {
                     val type = cell(fields, "type").uppercase()
                     val amount = signedCents(cell(fields, "amount"))
                     val currency = cell(fields, "currency").uppercase()
+                    val txId = cell(fields, "transaction_id")
                     val dateOk = runCatching { LocalDate.parse(date) }.isSuccess
                     when {
                         !dateOk ->
@@ -252,6 +261,12 @@ object TrCsvParser {
                             )
                         !currency.matches(Regex("[A-Z]{3}")) ->
                             rejected += RejectedRow(lineNo, "moneda inválida: '$currency'")
+                        txId.isBlank() ->
+                            rejected += RejectedRow(lineNo, "transaction_id ausente")
+                        !seenIds.add(txId) ->
+                            rejected += RejectedRow(
+                                lineNo, "transaction_id duplicado en el archivo"
+                            )
                         else -> {
                             val ts = timestampOf(
                                 cell(fields, "datetime"), date
@@ -279,8 +294,7 @@ object TrCsvParser {
                                 feeCents = signedCents(cell(fields, "fee")),
                                 taxCents = signedCents(cell(fields, "tax")),
                                 description = cell(fields, "description").ifBlank { null },
-                                transactionId =
-                                    cell(fields, "transaction_id").ifBlank { null }
+                                transactionId = txId
                             )
                         }
                     }

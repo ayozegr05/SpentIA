@@ -19,6 +19,7 @@ import com.spentia.app.widget.SpentIAWidget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +64,21 @@ class CsvImportViewModel @Inject constructor(
     var busy by mutableStateOf(false); private set
     var pickerOpen by mutableStateOf(false); private set
 
+    /** Test seam: the transacted batch write. Production behaviour is
+     *  [TrCsvImport.commit] — substituted in unit tests to force
+     *  failure/cancellation paths. */
+    internal var commitFn:
+        suspend (List<TrCsvImport.Selection>) -> List<ExpenseEntity> =
+        { TrCsvImport.commit(db, it) }
+
+    /** Test seam: post-commit housekeeping (widget refresh + budget
+     *  reevaluation). A failure here is NOT an import failure — the
+     *  batch is already persisted when it runs. */
+    internal var postCommitFn: suspend (List<ExpenseEntity>) -> Unit = { items ->
+        SpentIAWidget.updateAll(context)
+        TrCsvImport.reevaluateBudgets(context, db, settings, fxRates, items)
+    }
+
     fun launchPicker() {
         pickerOpen = true
         stage = Stage.READING
@@ -76,43 +92,55 @@ class CsvImportViewModel @Inject constructor(
         }
         stage = Stage.READING
         viewModelScope.launch(Dispatchers.IO) {
-            val bytes = TrCsvParser.readBounded(
-                context.contentResolver.openInputStream(uri)
-            )
-            val outcome = when {
-                bytes == null -> TrCsvParser.Outcome.Invalid(
-                    "archivo ilegible o demasiado grande"
+            try {
+                val bytes = TrCsvParser.readBounded(
+                    context.contentResolver.openInputStream(uri)
                 )
-                else -> TrCsvParser.decode(bytes)?.let { TrCsvParser.parse(it) }
-                    ?: TrCsvParser.Outcome.Invalid("codificación no reconocida")
-            }
-            when (outcome) {
-                is TrCsvParser.Outcome.Invalid -> {
-                    message = outcome.reason
-                    stage = Stage.IDLE
-                }
-                is TrCsvParser.Outcome.Ok -> {
-                    val batch = outcome.batch
-                    val window = TrCsvImport.windowFor(batch)
-                    val existing = if (window != null) {
-                        db.expenseDao().getBetween(window.first, window.second)
-                    } else emptyList()
-                    val analysed = TrCsvImport.analyze(
-                        batch, existing, db.merchantRuleDao().getEnabled()
+                val outcome = when {
+                    bytes == null -> TrCsvParser.Outcome.Invalid(
+                        "archivo ilegible o demasiado grande"
                     )
-                    categories = db.categoryDao().getAll()
-                    rejected = batch.rejected
-                    unknownColumns = batch.unknownColumns
-                    fileRange = batch.minDate?.let { it to batch.maxDate!! }
-                    rows = analysed.map {
-                        UiRow(
-                            it.row, it.bucket, it.type, it.categoryId,
-                            it.selected, it.matched, it.reason,
-                            it.suggestedCategoryId
-                        )
-                    }
-                    stage = Stage.REVIEW
+                    else -> TrCsvParser.decode(bytes)?.let { TrCsvParser.parse(it) }
+                        ?: TrCsvParser.Outcome.Invalid("codificación no reconocida")
                 }
+                when (outcome) {
+                    is TrCsvParser.Outcome.Invalid -> {
+                        message = outcome.reason
+                        stage = Stage.IDLE
+                    }
+                    is TrCsvParser.Outcome.Ok -> {
+                        val batch = outcome.batch
+                        val window = TrCsvImport.windowFor(batch)
+                        val existing = if (window != null) {
+                            db.expenseDao().getBetween(window.first, window.second)
+                        } else emptyList()
+                        val analysed = TrCsvImport.analyze(
+                            batch, existing, db.merchantRuleDao().getEnabled()
+                        )
+                        categories = db.categoryDao().getAll()
+                        rejected = batch.rejected
+                        unknownColumns = batch.unknownColumns
+                        fileRange = batch.minDate?.let { it to batch.maxDate!! }
+                        rows = analysed.map {
+                            UiRow(
+                                it.row, it.bucket, it.type, it.categoryId,
+                                it.selected, it.matched, it.reason,
+                                it.suggestedCategoryId
+                            )
+                        }
+                        stage = Stage.REVIEW
+                    }
+                }
+            } catch (ce: CancellationException) {
+                if (stage == Stage.READING) stage = Stage.IDLE
+                throw ce
+            } catch (t: Throwable) {
+                // SAF provider errors, IO failures, Room failures —
+                // anything that aborts the read/analyse phase leaves a
+                // recoverable IDLE with an explanation, never a stuck
+                // READING.
+                message = "No se pudo leer o analizar el archivo"
+                stage = Stage.IDLE
             }
         }
     }
@@ -149,7 +177,10 @@ class CsvImportViewModel @Inject constructor(
     val selectedCount: Int get() = rows.count { it.selected }
 
     /** Transacted commit under the exclusive operation gate: a
-     *  concurrent backup/restore is refused, never interleaved. */
+     *  concurrent backup/restore is refused, never interleaved.
+     *  busy is always released; a commit failure rolls back and
+     *  returns to REVIEW, a post-commit failure is reported honestly
+     *  as a warning — never as an import failure. */
     fun confirm() {
         if (busy) return
         val selections = rows.filter { it.selected && it.type != null }
@@ -158,48 +189,77 @@ class CsvImportViewModel @Inject constructor(
         busy = true
         stage = Stage.IMPORTING
         viewModelScope.launch {
-            val done = withContext(Dispatchers.IO) {
-                BackupManager.exclusiveOp {
-                    val inserted = TrCsvImport.commit(db, selections)
-                    TrCsvImport.reevaluateBudgets(
-                        context, db, settings, fxRates, inserted
-                    )
-                    inserted.size
+            var committed: Int? = null
+            try {
+                val postWarning = withContext(Dispatchers.IO) {
+                    BackupManager.exclusiveOp {
+                        val inserted = commitFn(selections)
+                        committed = inserted.size
+                        try {
+                            postCommitFn(inserted)
+                            null
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            "las actualizaciones posteriores " +
+                                "(presupuestos/widget) no se completaron"
+                        }
+                    }
                 }
-            }
-            busy = false
-            if (done == null) {
-                message = "Ya hay una operación en curso"
+                if (committed == null) {
+                    // Gate refused: another exclusive op is in flight.
+                    message = "Ya hay una operación en curso"
+                    stage = Stage.REVIEW
+                } else {
+                    summary = buildSummary(committed!!)
+                    stage = Stage.DONE
+                    postWarning?.let { message = "Importación completada; $it" }
+                }
+            } catch (ce: CancellationException) {
+                // Clean the UI state before propagating: committed
+                // batches report DONE (the data exists), aborted ones
+                // return to a recoverable REVIEW.
+                if (committed != null) {
+                    summary = buildSummary(committed!!)
+                    stage = Stage.DONE
+                } else if (stage == Stage.IMPORTING) {
+                    stage = Stage.REVIEW
+                }
+                throw ce
+            } catch (t: Throwable) {
+                // The batch transaction rolled back — no partial
+                // import exists and the review selections survive.
+                message = "La importación falló: ningún movimiento se guardó"
                 stage = Stage.REVIEW
-            } else {
-                SpentIAWidget.updateAll(context)
-                summary = TrCsvImport.Summary(
-                    imported = done,
-                    alreadyImported =
-                        rows.count { it.bucket == TrCsvImport.Bucket.ALREADY_IMPORTED },
-                    dupSkipped = rows.count {
-                        it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
-                            it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE
-                    } - rows.count {
-                        it.selected && (
-                            it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
-                                it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE)
-                    },
-                    excluded = rows.count {
-                        it.bucket == TrCsvImport.Bucket.EXCLUDED && !it.selected
-                    },
-                    unparsed = rows.count {
-                        it.bucket == TrCsvImport.Bucket.UNPARSED
-                    } + rejected.size,
-                    unparsedReasons = rows.filter {
-                        it.bucket == TrCsvImport.Bucket.UNPARSED
-                    }.mapNotNull { it.reason } +
-                        rejected.map { "línea ${it.lineNo}: ${it.reason}" }
-                )
-                stage = Stage.DONE
+            } finally {
+                busy = false
             }
         }
     }
+
+    private fun buildSummary(imported: Int) = TrCsvImport.Summary(
+        imported = imported,
+        alreadyImported =
+            rows.count { it.bucket == TrCsvImport.Bucket.ALREADY_IMPORTED },
+        dupSkipped = rows.count {
+            it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
+                it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE
+        } - rows.count {
+            it.selected && (
+                it.bucket == TrCsvImport.Bucket.DUP_EXACT ||
+                    it.bucket == TrCsvImport.Bucket.DUP_POSSIBLE)
+        },
+        excluded = rows.count {
+            it.bucket == TrCsvImport.Bucket.EXCLUDED && !it.selected
+        },
+        unparsed = rows.count {
+            it.bucket == TrCsvImport.Bucket.UNPARSED
+        } + rejected.size,
+        unparsedReasons = rows.filter {
+            it.bucket == TrCsvImport.Bucket.UNPARSED
+        }.mapNotNull { it.reason } +
+            rejected.map { "línea ${it.lineNo}: ${it.reason}" }
+    )
 
     fun back() {
         if (!busy && stage != Stage.IMPORTING) stage = Stage.IDLE

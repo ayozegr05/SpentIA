@@ -52,7 +52,7 @@ class TrCsvImportTest {
         origAmt: Long? = null,
         origCcy: String? = null,
         desc: String? = "MERCADONA",
-        txId: String? = "tx-$lineNo"
+        txId: String = "tx-$lineNo"
     ): TrCsvParser.Row = TrCsvParser.Row(
         lineNo = lineNo,
         timestampMs = LocalDate.parse(date).atTime(12, 0)
@@ -263,10 +263,22 @@ class TrCsvImportTest {
     }
 
     @Test
-    fun `commit ignores rows without transaction id`() = runBlocking {
-        val inserted = TrCsvImport.commit(db, listOf(sel(row(txId = null))))
-        assertTrue(inserted.isEmpty())
-        assertEquals(0, db.expenseDao().getAll().size)
+    fun `row without transaction id is reported, never offered as selectable`() {
+        // Parser level: a blank transaction_id is rejected with a
+        // reason and never reaches analyze as a NEW candidate.
+        val csv = listOf(
+            "\"date\",\"type\",\"amount\",\"currency\",\"transaction_id\"",
+            "\"2026-01-10\",\"CARD_TRANSACTION\",\"-12.340000\",\"EUR\",\"t1\"",
+            "\"2026-01-11\",\"CARD_TRANSACTION\",\"-5.000000\",\"EUR\",\"\""
+        ).joinToString("\n")
+        val batch = (TrCsvParser.parse(csv) as TrCsvParser.Outcome.Ok).batch
+        assertEquals(1, batch.rows.size)
+        assertEquals(1, batch.rejected.size)
+        assertTrue(batch.rejected[0].reason.contains("transaction_id"))
+        val c = analyze(batch)
+        assertEquals(1, c.size)
+        assertEquals(TrCsvImport.Bucket.NEW, c[0].bucket)
+        assertTrue(c[0].selected)
     }
 
     @Test

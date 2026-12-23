@@ -212,6 +212,37 @@ class TrCsvParserTest {
     }
 
     @Test
+    fun `transaction_id column is required for the whole file`() {
+        // Idempotent reimport depends on row identity — a file
+        // without the column is invalid, not partially usable.
+        val h = header.replace(",\"transaction_id\"", "")
+        val r = row().replace(
+            ",\"aaaaaaaa-0000-0000-0000-000000000001\"", ""
+        )
+        val out = TrCsvParser.parse("$h\n$r")
+        assertTrue(out is TrCsvParser.Outcome.Invalid)
+        assertTrue((out as TrCsvParser.Outcome.Invalid).reason
+            .contains("transaction_id"))
+    }
+
+    @Test
+    fun `blank or repeated transaction_id rejects the row, never the batch`() {
+        val out = parseOf(
+            row(txId = "", name = "SIN ID"),
+            row(txId = "dup-1", name = "PRIMERA"),
+            row(txId = "dup-1", name = "REPETIDA"),
+            row(txId = "ok-2", name = "VALIDA")
+        ) as TrCsvParser.Outcome.Ok
+        assertEquals(2, out.batch.rows.size)
+        assertEquals(listOf("dup-1", "ok-2"),
+            out.batch.rows.map { it.transactionId })
+        assertEquals(2, out.batch.rejected.size)
+        assertTrue(out.batch.rejected.all {
+            it.reason.contains("transaction_id")
+        })
+    }
+
+    @Test
     fun `bad date type currency and empty amount rejected with reasons`() {
         val out = parseOf(
             row(date = "15/10/2025"),
