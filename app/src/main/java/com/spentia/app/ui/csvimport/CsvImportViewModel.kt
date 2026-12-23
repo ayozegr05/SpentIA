@@ -68,7 +68,7 @@ class CsvImportViewModel @Inject constructor(
      *  [TrCsvImport.commit] — substituted in unit tests to force
      *  failure/cancellation paths. */
     internal var commitFn:
-        suspend (List<TrCsvImport.Selection>) -> List<ExpenseEntity> =
+        suspend (List<TrCsvImport.Selection>) -> TrCsvImport.CommitResult =
         { TrCsvImport.commit(db, it) }
 
     /** Test seam: post-commit housekeeping (widget refresh + budget
@@ -82,6 +82,15 @@ class CsvImportViewModel @Inject constructor(
     fun launchPicker() {
         pickerOpen = true
         stage = Stage.READING
+    }
+
+    /** The SAF launcher itself threw (no provider, detached
+     *  activity): onPicked() will never arrive, so reset to a
+     *  recoverable IDLE and explain — the user can retry. */
+    fun onPickerFailed() {
+        pickerOpen = false
+        stage = Stage.IDLE
+        message = "No se pudo abrir el selector de archivos"
     }
 
     fun onPicked(uri: Uri?) {
@@ -114,8 +123,16 @@ class CsvImportViewModel @Inject constructor(
                         val existing = if (window != null) {
                             db.expenseDao().getBetween(window.first, window.second)
                         } else emptyList()
+                        // Idempotency is global: a stored CSV row
+                        // whose date was edited outside the window is
+                        // still "already imported".
+                        val importedIds = db.expenseDao()
+                            .externalIdsFor(TrCsvImport.SOURCE_PACKAGE)
+                            .toSet()
                         val analysed = TrCsvImport.analyze(
-                            batch, existing, db.merchantRuleDao().getEnabled()
+                            batch, existing,
+                            db.merchantRuleDao().getEnabled(),
+                            importedIds
                         )
                         categories = db.categoryDao().getAll()
                         rejected = batch.rejected
@@ -189,14 +206,14 @@ class CsvImportViewModel @Inject constructor(
         busy = true
         stage = Stage.IMPORTING
         viewModelScope.launch {
-            var committed: Int? = null
+            var committed: TrCsvImport.CommitResult? = null
             try {
                 val postWarning = withContext(Dispatchers.IO) {
                     BackupManager.exclusiveOp {
-                        val inserted = commitFn(selections)
-                        committed = inserted.size
+                        val result = commitFn(selections)
+                        committed = result
                         try {
-                            postCommitFn(inserted)
+                            postCommitFn(result.inserted)
                             null
                         } catch (ce: CancellationException) {
                             throw ce
@@ -219,11 +236,11 @@ class CsvImportViewModel @Inject constructor(
                 // Clean the UI state before propagating: committed
                 // batches report DONE (the data exists), aborted ones
                 // return to a recoverable REVIEW.
-                if (committed != null) {
-                    summary = buildSummary(committed!!)
+                committed?.let {
+                    summary = buildSummary(it)
                     stage = Stage.DONE
-                } else if (stage == Stage.IMPORTING) {
-                    stage = Stage.REVIEW
+                } ?: run {
+                    if (stage == Stage.IMPORTING) stage = Stage.REVIEW
                 }
                 throw ce
             } catch (t: Throwable) {
@@ -237,8 +254,9 @@ class CsvImportViewModel @Inject constructor(
         }
     }
 
-    private fun buildSummary(imported: Int) = TrCsvImport.Summary(
-        imported = imported,
+    private fun buildSummary(result: TrCsvImport.CommitResult) = TrCsvImport.Summary(
+        imported = result.inserted.size,
+        commitSkipped = result.skippedExternalIds,
         alreadyImported =
             rows.count { it.bucket == TrCsvImport.Bucket.ALREADY_IMPORTED },
         dupSkipped = rows.count {

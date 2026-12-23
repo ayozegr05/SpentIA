@@ -102,6 +102,21 @@ class CsvImportViewModelTest {
         assertTrue(vm.selectedCount > 0)
     }
 
+    // ---------- picker launch ----------
+
+    @Test
+    fun `picker launch failure resets to IDLE and reports`() {
+        // The SAF launch() call itself threw — onPicked() never
+        // arrives, so the ViewModel must not stay in READING.
+        vm.launchPicker()
+        assertEquals(Stage.READING, vm.stage)
+        assertTrue(vm.pickerOpen)
+        vm.onPickerFailed()
+        assertEquals(Stage.IDLE, vm.stage)
+        assertFalse(vm.pickerOpen)
+        assertNotNull(vm.message)
+    }
+
     // ---------- read failures ----------
 
     @Test

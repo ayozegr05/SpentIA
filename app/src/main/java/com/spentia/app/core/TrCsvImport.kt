@@ -116,10 +116,25 @@ object TrCsvImport {
         val categoryId: Long?
     )
 
+    /**
+     * Result of a transacted commit: the rows actually stored plus
+     * the externalIds skipped because they already existed (a stale
+     * review, or a stored row outside the analysed date window).
+     * Every selected row is accounted for — a skip is reported, never
+     * a silent drop.
+     */
+    data class CommitResult(
+        val inserted: List<ExpenseEntity>,
+        val skippedExternalIds: List<String>
+    )
+
     /** Batch outcome summary — every row accounted for. */
     data class Summary(
         val imported: Int,
         val alreadyImported: Int,
+        /** Selections the commit recognised as already existing —
+         *  shown so the summary explains where they went. */
+        val commitSkipped: List<String>,
         val dupSkipped: Int,
         val excluded: Int,
         val unparsed: Int,
@@ -127,25 +142,27 @@ object TrCsvImport {
     )
 
     /**
-     * Classify + match every parsed row. [existing] must already be
-     * bounded to the file's date window by the caller (getBetween) so
-     * the scan never walks the whole table.
+     * Classify + match every parsed row.
+     *
+     * [existing] must already be bounded to the file's date window by
+     * the caller (getBetween) so the notification-collision scan never
+     * walks the whole table. [importedExternalIds] is GLOBAL: source
+     * identity cannot depend on the window — a stored CSV row whose
+     * date was later edited outside it is still "already imported".
      */
     fun analyze(
         batch: TrCsvParser.Batch,
         existing: List<ExpenseEntity>,
-        rules: List<com.spentia.app.data.local.entity.MerchantRuleEntity>
+        rules: List<com.spentia.app.data.local.entity.MerchantRuleEntity>,
+        importedExternalIds: Set<String>
     ): List<Candidate> {
-        val importedIds = existing
-            .filter { it.sourcePackage == SOURCE_PACKAGE && it.externalId != null }
-            .mapTo(mutableSetOf()) { it.externalId }
         val foreign = existing.filter { it.sourcePackage != SOURCE_PACKAGE }
         val dayMs = 86_400_000L
 
         return batch.rows.map { row ->
             val suggestedCat = suggestCategory(row, rules)
             when {
-                row.transactionId in importedIds ->
+                row.transactionId in importedExternalIds ->
                     Candidate(row, Bucket.ALREADY_IMPORTED, null, null, false,
                         null, "ya importado (transaction_id)", suggestedCat)
 
@@ -267,24 +284,26 @@ object TrCsvImport {
      * the same chain the manual/capture paths use
      * ([InstallmentPlans.linkIfMatches], [TripLinker.autoTripId]).
      * externalId is re-checked inside the transaction so a stale review
-     * can never double-import. A failure rolls the whole batch back —
+     * can never double-import; those skips are RETURNED so the summary
+     * can account for them. A failure rolls the whole batch back —
      * no partial import.
-     *
-     * Returns the stored movements (for budget/widget reevaluation).
      */
     suspend fun commit(
         db: SpentIADatabase,
         selections: List<Selection>
-    ): List<ExpenseEntity> = db.withTransaction {
+    ): CommitResult = db.withTransaction {
         val recurring = TripLinker.recurringMerchants(db)
-        selections.mapNotNull { sel ->
+        val skipped = mutableListOf<String>()
+        val inserted = selections.mapNotNull { sel ->
             val row = sel.row
             // Non-null by parser contract — a row without an id was
             // rejected before it could become a Selection.
             val id = row.transactionId
             // Re-check identity inside the transaction: an import
-            // committed since the review was analysed makes this a no-op.
+            // committed since the review was analysed (or a stored
+            // row outside its window) is a reported no-op.
             if (db.expenseDao().findByExternalId(SOURCE_PACKAGE, id) != null) {
+                skipped += id
                 return@mapNotNull null
             }
             var entity = ExpenseEntity(
@@ -317,6 +336,7 @@ object TrCsvImport {
             }
             linked
         }
+        CommitResult(inserted, skipped)
     }
 
     /**

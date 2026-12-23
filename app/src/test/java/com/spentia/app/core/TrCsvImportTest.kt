@@ -73,8 +73,16 @@ class TrCsvImportTest {
         )
     }
 
-    private fun analyze(b: TrCsvParser.Batch, existing: List<ExpenseEntity> = emptyList()) =
-        TrCsvImport.analyze(b, existing, emptyList())
+    private fun analyze(
+        b: TrCsvParser.Batch,
+        existing: List<ExpenseEntity> = emptyList(),
+        importedIds: Set<String>? = null
+    ) = TrCsvImport.analyze(
+        b, existing, emptyList(),
+        importedIds ?: existing
+            .filter { it.sourcePackage == TrCsvImport.SOURCE_PACKAGE }
+            .mapNotNull { it.externalId }.toSet()
+    )
 
     // ---------- classification ----------
 
@@ -198,11 +206,12 @@ class TrCsvImportTest {
                 origAmt = -299, origCcy = "USD", txId = "int-1"),
             row(type = "INTEREST_PAYMENT", amountCents = 43, txId = "int-2")
         )
-        val inserted = TrCsvImport.commit(db, listOf(
+        val result = TrCsvImport.commit(db, listOf(
             sel(rows[0]),
             sel(rows[1], ExpenseType.INCOME)
         ))
-        assertEquals(2, inserted.size)
+        assertEquals(2, result.inserted.size)
+        assertTrue(result.skippedExternalIds.isEmpty())
         val card = db.expenseDao().findByExternalId(TrCsvImport.SOURCE_PACKAGE, "int-1")!!
         assertEquals(259L, card.amountCents)
         assertEquals(-299L, card.originalAmountCents)
@@ -228,16 +237,57 @@ class TrCsvImportTest {
             row(amountCents = -683, name = "Scalapay", txId = "s1"),
             row(amountCents = -683, name = "Scalapay", txId = "s2")
         )
-        assertEquals(2, TrCsvImport.commit(db, rows.map { sel(it) }).size)
+        assertEquals(2, TrCsvImport.commit(db, rows.map { sel(it) }).inserted.size)
         assertEquals(2, db.expenseDao().getAll().size)
 
         // Re-analyze the same file: both rows already imported, even
         // though amount+merchant+date are identical.
         val c = analyze(batch(*rows.toTypedArray()), db.expenseDao().getAll())
         assertTrue(c.all { it.bucket == TrCsvImport.Bucket.ALREADY_IMPORTED })
-        // And the in-transaction recheck blocks a stale commit.
-        assertEquals(0, TrCsvImport.commit(db, rows.map { sel(it) }).size)
+        // And the in-transaction recheck blocks a stale commit —
+        // reporting each skip, not dropping it silently.
+        val stale = TrCsvImport.commit(db, rows.map { sel(it) })
+        assertEquals(0, stale.inserted.size)
+        assertEquals(listOf("s1", "s2"), stale.skippedExternalIds)
         assertEquals(2, db.expenseDao().getAll().size)
+    }
+
+    @Test
+    fun `externalId collision outside the csv window is already imported`() = runBlocking {
+        // Codex r3 P2: a stored CSV row whose timestamp was later
+        // edited far outside the file's window. The windowed
+        // `existing` list misses it; the GLOBAL id set still marks
+        // the row ALREADY_IMPORTED — never offered as selectable NEW.
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 1234, currency = "EUR", merchant = "MERCADONA",
+                categoryId = null,
+                sourcePackage = TrCsvImport.SOURCE_PACKAGE,
+                rawText = "desc",
+                timestamp = LocalDate.parse("2020-06-01").atTime(12, 0)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                type = ExpenseType.EXPENSE,
+                seenSources = TrCsvImport.SOURCE_PACKAGE,
+                externalId = "x1"
+            )
+        )
+        // Simulate the caller's windowed query: nothing in range.
+        val windowedExisting = emptyList<ExpenseEntity>()
+        val globalIds = db.expenseDao()
+            .externalIdsFor(TrCsvImport.SOURCE_PACKAGE).toSet()
+        val c = analyze(
+            batch(row(amountCents = -1234, txId = "x1")),
+            windowedExisting, globalIds
+        )
+        assertEquals(TrCsvImport.Bucket.ALREADY_IMPORTED, c[0].bucket)
+        assertFalse(c[0].selected)
+
+        // Even if a stale review forced it through, commit reports
+        // the collision rather than silently dropping the row.
+        val res = TrCsvImport.commit(db, listOf(sel(row(txId = "x1"))))
+        assertEquals(0, res.inserted.size)
+        assertEquals(listOf("x1"), res.skippedExternalIds)
+        assertEquals(1, db.expenseDao().getAll().size)
     }
 
     @Test
@@ -292,7 +342,7 @@ class TrCsvImportTest {
                 .toInstant().toEpochMilli()
         )
         db.tripDao().insertAll(listOf(trip))
-        val inserted = TrCsvImport.commit(db, listOf(sel(row(txId = "t1"))))
-        assertEquals(1L, inserted[0].tripId)
+        val result = TrCsvImport.commit(db, listOf(sel(row(txId = "t1"))))
+        assertEquals(1L, result.inserted[0].tripId)
     }
 }

@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import android.widget.Toast
+import java.util.concurrent.CancellationException
 import com.spentia.app.core.TrCsvImport
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.ui.util.formatCents
@@ -96,7 +97,16 @@ fun CsvImportScreen(
                     OutlinedButton(
                         onClick = {
                             viewModel.launchPicker()
-                            launcher.launch(arrayOf("text/*", "*/*"))
+                            try {
+                                launcher.launch(arrayOf("text/*", "*/*"))
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                // launch() failed (no provider etc.):
+                                // onPicked() will never arrive — hand
+                                // the ViewModel back to a retryable IDLE.
+                                viewModel.onPickerFailed()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Elegir archivo CSV") }
@@ -188,13 +198,20 @@ fun CsvImportScreen(
                                 "Ya importados: ${s.alreadyImported}\n" +
                                 "Omitidos por duplicado: ${s.dupSkipped}\n" +
                                 "Excluidos: ${s.excluded}\n" +
-                                "No interpretados: ${s.unparsed}",
+                                "No interpretados: ${s.unparsed}" +
+                                if (s.commitSkipped.isNotEmpty())
+                                    "\nYa existían (detectado al guardar): " +
+                                        "${s.commitSkipped.size}"
+                                else "",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        if (s.unparsedReasons.isNotEmpty()) {
+                        val reasons = s.unparsedReasons + s.commitSkipped.map {
+                            "transaction_id ya existía en el registro: $it"
+                        }
+                        if (reasons.isNotEmpty()) {
                             LazyColumn(modifier = Modifier.weight(1f)) {
                                 itemsIndexed(
-                                    s.unparsedReasons.take(50),
+                                    reasons.take(50),
                                     key = { i, _ -> "sum_$i" }
                                 ) { _, reason ->
                                     Text(
