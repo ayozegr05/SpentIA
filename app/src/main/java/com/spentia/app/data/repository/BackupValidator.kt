@@ -187,8 +187,8 @@ object BackupValidator {
         o.optNum("installmentPlanId"); o.optInt("installmentNo"); o.optInt("installmentTotal")
         o.optBool("tripManual"); o.optBool("userEdited")
         o.optStr("chargeState"); o.optStr("seenSources")
-        // CSV-01: optional provenance/context fields — strict typing,
-        // absent on rows predating the columns.
+        // CSV-01 (v5): optional provenance/context fields — strict
+        // typing, absent on rows predating the columns.
         o.optNum("originalAmountCents")
         val originalCurrency = o.optStr("originalCurrency")
         o.optStr("externalId")
