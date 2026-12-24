@@ -144,6 +144,48 @@ class PaymentCaptureTest {
     }
 
     @Test
+    fun `wallet acepta comercio que comparte marca con el canal`() = runBlocking {
+        // El filtro de canal es de título completo: "Google Play" y
+        // "Apple Store" son comercios aunque el canal se llame Google
+        // Wallet / Apple Pay.
+        var result = process(
+            wallet,
+            title = "Google Play",
+            text = "12,99 € con Trade Republic Visa Card"
+        )
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+
+        result = process(
+            wallet,
+            title = "Apple Store",
+            text = "49,00 € con Trade Republic Visa Card"
+        )
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+
+        val merchants = allExpenses().map { it.merchant }.toSet()
+        assertEquals(setOf("Google Play", "Apple Store"), merchants)
+    }
+
+    @Test
+    fun `wallet rechaza nombres de canal como comercio`() = runBlocking {
+        for ((title, amount) in listOf(
+            "Google Wallet" to "1,00",
+            "Google Pay" to "2,00",
+            "Apple Pay" to "3,00",
+            "Trade Republic Visa Card" to "4,00"
+        )) {
+            val result = process(
+                wallet,
+                title = title,
+                text = "$amount € con Trade Republic Visa Card"
+            )
+            assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        }
+
+        assertTrue(allExpenses().all { it.merchant == null })
+    }
+
+    @Test
     fun `wallet y banco del mismo cargo se fusionan con comercio del titulo`() = runBlocking {
         process(
             wallet,

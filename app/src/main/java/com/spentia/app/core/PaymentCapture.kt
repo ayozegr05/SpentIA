@@ -882,15 +882,33 @@ object PaymentCapture {
         val t = title?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 }
             ?: return null
         if (issuerOf(t) != null) return null
-        if (cardOrChannelRegex.containsMatchIn(t)) return null
+        if (isChannelTitle(t)) return null
         if (NotificationParser.analyzeAmount(t).amount != null) return null
         return if (significantTokens(t).isNotEmpty()) t else null
     }
 
-    private val cardOrChannelRegex = Regex(
-        """\b(?:visa|mastercard|card|tarjeta|wallet|google|apple|bizum|paypal)\b""",
-        RegexOption.IGNORE_CASE
-    )
+    /**
+     * Canal o tarjeta como TÍTULO COMPLETO (nunca substring): rechaza
+     * "Google Wallet", "Google Pay", "Apple Pay" o "Trade Republic
+     * Visa Card" sin vetar comercios que comparten marca — "Google
+     * Play" o "Apple Store" son comercios plausibles.
+     */
+    private val channelTitleRegexes = listOf(
+        // Canales de pago y monederos.
+        """google\s+(?:wallet|pay)|android\s+pay|g\s*pay|""" +
+            """samsung\s+(?:pay|wallet)|apple\s+(?:pay|wallet)""",
+        // Nombre del canal a secas: "Wallet", "Google", "Apple",
+        // "Bizum", "PayPal" — el titular del servicio, no un comercio.
+        """wallet|google|apple|bizum|paypal""",
+        // Marca de tarjeta sola.
+        """visa|mastercard|maestro|amex|tarjeta|card""",
+        // Marca/tarjeta como cola del nombre: "Visa Card",
+        // "Trade Republic Visa Card", "Foo Bank Card".
+        """[\p{L} ]+\s+(?:visa|mastercard|maestro|amex|card)"""
+    ).map { Regex("""^$it$""", RegexOption.IGNORE_CASE) }
+
+    private fun isChannelTitle(text: String): Boolean =
+        channelTitleRegexes.any { it.matches(text) }
 
     /**
      * Encabezado del cuerpo antes del primer dígito: el formato Wallet
@@ -903,7 +921,7 @@ object PaymentCapture {
         val head = text?.takeWhile { !it.isDigit() }?.trim()
             ?.takeIf { it.isNotEmpty() && it.length <= 40 } ?: return null
         if (issuerOf(head) != null) return null
-        if (cardOrChannelRegex.containsMatchIn(head)) return null
+        if (isChannelTitle(head)) return null
         if (significantTokens(head).isEmpty()) return null
         // "en MERCADONA 2,40 €…" -> el encabezado pasa por el extractor
         // para despojar el conector en vez de quedarse "en MERCADONA".
