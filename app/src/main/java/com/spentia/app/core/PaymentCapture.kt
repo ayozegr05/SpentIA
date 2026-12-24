@@ -202,7 +202,8 @@ object PaymentCapture {
                 }
 
                 val (result, note) = decideAndRecord(
-                    db, packageName, content, parsed!!, paypalLike, eventTime
+                    db, packageName, title, text, content,
+                    parsed!!, paypalLike, eventTime
                 )
 
                 db.captureEventDao().insert(
@@ -243,6 +244,8 @@ object PaymentCapture {
     private suspend fun decideAndRecord(
         db: SpentIADatabase,
         packageName: String,
+        title: String?,
+        text: String?,
         content: String,
         parsed: NotificationParser.ParsedAmount,
         paypalLike: Boolean,
@@ -298,6 +301,7 @@ object PaymentCapture {
         // no puede inventar un comercio para esta fuente.
         val merchant = rule?.merchantName ?: when (packageName) {
             GMAIL_PKG, PAYPAL_PKG -> paypalMerchantOf(content) ?: "PayPal"
+            WALLET_PKG -> walletMerchantOf(title, text, content)
             else -> extractMerchant(content)
         }
         val expense = ExpenseEntity(
@@ -779,8 +783,9 @@ object PaymentCapture {
 
     /**
      * Ranking de fuente: el banco real trae mejor comercio que Google
-     * Wallet ("MULTIDULCE" vs "Republic Visa Card") y PayPal nombra el
-     * comercio real ("Tu compra en AliExpress" vs "en PayPal").
+     * Wallet ("MULTIDULCE" — el texto de Wallet describe la tarjeta,
+     * no el comercio) y PayPal nombra el comercio real ("Tu compra en
+     * AliExpress" vs "en PayPal").
      * A mayor rango, mejor fuente para fusionar.
      */
     private fun sourceRank(pkg: String): Int = when (pkg) {
@@ -828,6 +833,10 @@ object PaymentCapture {
      * primero el formato propio de PayPal, luego el remitente de una
      * transferencia recibida; si no, "en MERCADONA", "at TESCO",
      * "de GOMEZ ROSA".
+     *
+     * El conector del fallback exige frontera de palabra: sin ella el
+     * "de" dentro de "Trade" casaba y "…con Trade Republic Visa Card"
+     * producía el comercio fantasma "Republic Visa Card".
      */
     private fun extractMerchant(content: String): String? =
         paypalMerchantRegex.find(content)
@@ -837,10 +846,67 @@ object PaymentCapture {
             ?: senderRegex.find(content)
                 ?.groupValues?.get(1)?.trim()?.take(40)
             ?: Regex(
-                """(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
+                """\b(?:en|at|de|from)\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9 .,&\-']{1,39})""",
                 RegexOption.IGNORE_CASE
             ).find(content)
                 ?.groupValues?.get(1)
                 ?.trim()
                 ?.take(40)
+
+    // ---------- Comercio en notificaciones de Google Wallet ----------
+
+    /**
+     * Comercio de un aviso de pago de Google Wallet: el formato real
+     * pone el comercio en el TÍTULO y el cuerpo solo lleva importe +
+     * tarjeta ("2,50 € con Trade Republic Visa Card"). El emisor o la
+     * tarjeta NUNCA son el comercio. Sin título plausible se prueba el
+     * encabezado del cuerpo antes del importe ("LIMA&LIMON 2,40 € con
+     * …") y después el extractor genérico.
+     */
+    private fun walletMerchantOf(
+        title: String?,
+        text: String?,
+        content: String
+    ): String? =
+        plausibleMerchantTitle(title)
+            ?: walletTextHead(text)
+            ?: extractMerchant(content)
+
+    /**
+     * Título que puede ser un comercio: no está vacío, no nombra al
+     * emisor/tarjeta/canal ("Trade Republic", "Visa Card", "Google
+     * Wallet"), no contiene un importe y conserva al menos un token
+     * significativo (un "Pago realizado" genérico no es un comercio).
+     */
+    private fun plausibleMerchantTitle(title: String?): String? {
+        val t = title?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 }
+            ?: return null
+        if (issuerOf(t) != null) return null
+        if (cardOrChannelRegex.containsMatchIn(t)) return null
+        if (NotificationParser.analyzeAmount(t).amount != null) return null
+        return if (significantTokens(t).isNotEmpty()) t else null
+    }
+
+    private val cardOrChannelRegex = Regex(
+        """\b(?:visa|mastercard|card|tarjeta|wallet|google|apple|bizum|paypal)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Encabezado del cuerpo antes del primer dígito: el formato Wallet
+     * sin título de comercio encabeza el texto con el comercio
+     * ("LIMA&LIMON 2,40 € con Trade Republic Visa Card"). Un encabezado
+     * que solo nombra emisor/tarjeta o vocabulario de plantilla no
+     * aporta comercio.
+     */
+    private fun walletTextHead(text: String?): String? {
+        val head = text?.takeWhile { !it.isDigit() }?.trim()
+            ?.takeIf { it.isNotEmpty() && it.length <= 40 } ?: return null
+        if (issuerOf(head) != null) return null
+        if (cardOrChannelRegex.containsMatchIn(head)) return null
+        if (significantTokens(head).isEmpty()) return null
+        // "en MERCADONA 2,40 €…" -> el encabezado pasa por el extractor
+        // para despojar el conector en vez de quedarse "en MERCADONA".
+        return extractMerchant(head) ?: head
+    }
 }
