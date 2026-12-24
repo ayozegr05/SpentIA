@@ -11,7 +11,6 @@ import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.SettingsRepository
-import com.spentia.app.data.repository.TripRepository
 import com.spentia.app.tickets.ParsedTicket
 import com.spentia.app.tickets.TicketExtraction
 import com.spentia.app.tickets.TicketField
@@ -55,9 +54,8 @@ class TicketConsentTest {
             .allowMainThreadQueries().build()
         val expenseRepo = ExpenseRepository(db.expenseDao(), db)
         val categoryRepo = CategoryRepository(db, db.categoryDao())
-        val tripRepo = TripRepository(db, db.tripDao())
         val fxRepo = FxRateRepository(db.fxRateDao())
-        val geminiRepo = GeminiRepository(expenseRepo, categoryRepo, tripRepo, fxRepo)
+        val geminiRepo = GeminiRepository()
         settings = SettingsRepository(context)
         vm = DashboardViewModel(
             db, context, expenseRepo, categoryRepo, geminiRepo, settings, fxRepo

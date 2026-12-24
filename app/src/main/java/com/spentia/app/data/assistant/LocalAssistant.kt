@@ -61,7 +61,11 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String,
-            val totals: ConvertedTotals
+            val totals: ConvertedTotals,
+            /** Term the user actually typed when the name was resolved
+             *  by typo tolerance — rendered as a visible correction,
+             *  never a silent rewrite. */
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         data class Trip(
@@ -69,7 +73,8 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String?,
-            val totals: ConvertedTotals
+            val totals: ConvertedTotals,
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         data class TripYearRow(
@@ -91,7 +96,8 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val totals: ConvertedTotals,
             val count: Int,
-            val periodLabel: String
+            val periodLabel: String,
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         /** Ranked spending rows (top categories or merchants). */
@@ -195,8 +201,18 @@ class LocalAssistant @Inject constructor(
         val year: Int? = null
     )
 
-    suspend fun answer(question: String, today: LocalDate = LocalDate.now()): String =
-        render(resolve(question, today))
+    suspend fun answer(question: String, today: LocalDate = LocalDate.now()): String {
+        val resolved = resolve(question, today)
+        // Variant selection is deterministic per question text — same
+        // question, same phrasing. The canonical render is always the
+        // fallback for answer kinds without composed variants.
+        val variants = AnswerComposer.variantCount(resolved)
+        if (variants > 0) {
+            val v = kotlin.math.abs(normalize(question).hashCode()) % variants
+            AnswerComposer.compose(resolved, v)?.let { return it }
+        }
+        return render(resolved)
+    }
 
     internal suspend fun resolve(
         question: String,
@@ -211,10 +227,10 @@ class LocalAssistant @Inject constructor(
         val q = normalize(question)
 
         val year = extractYear(q, today)
-        if ("viajes" in q && year != null) {
+        if (hasWord(q, "viajes") && year != null) {
             return tripYearBalance(expenses, trips, year)
         }
-        if ("viajes" in q) {
+        if (hasWord(q, "viajes")) {
             return AssistantAnswer.AskYear
         }
 
@@ -244,10 +260,19 @@ class LocalAssistant @Inject constructor(
 
         // Every entity kind is matched separately so a collision is a
         // clarification, never a silent pick.
-        val catMatches = nameMatches(q, categories.map { it.name }, term)
-        val tripMatches = nameMatches(q, trips.map { it.name }, term)
+        val catNames = categories.map { it.name }
+        val tripNames = trips.map { it.name }
         val merchantNames = expenses.mapNotNull { it.merchant }.distinct()
+        val catMatches = nameMatches(q, catNames, term)
+        val tripMatches = nameMatches(q, tripNames, term)
         val merchantMatches = nameMatches(q, merchantNames, term)
+        // Typo-forgiving tier: runs only when the exact path found
+        // nothing, so it can never hijack a different real name. Used
+        // by the direct entity questions below — budget and compare
+        // paths stay on exact matches and keep asking when unsure.
+        val catFuzzy = catMatches.ifEmpty { fuzzyNames(term, catNames) }
+        val tripFuzzy = tripMatches.ifEmpty { fuzzyNames(term, tripNames) }
+        val merchFuzzy = merchantMatches.ifEmpty { fuzzyNames(term, merchantNames) }
 
         // ---- budget questions ----
         if (isBudgetQuestion(q)) {
@@ -338,14 +363,14 @@ class LocalAssistant @Inject constructor(
         // "categoría"/"viaje"/"comercio" in the question restricts the
         // match to that kind; otherwise every kind competes and a
         // cross-kind hit is ambiguous.
-        val wantCategory = "\\bcategoria(s)?\\b".toRegex().containsMatchIn(q)
-        val wantTrip = TRIP_WORD.containsMatchIn(q)
-        val wantMerchant = "\\bcomercio(s)?\\b".toRegex().containsMatchIn(q)
-        val catHits = if (wantTrip || wantMerchant) emptyList() else catMatches
+        val wantCategory = hasWord(q, "categoria")
+        val wantTrip = hasWord(q, "viaje")
+        val wantMerchant = hasWord(q, "comercio")
+        val catHits = if (wantTrip || wantMerchant) emptyList() else catFuzzy
         val tripHits =
-            if (wantCategory || wantMerchant) emptyList() else tripMatches
+            if (wantCategory || wantMerchant) emptyList() else tripFuzzy
         val merchHits =
-            if (wantCategory || wantTrip) emptyList() else merchantMatches
+            if (wantCategory || wantTrip) emptyList() else merchFuzzy
         val totalHits = catHits.size + tripHits.size + merchHits.size
 
         when {
@@ -367,15 +392,22 @@ class LocalAssistant @Inject constructor(
             }
             catHits.size == 1 -> {
                 val cat = categories.first { it.name == catHits.first() }
-                return categoryTotal(expenses, cat, period, rates)
+                return categoryTotal(
+                    expenses, cat, period, rates,
+                    correctedFrom = if (catMatches.isEmpty()) term else null
+                )
             }
             tripHits.size == 1 ->
                 return tripTotal(
-                    expenses, trips, tripHits.first(), period, rates
+                    expenses, trips, tripHits.first(), period, rates,
+                    correctedFrom = if (tripMatches.isEmpty()) term else null
                 )
             merchHits.size == 1 ->
-                return merchantTotal(expenses, merchHits.first(), period, rates)
-            TRIP_WORD.containsMatchIn(q) -> return AssistantAnswer.Ambiguous(
+                return merchantTotal(
+                    expenses, merchHits.first(), period, rates,
+                    correctedFrom = if (merchantMatches.isEmpty()) term else null
+                )
+            hasWord(q, "viaje") -> return AssistantAnswer.Ambiguous(
                 "viaje",
                 trips.map { it.name }.sorted()
             )
@@ -402,7 +434,8 @@ class LocalAssistant @Inject constructor(
         trips: List<TripEntity>,
         tripName: String,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val trip = trips.first { it.name == tripName }
         // FX-01: gasto + reintegros (devolución/reembolso) ligados al
@@ -415,7 +448,8 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label,
-            totals = own.convertedNet(rates, zone)
+            totals = own.convertedNet(rates, zone),
+            correctedFrom = correctedFrom
         )
     }
 
@@ -461,7 +495,8 @@ class LocalAssistant @Inject constructor(
         expenses: List<ExpenseEntity>,
         merchant: String,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val own = expenses
             .filter {
@@ -477,7 +512,8 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label ?: "en todo tu historial",
-            totals = own.convertedNet(rates, zone)
+            totals = own.convertedNet(rates, zone),
+            correctedFrom = correctedFrom
         )
     }
 
@@ -515,7 +551,8 @@ class LocalAssistant @Inject constructor(
         expenses: List<ExpenseEntity>,
         cat: CategoryEntity,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val own = expenses
             .filter { it.categoryId == cat.id }
@@ -526,17 +563,18 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             totals = own.convertedNet(rates, zone),
             count = own.size,
-            periodLabel = period?.label ?: "en todo tu historial"
+            periodLabel = period?.label ?: "en todo tu historial",
+            correctedFrom = correctedFrom
         )
     }
 
     // ---- rankings ----
 
     private fun isCategoryRanking(q: String): Boolean =
-        "categoria" in q && ("mas" in q || "top" in q || "mayor" in q)
+        hasWord(q, "categoria") && ("mas" in q || "top" in q || "mayor" in q)
 
     private fun isMerchantRanking(q: String): Boolean =
-        ("comercio" in q || "donde" in q) &&
+        (hasWord(q, "comercio") || "donde" in q) &&
             ("mas" in q || "top" in q || "mayor" in q)
 
     private fun extractLimit(q: String, default: Int): Int =
@@ -640,7 +678,7 @@ class LocalAssistant @Inject constructor(
     // ---- comparisons ----
 
     private fun isCompareIntent(q: String): Boolean =
-        COMPARE_WORDS.any { it in q }
+        COMPARE_WORDS.any { hasWord(q, it) }
 
     internal data class PeriodParse(
         val periods: List<Period>,
@@ -794,7 +832,7 @@ class LocalAssistant @Inject constructor(
     // ---- budgets ----
 
     private fun isBudgetQuestion(q: String): Boolean =
-        "presupuesto" in q || "limite" in q
+        hasWord(q, "presupuesto") || hasWord(q, "limite")
 
     private suspend fun budgetAnswer(
         expenses: List<ExpenseEntity>,
@@ -945,7 +983,7 @@ class LocalAssistant @Inject constructor(
             "llevo", "total", "balance", "resumen", "resumeme",
             "movimiento", "movimientos", "compra", "compras",
             "media", "promedio", "desglose", "desglosa"
-        ).any { it in q }
+        ).any { hasWord(q, it) }
 
     internal fun extractYear(q: String, today: LocalDate): Int? {
         Regex("\\b(19|20)\\d{2}\\b").find(q)?.let { return it.value.toInt() }
@@ -983,8 +1021,23 @@ class LocalAssistant @Inject constructor(
         return monthPeriod(YearMonth.of(year, month))
     }
 
-    private fun monthOf(q: String): Int? =
-        MONTHS.entries.firstOrNull { (name, _) -> "\\b$name\\b".toRegex().containsMatchIn(q) }?.value
+    private fun monthOf(q: String): Int? {
+        MONTHS.entries.firstOrNull { (name, _) ->
+            "\\b$name\\b".toRegex().containsMatchIn(q)
+        }?.let { return it.value }
+        // Typo tier: a token within a single edit of a month name.
+        // Lexicon tokens ("mayor") never fuzzy-match ("mayo"), and two
+        // candidate months resolve to none — never a silent wrong month.
+        val fuzzy = q.split(" ")
+            .filter { it.length >= 5 && it !in INTENT_LEXICON }
+            .flatMap { tok ->
+                MONTHS.entries.filter { (name, _) ->
+                    levenshtein(tok, name, 1) <= 1
+                }.map { it.value }
+            }
+            .distinct()
+        return fuzzy.singleOrNull()
+    }
 
     private fun monthPeriod(ym: YearMonth): Period {
         val from = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -1021,39 +1074,49 @@ class LocalAssistant @Inject constructor(
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    /** EUR first, then alphabetical — deterministic ordering. */
-    private fun <V> Map<String, V>.sortedCurrencies(): List<Map.Entry<String, V>> =
-        entries.sortedBy { if (it.key == "EUR") "" else it.key }
+    /**
+     * Intent keyword detection with typo forgiveness: verbatim substring
+     * (as before) or one token within a single edit of a word of at
+     * least 5 chars. Lexicon tokens are never fuzzy candidates, so a
+     * real word like "mayor" can't be read as a typo of another keyword.
+     * Entity names never go through here — only intent vocabulary.
+     */
+    private fun hasWord(q: String, word: String): Boolean =
+        word in q || (word.length >= 5 && q.split(" ").any {
+            it.length >= 4 && it !in INTENT_LEXICON &&
+                levenshtein(it, word, 1) <= 1
+        })
 
     /**
-     * "gastado X, devueltos Y, neto Z" for one currency — refunds are
-     * only spelled out when they exist.
+     * Typo-forgiving name match, used only after the exact path finds
+     * nothing: term (or one of its tokens) within a small edit distance
+     * of a name or one of its words. Several candidates stay several —
+     * the caller turns them into a clarification, never a silent pick.
      */
-    private fun moneyPhrase(currency: String, m: Money): String = buildString {
-        append("gastado **${formatCents(m.spentCents, currency)}**")
-        if (m.refundedCents > 0) {
-            append(", devueltos **${formatCents(m.refundedCents, currency)}**")
-            append(", neto **${formatCents(m.netCents, currency)}**")
+    private fun fuzzyNames(term: String, names: List<String>): List<String> {
+        if (term.length < 4) return emptyList()
+        val maxDist = if (term.length >= 8) 2 else 1
+        val tokens = term.split(" ").filter { it.length >= 4 }
+        return names.filter { name ->
+            val n = normalize(name)
+            levenshtein(term, n, maxDist) <= maxDist ||
+                n.split(" ").any { w ->
+                    w.length >= 4 && tokens.any { t ->
+                        levenshtein(t, w, 1) <= 1
+                    }
+                }
         }
     }
 
     /**
-     * Per-currency breakdown, one line each — never a combined total
-     * across currencies.
+     * Canonical phrasing — the source of truth every variant must keep
+     * fact-identical to. AnswerComposer alternatives are appended the
+     * same correction note when a typo-tolerant name was resolved.
      */
-    private fun multiCurrencyLines(amounts: Map<String, Money>): String =
-        amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
-            "· $cur: ${moneyPhrase(cur, m)}"
-        }
+    private fun render(answer: AssistantAnswer): String =
+        renderCanonical(answer) + correctionNote(answer)
 
-    /** EUR-equivalent hint appended when conversion is involved —
-     *  empty when every movement is native EUR. */
-    private fun totalsLine(t: ConvertedTotals): String =
-        if (!t.hasConverted && t.missingCount == 0) ""
-        else "\n≈ **${t.display { formatCents(it) }}** en total" +
-            " (referencia BCE)."
-
-    private fun render(answer: AssistantAnswer): String = when (answer) {
+    private fun renderCanonical(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
             val eurHint = totalsLine(answer.totals)
             if (answer.amounts.isEmpty()) {
@@ -1353,8 +1416,72 @@ class LocalAssistant @Inject constructor(
     }
 
     companion object {
-        private val TRIP_WORD = Regex("\\bviaje\\b")
         private val YEAR_REGEX = Regex("(19|20)\\d{2}")
+
+        /** EUR first, then alphabetical — deterministic ordering. */
+        internal fun <V> Map<String, V>.sortedCurrencies(): List<Map.Entry<String, V>> =
+            entries.sortedBy { if (it.key == "EUR") "" else it.key }
+
+        /**
+         * "gastado X, devueltos Y, neto Z" for one currency — refunds are
+         * only spelled out when they exist.
+         */
+        internal fun moneyPhrase(currency: String, m: Money): String = buildString {
+            append("gastado **${formatCents(m.spentCents, currency)}**")
+            if (m.refundedCents > 0) {
+                append(", devueltos **${formatCents(m.refundedCents, currency)}**")
+                append(", neto **${formatCents(m.netCents, currency)}**")
+            }
+        }
+
+        /**
+         * Per-currency breakdown, one line each — never a combined total
+         * across currencies.
+         */
+        internal fun multiCurrencyLines(amounts: Map<String, Money>): String =
+            amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
+                "· $cur: ${moneyPhrase(cur, m)}"
+            }
+
+        /** EUR-equivalent hint appended when conversion is involved —
+         *  empty when every movement is native EUR. */
+        internal fun totalsLine(t: ConvertedTotals): String =
+            if (!t.hasConverted && t.missingCount == 0) ""
+            else "\n≈ **${t.display { formatCents(it) }}** en total" +
+                " (referencia BCE)."
+
+        /** Visible typo disclosure — the correction is never silent. */
+        internal fun correctionNote(answer: AssistantAnswer): String = when (answer) {
+            is AssistantAnswer.Merchant -> note(answer.correctedFrom, answer.name)
+            is AssistantAnswer.Category -> note(answer.correctedFrom, answer.name)
+            is AssistantAnswer.Trip -> note(answer.correctedFrom, answer.name)
+            else -> ""
+        }
+
+        private fun note(from: String?, to: String): String =
+            if (from.isNullOrBlank()) "" else "\n(«$from» → **$to**)"
+
+        /**
+         * Edit distance with early bail-out above [maxDist] — used to
+         * forgive typos in keywords, month names and entity names,
+         * never to merge two different real names.
+         */
+        internal fun levenshtein(a: String, b: String, maxDist: Int): Int {
+            if (kotlin.math.abs(a.length - b.length) > maxDist) return maxDist + 1
+            var prev = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                val cur = IntArray(b.length + 1) { i }
+                var rowMin = i
+                for (j in 1..b.length) {
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+                    if (cur[j] < rowMin) rowMin = cur[j]
+                }
+                if (rowMin > maxDist) return maxDist + 1
+                prev = cur
+            }
+            return prev[b.length]
+        }
 
         private val STOPWORDS = setOf(
             "cuanto", "cuanta", "cuantos", "cuantas", "gaste", "gasto",
@@ -1399,5 +1526,14 @@ class LocalAssistant @Inject constructor(
             "septiembre" to 9, "setiembre" to 9, "octubre" to 10,
             "noviembre" to 11, "diciembre" to 12
         )
+
+        /**
+         * Vocabulary that must never be treated as a typo candidate:
+         * stopwords, intent words and month names — "mayor" is a ranking
+         * keyword, not a misspelled "mayo". Declared last because it
+         * reads the sets above at initialization.
+         */
+        private val INTENT_LEXICON = STOPWORDS + COMPARE_WORDS +
+            MONTHS.keys + setOf("mayor")
     }
 }
