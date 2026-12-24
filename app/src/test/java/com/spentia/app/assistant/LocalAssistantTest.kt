@@ -1042,6 +1042,47 @@ class LocalAssistantTest {
     }
 
     @Test
+    fun `nombre de comercio exacto no se interpreta como errata de intencion`() = runBlocking {
+        // "rubio" está a 1 edición de "subio" (palabra de comparación):
+        // un nombre real de comercio nunca es candidato de errata de
+        // intención — la pregunta de gasto resuelve a Merchant.
+        db.expenseDao().insert(expense("Rubio", 18_00, 2025, 12, 5))
+        val a = resolve("¿cuánto gasté en Rubio?") as AssistantAnswer.Merchant
+        assertEquals("Rubio", a.name)
+        assertEquals(18_00L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(null, a.correctedFrom)
+    }
+
+    @Test
+    fun `nombre de viaje exacto no se interpreta como errata de intencion`() = runBlocking {
+        // "baja" está a 1 edición de "bajo" (comparación): el viaje
+        // resuelve a Trip, nunca a una comparación.
+        val tripBaja = db.tripDao().insert(
+            TripEntity(
+                name = "Baja",
+                startDate = ts(2025, 3, 1),
+                endDate = ts(2025, 3, 5)
+            )
+        )
+        db.expenseDao().insert(
+            expense("Hotel", 50_00, 2025, 12, 4, tripId = tripBaja)
+        )
+        val a = resolve("cuánto llevo en el viaje de Baja") as AssistantAnswer.Trip
+        assertEquals("Baja", a.name)
+        assertEquals(50_00L, a.amounts["EUR"]!!.spentCents)
+    }
+
+    @Test
+    fun `errata en palabra de intencion sigue resolviendo el ranking`() {
+        // "comerco" ~ "comercio" a 1 edición: no es nombre de entidad,
+        // así que la tolerancia a erratas de intención se conserva —
+        // la pregunta resuelve al ranking de comercios.
+        val a = resolve("top 3 comerco con mas gasto")
+        assertTrue(a is AssistantAnswer.Ranking)
+        assertEquals("comercio", (a as AssistantAnswer.Ranking).kind)
+    }
+
+    @Test
     fun `errata con colision entre tipos sigue pidiendo aclaracion`() {
         // "retyro" ~ "Retiro": existe como categoría Y como viaje —
         // dos candidatos → aclaración, nunca una elección silenciosa.
