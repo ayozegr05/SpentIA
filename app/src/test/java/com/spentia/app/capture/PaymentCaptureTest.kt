@@ -86,6 +86,179 @@ class PaymentCaptureTest {
         assertEquals(1, allExpenses().size)
     }
 
+    // ---------- Comercio en avisos de Google Wallet ----------
+
+    @Test
+    fun `wallet toma el comercio del titulo cuando es plausible`() = runBlocking {
+        // Formato real de Wallet: el comercio va en el título y el
+        // cuerpo solo lleva importe + tarjeta. Antes el comercio salía
+        // como "Republic Visa Card" (el "de" dentro de "Trade" casaba
+        // como conector del extractor genérico).
+        val result = process(
+            wallet,
+            title = "HELADERIA LA PLAZA",
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        val e = allExpenses().single()
+        assertEquals("HELADERIA LA PLAZA", e.merchant)
+        assertEquals(250L, e.amountCents)
+        assertEquals("EUR", e.currency)
+        assertEquals(wallet, e.sourcePackage)
+    }
+
+    @Test
+    fun `wallet sin comercio no inventa la tarjeta como comercio`() = runBlocking {
+        val result = process(
+            wallet,
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(null, allExpenses().single().merchant)
+    }
+
+    @Test
+    fun `wallet con comercio al inicio del cuerpo lo extrae`() = runBlocking {
+        // Otro formato Wallet observado: comercio encabezando el texto.
+        val result = process(
+            wallet,
+            text = "LIMA&LIMON 2,40 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals("LIMA&LIMON", allExpenses().single().merchant)
+    }
+
+    @Test
+    fun `wallet con titulo de tarjeta no lo usa como comercio`() = runBlocking {
+        val result = process(
+            wallet,
+            title = "Trade Republic Visa Card",
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(null, allExpenses().single().merchant)
+    }
+
+    @Test
+    fun `wallet acepta comercio que comparte marca con el canal`() = runBlocking {
+        // El filtro de canal es de título completo: "Google Play" y
+        // "Apple Store" son comercios aunque el canal se llame Google
+        // Wallet / Apple Pay.
+        var result = process(
+            wallet,
+            title = "Google Play",
+            text = "12,99 € con Trade Republic Visa Card"
+        )
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+
+        result = process(
+            wallet,
+            title = "Apple Store",
+            text = "49,00 € con Trade Republic Visa Card"
+        )
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+
+        val merchants = allExpenses().map { it.merchant }.toSet()
+        assertEquals(setOf("Google Play", "Apple Store"), merchants)
+    }
+
+    @Test
+    fun `wallet rechaza nombres de canal como comercio`() = runBlocking {
+        for ((title, amount) in listOf(
+            "Google Wallet" to "1,00",
+            "Google Pay" to "2,00",
+            "Apple Pay" to "3,00",
+            "Trade Republic Visa Card" to "4,00"
+        )) {
+            val result = process(
+                wallet,
+                title = title,
+                text = "$amount € con Trade Republic Visa Card"
+            )
+            assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        }
+
+        assertTrue(allExpenses().all { it.merchant == null })
+    }
+
+    @Test
+    fun `wallet rechaza canal aunque el titulo lleve texto de plantilla`() = runBlocking {
+        for ((title, amount) in listOf(
+            "Pago realizado Google Wallet" to "1,00",
+            "Pago realizado Google Pay" to "2,00",
+            "Pago realizado G Pay" to "3,00",
+            "Pago realizado Android Pay" to "4,00",
+            "Pago realizado Samsung Pay" to "5,00",
+            "Pago realizado Visa Card" to "6,00"
+        )) {
+            val result = process(
+                wallet,
+                title = title,
+                text = "$amount € con Trade Republic Visa Card"
+            )
+            assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        }
+
+        assertTrue(allExpenses().all { it.merchant == null })
+    }
+
+    @Test
+    fun `wallet titulo de comercio observado se conserva`() = runBlocking {
+        // Caso real que originó la corrección (nombre del comercio,
+        // sin sufijos de tarjeta ni texto privado).
+        val result = process(
+            wallet,
+            title = "OASIS DEL GELATO",
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals("OASIS DEL GELATO", allExpenses().single().merchant)
+    }
+
+    @Test
+    fun `wallet y banco del mismo cargo se fusionan con comercio del titulo`() = runBlocking {
+        process(
+            wallet,
+            title = "HELADERIA LA PLAZA",
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        val second = process(
+            bank,
+            text = "Gastaste 2,50 € en Heladeria La Plaza."
+        )
+
+        assertTrue(second is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `el titulo de un banco no se confunde con el comercio`() = runBlocking {
+        // La extracción bancaria no cambia: el comercio sale del formato
+        // del cuerpo, nunca del título de la app.
+        val result = process(
+            bank,
+            title = "Trade Republic",
+            text = "Gastaste 5,00 € en Plenergy."
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals("Plenergy", allExpenses().single().merchant)
+    }
+
+    @Test
+    fun `conector generico sigue extrayendo comercio del banco`() = runBlocking {
+        val result = process(bank, text = "Has pagado 7,00 € en TALLER NORTE")
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals("TALLER NORTE", allExpenses().single().merchant)
+    }
+
     @Test
     fun `palabra ignorada descarta la notificacion`() = runBlocking {
         val result = process(
