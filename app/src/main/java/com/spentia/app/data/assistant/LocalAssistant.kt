@@ -237,7 +237,21 @@ class LocalAssistant @Inject constructor(
             .filter { it.isNotBlank() }
             .toSet()
 
-        val year = extractYear(q, today)
+        val term = extractTerm(q, entityTokens)
+
+        // Every entity kind is matched separately so a collision is a
+        // clarification, never a silent pick. Matched names are masked
+        // out of the question before period parsing — a month inside a
+        // resolved entity name ("la categoría Mayo") is a name, not a
+        // date filter. A separately mentioned period still applies.
+        val catMatches = nameMatches(q, catNames, term)
+        val tripMatches = nameMatches(q, tripNames, term)
+        val merchantMatches = nameMatches(q, merchantNames, term)
+        val qPeriods = maskNames(
+            q, catMatches + tripMatches + merchantMatches
+        )
+
+        val year = extractYear(qPeriods, today)
         if (hasWord(q, "viajes", entityTokens) && year != null) {
             return tripYearBalance(expenses, trips, year)
         }
@@ -245,9 +259,8 @@ class LocalAssistant @Inject constructor(
             return AssistantAnswer.AskYear
         }
 
-        val term = extractTerm(q, entityTokens)
-        val period = extractPeriod(q, today, entityTokens)
-        val periodParse = extractPeriods(q, today)
+        val period = extractPeriod(qPeriods, today, entityTokens)
+        val periodParse = extractPeriods(qPeriods, today)
         val periods = periodParse.periods
         // A month that could not be bound to a year is never guessed:
         // when years are present in the question, the association must
@@ -270,11 +283,6 @@ class LocalAssistant @Inject constructor(
             )
         }
 
-        // Every entity kind is matched separately so a collision is a
-        // clarification, never a silent pick.
-        val catMatches = nameMatches(q, catNames, term)
-        val tripMatches = nameMatches(q, tripNames, term)
-        val merchantMatches = nameMatches(q, merchantNames, term)
         // Typo-forgiving tier: runs only when the exact path found
         // nothing, so it can never hijack a different real name. Used
         // by the direct entity questions below — budget and compare
@@ -985,7 +993,9 @@ class LocalAssistant @Inject constructor(
         normalizedQuestion.split(" ")
             .filter { it.isNotBlank() }
             .filter { it !in STOPWORDS }
-            .filter { monthOf(it, entityTokens) == null }
+            // A token that is a real entity name word ("Mayo") is kept
+            // in the term — only genuine month mentions are dropped.
+            .filter { it in entityTokens || monthOf(it) == null }
             .filter { !YEAR_REGEX.matches(it) }
             .joinToString(" ")
             .trim()
@@ -1099,17 +1109,37 @@ class LocalAssistant @Inject constructor(
             .trim()
 
     /**
-     * Intent keyword detection with typo forgiveness: verbatim substring
-     * (as before) or one token within a single edit of a word of at
-     * least 5 chars. Lexicon tokens and words of real entity names are
-     * never fuzzy candidates, so neither "mayor" nor a merchant "Rubio"
-     * can be read as a typo of another keyword ("mayo" / "subió").
+     * Intent keyword detection with typo forgiveness: a literal word
+     * inside a question token (as before, but never inside a real
+     * entity name — "bajo" does not fire within a category "Trabajo")
+     * or one token within a single edit of a word of at least 5 chars.
+     * Lexicon tokens and words of real entity names are never fuzzy
+     * candidates, so neither "mayor" nor a merchant "Rubio" can be
+     * read as a typo of another keyword ("mayo" / "subió").
      */
     private fun hasWord(q: String, word: String, entityTokens: Set<String>): Boolean =
-        word in q || (word.length >= 5 && q.split(" ").any {
-            it.length >= 4 && it !in INTENT_LEXICON &&
-                it !in entityTokens && levenshtein(it, word, 1) <= 1
-        })
+        q.split(" ").any { word in it && it !in entityTokens } ||
+            (word.length >= 5 && q.split(" ").any {
+                it.length >= 4 && it !in INTENT_LEXICON &&
+                    it !in entityTokens && levenshtein(it, word, 1) <= 1
+            })
+
+    /**
+     * Resolved entity-name spans replaced by spaces (positions kept, so
+     * year binding still sees the original layout). Only the FIRST
+     * occurrence of each name is masked — a second, independent month
+     * mention survives as a period.
+     */
+    private fun maskNames(q: String, names: List<String>): String {
+        var masked = q
+        names.map { normalize(it) }
+            .filter { it.isNotBlank() }
+            .sortedByDescending { it.length }
+            .forEach { n ->
+                masked = masked.replaceFirst(n, " ".repeat(n.length))
+            }
+        return masked
+    }
 
     /**
      * Typo-forgiving name match, used only after the exact path finds

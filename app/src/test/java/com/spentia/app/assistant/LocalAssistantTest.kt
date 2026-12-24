@@ -1073,6 +1073,75 @@ class LocalAssistantTest {
     }
 
     @Test
+    fun `categoria cuyo nombre contiene palabra de comparacion no se confunde`() = runBlocking {
+        // "trabajo" contiene "bajo" (palabra de comparación) como
+        // subcadena: un nombre de entidad nunca dispara una intención
+        // literal — la pregunta resuelve a Category, nunca a Compare.
+        val catTrabajo = db.categoryDao().insert(
+            CategoryEntity(name = "Trabajo", icon = "💼", colorHex = "#607D8B")
+        )
+        db.expenseDao().insert(
+            expense("Taxi", 22_00, 2025, 12, 6).copy(categoryId = catTrabajo)
+        )
+        db.expenseDao().insert(
+            expense("Taxi", 10_00, 2025, 11, 3).copy(categoryId = catTrabajo)
+        )
+        val a = resolve("¿cuánto gasté en Trabajo?") as AssistantAnswer.Category
+        assertEquals("Trabajo", a.name)
+        assertEquals(32_00L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(2, a.count)
+        assertEquals("en todo tu historial", a.periodLabel)
+    }
+
+    @Test
+    fun `intencion de comparacion literal como palabra independiente sigue resolviendo`() {
+        // "compara" escrito literalmente como token propio sí expresa
+        // la intención — la detección literal se conserva.
+        val a = resolve("compara mis gastos este mes y el anterior")
+        assertTrue(a is AssistantAnswer.Compare)
+    }
+
+    @Test
+    fun `categoria llamada Mayo no se confunde con el mes`() = runBlocking {
+        // "Mayo" como nombre de entidad no es un filtro temporal:
+        // el total es todo el historial de la categoría.
+        val catMayo = db.categoryDao().insert(
+            CategoryEntity(name = "Mayo", icon = "🌷", colorHex = "#E91E63")
+        )
+        db.expenseDao().insert(
+            expense("Flor", 30_00, 2025, 5, 10).copy(categoryId = catMayo)
+        )
+        db.expenseDao().insert(
+            expense("Flor", 20_00, 2025, 6, 10).copy(categoryId = catMayo)
+        )
+        val a = resolve("¿cuánto gasté en la categoría Mayo?") as AssistantAnswer.Category
+        assertEquals("Mayo", a.name)
+        assertEquals(50_00L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(2, a.count)
+        assertEquals("en todo tu historial", a.periodLabel)
+    }
+
+    @Test
+    fun `periodo mencionado aparte de la entidad Mayo si se aplica`() = runBlocking {
+        // La mención de junio es independiente del nombre de la
+        // categoría — sí filtra el periodo.
+        val catMayo = db.categoryDao().insert(
+            CategoryEntity(name = "Mayo", icon = "🌷", colorHex = "#E91E63")
+        )
+        db.expenseDao().insert(
+            expense("Flor", 30_00, 2025, 5, 10).copy(categoryId = catMayo)
+        )
+        db.expenseDao().insert(
+            expense("Flor", 20_00, 2025, 6, 10).copy(categoryId = catMayo)
+        )
+        val a = resolve("¿cuánto gasté en la categoría Mayo en junio?") as AssistantAnswer.Category
+        assertEquals("Mayo", a.name)
+        assertEquals(20_00L, a.amounts["EUR"]!!.spentCents)
+        assertEquals(1, a.count)
+        assertTrue(a.periodLabel.contains("junio"))
+    }
+
+    @Test
     fun `errata en palabra de intencion sigue resolviendo el ranking`() {
         // "comerco" ~ "comercio" a 1 edición: no es nombre de entidad,
         // así que la tolerancia a erratas de intención se conserva —
