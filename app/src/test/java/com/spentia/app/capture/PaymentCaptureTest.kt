@@ -186,6 +186,41 @@ class PaymentCaptureTest {
     }
 
     @Test
+    fun `wallet rechaza canal aunque el titulo lleve texto de plantilla`() = runBlocking {
+        for ((title, amount) in listOf(
+            "Pago realizado Google Wallet" to "1,00",
+            "Pago realizado Google Pay" to "2,00",
+            "Pago realizado G Pay" to "3,00",
+            "Pago realizado Android Pay" to "4,00",
+            "Pago realizado Samsung Pay" to "5,00",
+            "Pago realizado Visa Card" to "6,00"
+        )) {
+            val result = process(
+                wallet,
+                title = title,
+                text = "$amount € con Trade Republic Visa Card"
+            )
+            assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        }
+
+        assertTrue(allExpenses().all { it.merchant == null })
+    }
+
+    @Test
+    fun `wallet titulo de comercio observado se conserva`() = runBlocking {
+        // Caso real que originó la corrección (nombre del comercio,
+        // sin sufijos de tarjeta ni texto privado).
+        val result = process(
+            wallet,
+            title = "OASIS DEL GELATO",
+            text = "2,50 € con Trade Republic Visa Card"
+        )
+
+        assertTrue(result is PaymentCapture.CaptureResult.Inserted)
+        assertEquals("OASIS DEL GELATO", allExpenses().single().merchant)
+    }
+
+    @Test
     fun `wallet y banco del mismo cargo se fusionan con comercio del titulo`() = runBlocking {
         process(
             wallet,

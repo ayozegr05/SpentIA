@@ -888,27 +888,34 @@ object PaymentCapture {
     }
 
     /**
-     * Canal o tarjeta como TÍTULO COMPLETO (nunca substring): rechaza
-     * "Google Wallet", "Google Pay", "Apple Pay" o "Trade Republic
-     * Visa Card" sin vetar comercios que comparten marca — "Google
-     * Play" o "Apple Store" son comercios plausibles.
+     * Canal o tarjeta en el título: dos niveles.
+     *
+     * - Frases de canal concretas por CONTENCIÓN: "Pago realizado
+     *   Google Pay" es el canal aunque lleve plantilla delante o
+     *   detrás. Son frases específicas — "Google Play" no contiene
+     *   "Google Pay" y sigue siendo un comercio.
+     * - Nombre de canal/marca como TÍTULO COMPLETO: "Visa", "Wallet",
+     *   "Google" o "Trade Republic Visa Card" a secas nombran el
+     *   servicio; un comercio llamado igual que la marca puede
+     *   acompañarse de más palabras.
      */
-    private val channelTitleRegexes = listOf(
-        // Canales de pago y monederos.
-        """google\s+(?:wallet|pay)|android\s+pay|g\s*pay|""" +
-            """samsung\s+(?:pay|wallet)|apple\s+(?:pay|wallet)""",
-        // Nombre del canal a secas: "Wallet", "Google", "Apple",
-        // "Bizum", "PayPal" — el titular del servicio, no un comercio.
-        """wallet|google|apple|bizum|paypal""",
-        // Marca de tarjeta sola.
-        """visa|mastercard|maestro|amex|tarjeta|card""",
-        // Marca/tarjeta como cola del nombre: "Visa Card",
-        // "Trade Republic Visa Card", "Foo Bank Card".
-        """[\p{L} ]+\s+(?:visa|mastercard|maestro|amex|card)"""
-    ).map { Regex("""^$it$""", RegexOption.IGNORE_CASE) }
+    private val channelPhraseRegex = Regex(
+        """\b(?:google\s+(?:wallet|pay)|g\s*pay|android\s+pay|""" +
+            """samsung\s+(?:pay|wallet)|apple\s+(?:pay|wallet|card)|""" +
+            """(?:visa|mastercard|maestro|amex)\s+card)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val bareChannelTitleRegex = Regex(
+        """^(?:wallet|google|apple|bizum|paypal|""" +
+            """visa|mastercard|maestro|amex|tarjeta|card|""" +
+            """[\p{L} ]+\s+(?:visa|mastercard|maestro|amex|card))$""",
+        RegexOption.IGNORE_CASE
+    )
 
     private fun isChannelTitle(text: String): Boolean =
-        channelTitleRegexes.any { it.matches(text) }
+        channelPhraseRegex.containsMatchIn(text) ||
+            bareChannelTitleRegex.matches(text)
 
     /**
      * Encabezado del cuerpo antes del primer dígito: el formato Wallet
