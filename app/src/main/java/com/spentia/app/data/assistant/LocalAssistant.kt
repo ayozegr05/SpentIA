@@ -244,18 +244,18 @@ class LocalAssistant @Inject constructor(
         // out of the question before period parsing — a month inside a
         // resolved entity name ("la categoría Mayo") is a name, not a
         // date filter. A separately mentioned period still applies.
-        val catMatches = nameMatches(q, catNames, term)
-        val tripMatches = nameMatches(q, tripNames, term)
-        val merchantMatches = nameMatches(q, merchantNames, term)
+        val catMatches = nameMatches(q, catNames, term, CATEGORY_MARKERS)
+        val tripMatches = nameMatches(q, tripNames, term, TRIP_MARKERS)
+        val merchantMatches = nameMatches(q, merchantNames, term, MERCHANT_MARKERS)
         val qPeriods = maskNames(
             q, catMatches + tripMatches + merchantMatches
         )
 
         val year = extractYear(qPeriods, today)
-        if (hasWord(q, "viajes", entityTokens) && year != null) {
+        if (hasWord(qPeriods, "viajes", entityTokens) && year != null) {
             return tripYearBalance(expenses, trips, year)
         }
-        if (hasWord(q, "viajes", entityTokens)) {
+        if (hasWord(qPeriods, "viajes", entityTokens)) {
             return AssistantAnswer.AskYear
         }
 
@@ -266,7 +266,7 @@ class LocalAssistant @Inject constructor(
         // when years are present in the question, the association must
         // be unambiguous or the user is asked.
         if (periodParse.ambiguousYear &&
-            (isCompareIntent(q, entityTokens) || periods.size >= 2)) {
+            (isCompareIntent(qPeriods, entityTokens) || periods.size >= 2)) {
             return AssistantAnswer.Clarify(
                 "No me queda claro de qué año es cada mes — " +
                     "escríbelo junto al mes, por ejemplo " +
@@ -292,14 +292,14 @@ class LocalAssistant @Inject constructor(
         val merchFuzzy = merchantMatches.ifEmpty { fuzzyNames(term, merchantNames) }
 
         // ---- budget questions ----
-        if (isBudgetQuestion(q, entityTokens)) {
+        if (isBudgetQuestion(qPeriods, entityTokens)) {
             return budgetAnswer(
                 expenses, categories, catMatches, q, period, today, rates
             )
         }
 
         // ---- comparisons ----
-        if (isCompareIntent(q, entityTokens) || periods.size >= 2) {
+        if (isCompareIntent(qPeriods, entityTokens) || periods.size >= 2) {
             val pair = when {
                 periods.size >= 2 -> periods[0] to periods[1]
                 periods.size == 1 -> previousPeriod(periods[0])
@@ -363,13 +363,13 @@ class LocalAssistant @Inject constructor(
         }
 
         // ---- rankings ----
-        if (isCategoryRanking(q, entityTokens)) {
+        if (isCategoryRanking(qPeriods, entityTokens)) {
             return rankingAnswer(
                 "categoría", expenses, categories,
                 period ?: currentMonth(today), extractLimit(q, 1), rates
             )
         }
-        if (isMerchantRanking(q, entityTokens)) {
+        if (isMerchantRanking(qPeriods, entityTokens)) {
             return rankingAnswer(
                 "comercio", expenses, categories,
                 period ?: currentMonth(today), extractLimit(q, 5), rates
@@ -380,9 +380,9 @@ class LocalAssistant @Inject constructor(
         // "categoría"/"viaje"/"comercio" in the question restricts the
         // match to that kind; otherwise every kind competes and a
         // cross-kind hit is ambiguous.
-        val wantCategory = hasWord(q, "categoria", entityTokens)
-        val wantTrip = hasWord(q, "viaje", entityTokens)
-        val wantMerchant = hasWord(q, "comercio", entityTokens)
+        val wantCategory = hasWord(qPeriods, "categoria", entityTokens)
+        val wantTrip = hasWord(qPeriods, "viaje", entityTokens)
+        val wantMerchant = hasWord(qPeriods, "comercio", entityTokens)
         val catHits = if (wantTrip || wantMerchant) emptyList() else catFuzzy
         val tripHits =
             if (wantCategory || wantMerchant) emptyList() else tripFuzzy
@@ -424,14 +424,14 @@ class LocalAssistant @Inject constructor(
                     expenses, merchHits.first(), period, rates,
                     correctedFrom = if (merchantMatches.isEmpty()) term else null
                 )
-            hasWord(q, "viaje", entityTokens) -> return AssistantAnswer.Ambiguous(
+            hasWord(qPeriods, "viaje", entityTokens) -> return AssistantAnswer.Ambiguous(
                 "viaje",
                 trips.map { it.name }.sorted()
             )
         }
 
         // ---- aggregate questions with no entity ----
-        if (looksLikeSpendingQuestion(q, entityTokens)) {
+        if (looksLikeSpendingQuestion(qPeriods, entityTokens)) {
             if (term.isBlank()) {
                 return summaryAnswer(
                     expenses, categories, period ?: currentMonth(today), rates
@@ -946,10 +946,12 @@ class LocalAssistant @Inject constructor(
     private fun nameMatches(
         normalizedQuestion: String,
         names: List<String>,
-        term: String
+        term: String,
+        markers: Set<String>
     ): List<String> {
+        val tokens = normalizedQuestion.split(" ")
         val typed = names.filter {
-            it.isNotBlank() && normalizedQuestion.contains(normalize(it))
+            it.isNotBlank() && entityOccurrence(tokens, it, markers)
         }
         // If the user wrote several names verbatim, the longest absorbs
         // the ones contained in it ("amazon fresh" absorbs "amazon");
@@ -980,6 +982,39 @@ class LocalAssistant @Inject constructor(
             }
         }
         return resolution.sortedByDescending { it.length }
+    }
+
+    /**
+     * A name occurs as a delimited token span in the question — never
+     * as a substring of another word ("bajo" does not match inside
+     * "trabajo"). A single-token name that is itself intent vocabulary
+     * ("bajo", "mayo", "gasto") counts only when the question marks
+     * the entity kind explicitly ("la categoría Bajo") — an
+     * independent intent-word occurrence is not claimed by the entity.
+     */
+    private fun entityOccurrence(
+        tokens: List<String>,
+        name: String,
+        markers: Set<String>
+    ): Boolean {
+        val nt = normalize(name).split(" ").filter { it.isNotBlank() }
+        if (nt.isEmpty()) return false
+        val lexiconName = nt.size == 1 && nt[0] in INTENT_LEXICON
+        return tokens.windowed(nt.size).mapIndexed { i, w -> i to w }
+            .any { (i, w) -> w == nt && (!lexiconName || markedBefore(tokens, i, markers)) }
+    }
+
+    /** The kind marker precedes the name, allowing only articles and
+     *  prepositions between ("la categoría de Bajo"). */
+    private fun markedBefore(
+        tokens: List<String>,
+        pos: Int,
+        markers: Set<String>
+    ): Boolean {
+        val skip = setOf("de", "del", "la", "el", "los", "las", "mi", "mis")
+        var i = pos - 1
+        while (i >= 0 && tokens[i] in skip) i--
+        return i >= 0 && tokens[i] in markers
     }
 
     /**
@@ -1110,19 +1145,22 @@ class LocalAssistant @Inject constructor(
 
     /**
      * Intent keyword detection with typo forgiveness: a literal word
-     * inside a question token (as before, but never inside a real
-     * entity name — "bajo" does not fire within a category "Trabajo")
-     * or one token within a single edit of a word of at least 5 chars.
-     * Lexicon tokens and words of real entity names are never fuzzy
-     * candidates, so neither "mayor" nor a merchant "Rubio" can be
-     * read as a typo of another keyword ("mayo" / "subió").
+     * inside a question token (never inside a real entity-name token —
+     * "bajo" does not fire within a category "Trabajo" — unless that
+     * token is itself intent vocabulary: an entity named "Bajo" does
+     * not silence a literally written "bajó"), or one token within a
+     * single edit of a word of at least 5 chars. Lexicon tokens and
+     * words of real entity names are never fuzzy candidates, so
+     * neither "mayor" nor a merchant "Rubio" can be read as a typo of
+     * another keyword ("mayo" / "subió").
      */
     private fun hasWord(q: String, word: String, entityTokens: Set<String>): Boolean =
-        q.split(" ").any { word in it && it !in entityTokens } ||
-            (word.length >= 5 && q.split(" ").any {
-                it.length >= 4 && it !in INTENT_LEXICON &&
-                    it !in entityTokens && levenshtein(it, word, 1) <= 1
-            })
+        q.split(" ").any {
+            word in it && (it !in entityTokens || it in INTENT_LEXICON)
+        } || (word.length >= 5 && q.split(" ").any {
+            it.length >= 4 && it !in INTENT_LEXICON &&
+                it !in entityTokens && levenshtein(it, word, 1) <= 1
+        })
 
     /**
      * Resolved entity-name spans replaced by spaces (positions kept, so
@@ -1589,5 +1627,11 @@ class LocalAssistant @Inject constructor(
          */
         private val INTENT_LEXICON = STOPWORDS + COMPARE_WORDS +
             MONTHS.keys + setOf("mayor")
+
+        /** Kind markers that explicitly claim a lexicon-named entity
+         *  ("la categoría Bajo", "el viaje Mayo"). */
+        private val CATEGORY_MARKERS = setOf("categoria", "categorias")
+        private val TRIP_MARKERS = setOf("viaje", "viajes")
+        private val MERCHANT_MARKERS = setOf("comercio", "tienda")
     }
 }

@@ -1142,6 +1142,46 @@ class LocalAssistantTest {
     }
 
     @Test
+    fun `categoria que comparte token con intencion no bloquea la comparacion`() = runBlocking {
+        // Existe una categoría llamada "Bajo", pero el "bajó" de la
+        // pregunta es la intención de comparación — una palabra de
+        // intención independiente funciona aunque otra entidad
+        // comparta el token. La comparación filtra Comida.
+        db.categoryDao().insert(
+            CategoryEntity(name = "Bajo", icon = "📉", colorHex = "#795548")
+        )
+        val catComida = db.categoryDao().insert(
+            CategoryEntity(name = "Comida", icon = "🍔", colorHex = "#FF9800")
+        )
+        db.expenseDao().insert(
+            expense("Bar", 40_00, 2025, 12, 5).copy(categoryId = catComida)
+        )
+        db.expenseDao().insert(
+            expense("Bar", 30_00, 2025, 11, 5).copy(categoryId = catComida)
+        )
+        val a = resolve("¿bajó el gasto en la categoría Comida este mes?")
+        assertTrue(a is AssistantAnswer.Compare)
+        assertEquals("gasto en Comida", (a as AssistantAnswer.Compare).subject)
+    }
+
+    @Test
+    fun `mencion marcada de categoria con nombre de intencion resuelve a la categoria`() = runBlocking {
+        // "la categoría Bajo" marca explícitamente la entidad — la
+        // mención resuelve a Category aunque "bajo" sea vocabulario
+        // de comparación.
+        val catBajo = db.categoryDao().insert(
+            CategoryEntity(name = "Bajo", icon = "📉", colorHex = "#795548")
+        )
+        db.expenseDao().insert(
+            expense("Ticket", 15_00, 2025, 12, 7).copy(categoryId = catBajo)
+        )
+        val a = resolve("¿cuánto gasté en la categoría Bajo?") as AssistantAnswer.Category
+        assertEquals("Bajo", a.name)
+        assertEquals(15_00L, a.amounts["EUR"]!!.spentCents)
+        assertEquals("en todo tu historial", a.periodLabel)
+    }
+
+    @Test
     fun `errata en palabra de intencion sigue resolviendo el ranking`() {
         // "comerco" ~ "comercio" a 1 edición: no es nombre de entidad,
         // así que la tolerancia a erratas de intención se conserva —
