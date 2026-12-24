@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -115,7 +116,7 @@ class BackupManagerTest {
         listOf(expPlan, expPaid, expFree).map { it.withFrozenFx() }
 
     @Test
-    fun `v4 round-trip preserves all six tables byte-for-byte`() = runBlocking {
+    fun `v5 round-trip preserves all six tables byte-for-byte`() = runBlocking {
         seed()
         val json = exportJson()
         val result = BackupManager.restore(db, json)
@@ -128,10 +129,34 @@ class BackupManagerTest {
     }
 
     @Test
-    fun `export contains all six arrays and format version 4`() = runBlocking {
+    fun `CSV-01 provenance and original-amount fields round-trip`() = runBlocking {
+        seed()
+        db.expenseDao().insert(
+            ExpenseEntity(
+                amountCents = 259, currency = "EUR", merchant = "APPSMKT* X",
+                categoryId = 1, sourcePackage = "traderepublic-csv",
+                rawText = "desc", timestamp = 1_700_300_000_000L,
+                type = "EXPENSE", seenSources = "traderepublic-csv",
+                fxDate = "2023-11-20",
+                originalAmountCents = -299, originalCurrency = "USD",
+                externalId = "tx-abc"
+            )
+        )
+        val json = exportJson()
+        assertEquals(5, JsonParser.parseString(json).asJsonObject.get("version").asInt)
+        assertTrue(json.contains("\"externalId\":\"tx-abc\""))
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
+        db.expenseDao().getAll().first { it.externalId == "tx-abc" }.let {
+            assertEquals(-299L, it.originalAmountCents)
+            assertEquals("USD", it.originalCurrency)
+        }
+    }
+
+    @Test
+    fun `export contains all six arrays and format version 5`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject
-        assertEquals(4, obj.get("version").asInt)
+        assertEquals(5, obj.get("version").asInt)
         listOf(
             "categories", "rules", "expenses", "trips", "installments", "fxRates"
         ).forEach {
@@ -285,14 +310,56 @@ class BackupManagerTest {
         seed()
         val before = snapshot()
         listOf(
-            """{"version":5}""" to 5, """{"version":0}""" to 0, """{"version":99}""" to 99
+            """{"version":6}""" to 6, """{"version":0}""" to 0, """{"version":99}""" to 99
         ).forEach { (json, v) ->
             val r = BackupManager.restore(db, json)
             assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)
         }
         assertTrue(BackupManager.restore(db, """{"version":"2"}""") is RestoreResult.Invalid)
         assertTrue(BackupManager.restore(db, """{"categories":[]}""") is RestoreResult.Invalid)
+        // v5 is in-range but a bare object still fails validation.
+        assertTrue(BackupManager.restore(db, """{"version":5}""") is RestoreResult.Invalid)
         assertEquals(before, snapshot())
+    }
+
+    // ---------- v5 versioning contract ----------
+
+    @Test
+    fun `v4-era version policy refuses v5 instead of dropping fields`() {
+        // Contract test for CSV-01 backward compatibility: the old
+        // builds' acceptance range was MIN_VERSION..4 — a v5 file is
+        // REJECTED outright, never restored with externalId and the
+        // original-amount fields silently dropped.
+        assertEquals(5, BackupManager.VERSION)
+        assertTrue(5 !in BackupManager.MIN_VERSION..4)
+        assertTrue(5 in BackupManager.MIN_VERSION..BackupManager.VERSION)
+    }
+
+    @Test
+    fun `restoring a v4 file keeps historical behaviour`() = runBlocking {
+        seed()
+        // A v4 file legitimately lacks the CSV-01 fields: they
+        // restore as null and fxDate-less rows keep the documented
+        // freeze-on-restore behaviour.
+        val v4 = """{
+            "version":4,"exportedAt":1700000000000,
+            "categories":[{"id":1,"name":"Comida","icon":"i","colorHex":"#FF0000"}],
+            "rules":[],
+            "expenses":[{"id":10,"amountCents":1500,"currency":"EUR",
+                "merchant":"Tienda","categoryId":1,
+                "sourcePackage":"com.bank","rawText":"txt",
+                "timestamp":1700000000000,"type":"EXPENSE"}],
+            "trips":[],"installments":[],"fxRates":[]
+        }"""
+        assertEquals(RestoreResult.Success, BackupManager.restore(db, v4))
+        val e = db.expenseDao().getAll().single()
+        assertNull(e.externalId)
+        assertNull(e.originalAmountCents)
+        assertNull(e.originalCurrency)
+        assertEquals(
+            com.spentia.app.data.money.FxDates.fxDateOf(1700000000000L),
+            e.fxDate
+        )
     }
 
     // ---------- rejection: ids and values ----------

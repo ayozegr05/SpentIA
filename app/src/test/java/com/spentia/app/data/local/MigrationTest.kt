@@ -140,13 +140,15 @@ class MigrationTest {
         assertEquals(1, trips.size)
         assertEquals("Viaje Test", trips.first().name)
 
-        // The migration really ran: user_version is now 25 and new rows
+        // The migration really ran: user_version is now 26 and new rows
         // can carry the manual-override flag. The 21→22 step adds the
         // capture_events identity table; 22→23 adds the expenses
         // seenSources column; 23→24 adds chargeState/userEdited;
         // 24→25 (FX-01) adds fx_rates + expenses.fxDate and normalizes
-        // type NULL → EXPENSE — none of them loses existing data.
-        assertEquals(25, migrated.openHelper.readableDatabase.version)
+        // type NULL → EXPENSE; 25→26 (CSV-01) adds the original
+        // amount/currency context and the externalId provenance —
+        // none of them loses existing data.
+        assertEquals(26, migrated.openHelper.readableDatabase.version)
         // FX-01 (24→25): type NULL legado se normaliza a EXPENSE y
         // fxDate se rellena desde el timestamp en la zona local —
         // la fila 2 del fixture v20 lleva ambos a NULL.
@@ -161,6 +163,23 @@ class MigrationTest {
         assertNull(migrated.expenseDao().getAll().first().seenSources)
         assertNull(migrated.expenseDao().getAll().first().chargeState)
         assertFalse(migrated.expenseDao().getAll().first().userEdited)
+        // CSV-01 (25→26): the new provenance/context columns land NULL
+        // on every existing row and accept values on new inserts.
+        val migratedRow = migrated.expenseDao().getAll().first()
+        assertNull(migratedRow.originalAmountCents)
+        assertNull(migratedRow.originalCurrency)
+        assertNull(migratedRow.externalId)
+        val csvId = migrated.expenseDao().insert(
+            migratedRow.copy(
+                id = 0, originalAmountCents = -299,
+                originalCurrency = "USD", externalId = "tx-test"
+            )
+        )
+        migrated.expenseDao().getById(csvId)!!.let {
+            assertEquals(-299L, it.originalAmountCents)
+            assertEquals("USD", it.originalCurrency)
+            assertEquals("tx-test", it.externalId)
+        }
         assertTrue(migrated.captureEventDao().getAll().isEmpty())
         val newId = migrated.expenseDao().insert(
             expenses.first().copy(

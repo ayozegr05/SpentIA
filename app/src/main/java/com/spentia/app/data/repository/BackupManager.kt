@@ -28,6 +28,12 @@ import kotlinx.coroutines.CancellationException
  *   `fxRates` table — a v4 restore reproduces every historical EUR
  *   equivalent exactly, offline and in any timezone. Older builds
  *   reject v4 explicitly via the version bounds.
+ * - v5 (CSV-01): adds optional expense `externalId` (stable import
+ *   source identity) and `originalAmountCents`/`originalCurrency`
+ *   (merchant-currency context). Older builds reject v5 via the
+ *   version bounds instead of restoring while silently dropping
+ *   those fields — losing externalId would let a later reimport of
+ *   the same CSV create duplicate movements.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
  * any write (BackupValidator), then all five tables are replaced in a
@@ -38,7 +44,7 @@ import kotlinx.coroutines.CancellationException
  */
 object BackupManager {
 
-    const val VERSION = 4
+    const val VERSION = 5
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1

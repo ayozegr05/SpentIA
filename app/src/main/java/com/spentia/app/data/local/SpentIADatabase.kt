@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
         InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class,
         FxRateEntity::class
     ],
-    version = 25,
+    version = 26,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -367,6 +367,20 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // CSV-01: original charge amount/currency (context for
+                // international card movements — never summed) and the
+                // stable external transaction id used for idempotent
+                // CSV reimports. All nullable; existing rows keep NULL.
+                db.execSQL(
+                    "ALTER TABLE expenses ADD COLUMN originalAmountCents INTEGER"
+                )
+                db.execSQL("ALTER TABLE expenses ADD COLUMN originalCurrency TEXT")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN externalId TEXT")
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -376,7 +390,8 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
-            MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25
+            MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25,
+            MIGRATION_25_26
         )
 
         fun get(context: Context): SpentIADatabase =

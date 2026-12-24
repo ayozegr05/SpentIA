@@ -204,6 +204,11 @@ internal fun ExpenseRow(
                 }
                 val details = listOfNotNull(
                     sourceLabel(expense),
+                    // CSV-01: original charge in merchant currency —
+                    // context only, never summed or re-converted.
+                    expense.originalAmountCents?.let {
+                        "orig. " + formatCents(it, expense.originalCurrency ?: "")
+                    },
                     expense.installmentNo?.let { "Plazo $it/${expense.installmentTotal ?: 3}" },
                     tripName?.let { "✈ $it" },
                     when (expense.chargeState) {

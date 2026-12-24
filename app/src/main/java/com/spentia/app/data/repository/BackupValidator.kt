@@ -187,6 +187,14 @@ object BackupValidator {
         o.optNum("installmentPlanId"); o.optInt("installmentNo"); o.optInt("installmentTotal")
         o.optBool("tripManual"); o.optBool("userEdited")
         o.optStr("chargeState"); o.optStr("seenSources")
+        // CSV-01 (v5): optional provenance/context fields — strict
+        // typing, absent on rows predating the columns.
+        o.optNum("originalAmountCents")
+        val originalCurrency = o.optStr("originalCurrency")
+        o.optStr("externalId")
+        if (originalCurrency != null && originalCurrency.isBlank()) {
+            fail("expense has blank originalCurrency")
+        }
         val fxDate = o.optStr("fxDate")
         if (fxDate != null && !FxDates.isIsoDate(fxDate)) {
             fail("expense fxDate is not an ISO date")

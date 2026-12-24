@@ -138,6 +138,7 @@ internal fun sourceLabel(expense: ExpenseEntity): String? {
             if (expense.merchant.equals("Ticket escaneado", ignoreCase = true)) null
             else "Ticket"
         "manual" -> "Manual"
+        com.spentia.app.core.TrCsvImport.SOURCE_PACKAGE -> "Trade Republic (CSV)"
         "tarjeta" -> "Tarjeta"
         "bizum" -> "Bizum"
         "efectivo" -> "Efectivo"
