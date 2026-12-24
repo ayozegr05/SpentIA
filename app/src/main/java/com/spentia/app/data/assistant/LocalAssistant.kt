@@ -237,7 +237,7 @@ class LocalAssistant @Inject constructor(
             .filter { it.isNotBlank() }
             .toSet()
 
-        val term = extractTerm(q, entityTokens)
+        val term = extractTerm(q, entityTokens, KIND_MARKERS)
 
         // Every entity kind is matched separately so a collision is a
         // clarification, never a silent pick. Matched names are masked
@@ -287,9 +287,18 @@ class LocalAssistant @Inject constructor(
         // nothing, so it can never hijack a different real name. Used
         // by the direct entity questions below — budget and compare
         // paths stay on exact matches and keep asking when unsure.
-        val catFuzzy = catMatches.ifEmpty { fuzzyNames(term, catNames) }
-        val tripFuzzy = tripMatches.ifEmpty { fuzzyNames(term, tripNames) }
-        val merchFuzzy = merchantMatches.ifEmpty { fuzzyNames(term, merchantNames) }
+        // Lexicon-named entities stay out of the typo tier: a typo'd
+        // month/intent word can't verify its marker, so claiming it
+        // would silently turn a period back into a name.
+        val catFuzzy = catMatches.ifEmpty {
+            fuzzyNames(term, catNames.filter { !isLexiconName(it) })
+        }
+        val tripFuzzy = tripMatches.ifEmpty {
+            fuzzyNames(term, tripNames.filter { !isLexiconName(it) })
+        }
+        val merchFuzzy = merchantMatches.ifEmpty {
+            fuzzyNames(term, merchantNames.filter { !isLexiconName(it) })
+        }
 
         // ---- budget questions ----
         if (isBudgetQuestion(qPeriods, entityTokens)) {
@@ -967,7 +976,13 @@ class LocalAssistant @Inject constructor(
             }
         }
         val container = if (term.isNotBlank()) {
-            names.filter { normalize(it).contains(term) }
+            names.filter {
+                normalize(it).contains(term) &&
+                    // A lexicon-named entity ("Mayo") needs its marker
+                    // here too — the partial-match fallback can't
+                    // claim an unmarked month/intent word either.
+                    (!isLexiconName(it) || entityOccurrence(tokens, it, markers))
+            }
         } else {
             emptyList()
         }
@@ -999,10 +1014,17 @@ class LocalAssistant @Inject constructor(
     ): Boolean {
         val nt = normalize(name).split(" ").filter { it.isNotBlank() }
         if (nt.isEmpty()) return false
-        val lexiconName = nt.size == 1 && nt[0] in INTENT_LEXICON
+        val lexiconName = isLexiconName(name)
         return tokens.windowed(nt.size).mapIndexed { i, w -> i to w }
             .any { (i, w) -> w == nt && (!lexiconName || markedBefore(tokens, i, markers)) }
     }
+
+    /** A single-token entity name that is itself intent or month
+     *  vocabulary ("Mayo", "Bajo", "gasto"). */
+    private fun isLexiconName(name: String): Boolean =
+        normalize(name).split(" ")
+            .filter { it.isNotBlank() }
+            .singleOrNull() in INTENT_LEXICON
 
     /** The kind marker precedes the name, allowing only articles and
      *  prepositions between ("la categoría de Bajo"). */
@@ -1023,17 +1045,24 @@ class LocalAssistant @Inject constructor(
      */
     internal fun extractTerm(
         normalizedQuestion: String,
-        entityTokens: Set<String> = emptySet()
-    ): String =
-        normalizedQuestion.split(" ")
-            .filter { it.isNotBlank() }
-            .filter { it !in STOPWORDS }
-            // A token that is a real entity name word ("Mayo") is kept
-            // in the term — only genuine month mentions are dropped.
-            .filter { it in entityTokens || monthOf(it) == null }
-            .filter { !YEAR_REGEX.matches(it) }
-            .joinToString(" ")
-            .trim()
+        entityTokens: Set<String> = emptySet(),
+        markers: Set<String> = emptySet()
+    ): String {
+        val tokens = normalizedQuestion.split(" ")
+        return tokens.mapIndexedNotNull { i, it ->
+            when {
+                it.isBlank() || it in STOPWORDS || YEAR_REGEX.matches(it) -> null
+                // A real entity name word is kept — unless it is also
+                // intent/month vocabulary with no kind marker before
+                // its occurrence ("gasté en mayo" reads as the month).
+                it in entityTokens &&
+                    (it !in INTENT_LEXICON ||
+                        markedBefore(tokens, i, markers)) -> it
+                monthOf(it) == null -> it
+                else -> null
+            }
+        }.joinToString(" ").trim()
+    }
 
     private fun looksLikeSpendingQuestion(
         q: String,
@@ -1633,5 +1662,7 @@ class LocalAssistant @Inject constructor(
         private val CATEGORY_MARKERS = setOf("categoria", "categorias")
         private val TRIP_MARKERS = setOf("viaje", "viajes")
         private val MERCHANT_MARKERS = setOf("comercio", "tienda")
+        private val KIND_MARKERS =
+            CATEGORY_MARKERS + TRIP_MARKERS + MERCHANT_MARKERS
     }
 }

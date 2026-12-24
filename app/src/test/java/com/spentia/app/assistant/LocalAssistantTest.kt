@@ -1122,6 +1122,24 @@ class LocalAssistantTest {
     }
 
     @Test
+    fun `mes sin marcador no se reclama por una categoria llamada Mayo`() = runBlocking {
+        // La categoría "Mayo" existe, pero la pregunta no la marca —
+        // "mayo" es el mes y la respuesta es el resumen del periodo.
+        val catMayo = db.categoryDao().insert(
+            CategoryEntity(name = "Mayo", icon = "🌷", colorHex = "#E91E63")
+        )
+        db.expenseDao().insert(
+            expense("Flor", 30_00, 2025, 5, 10).copy(categoryId = catMayo)
+        )
+        db.expenseDao().insert(
+            expense("Flor", 20_00, 2025, 6, 10).copy(categoryId = catMayo)
+        )
+        val a = resolve("¿cuánto gasté en mayo?")
+        assertTrue(a is AssistantAnswer.Summary)
+        assertTrue((a as AssistantAnswer.Summary).periodLabel.contains("mayo"))
+    }
+
+    @Test
     fun `periodo mencionado aparte de la entidad Mayo si se aplica`() = runBlocking {
         // La mención de junio es independiente del nombre de la
         // categoría — sí filtra el periodo.
