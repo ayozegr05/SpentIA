@@ -77,7 +77,8 @@ internal fun mergeDateKeepingTime(dateMillis: Long, timeSourceMillis: Long): Lon
 /**
  * Campo de nota con autocompletado: al escribir (o enfocar) despliega
  * las notas existentes que coinciden; un toque rellena el campo. El
- * popup no es enfocable para no cerrar el teclado.
+ * popup no es enfocable para no cerrar el teclado; al perder el foco
+ * se cierra para no seguir cubriendo los controles de debajo.
  */
 @Composable
 internal fun NoteAutocompleteField(
@@ -100,7 +101,7 @@ internal fun NoteAutocompleteField(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .onFocusChanged { if (it.isFocused) expanded = true }
+                .onFocusChanged { expanded = it.isFocused }
         )
         DropdownMenu(
             expanded = expanded && matches.isNotEmpty(),

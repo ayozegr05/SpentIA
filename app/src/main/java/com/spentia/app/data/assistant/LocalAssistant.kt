@@ -1522,7 +1522,9 @@ class LocalAssistant @Inject constructor(
         is AssistantAnswer.NotFound -> buildString {
             append("No encuentro \"${answer.term}\" en tu historial.")
             if (answer.candidates.isNotEmpty()) {
-                append(" Comercios registrados: ${answer.candidates.joinToString(", ")}.")
+                // La lista mezcla comercios, categorías y viajes —
+                // la etiqueta no puede llamarlos solo comercios.
+                append(" Sugerencias: ${answer.candidates.joinToString(", ")}.")
             }
         }
 

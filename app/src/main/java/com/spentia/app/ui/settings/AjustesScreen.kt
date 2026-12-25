@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,7 +50,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.spentia.app.BuildConfig
 import com.spentia.app.core.RestoreRecovery
 import com.spentia.app.data.repository.BackupCrypto
@@ -99,6 +106,7 @@ fun AjustesScreen(
     /** Monotonic counter so a slow earlier read can never overwrite
      *  a newer status — only the latest issued refresh applies. */
     var recoverySeq by remember { mutableIntStateOf(0) }
+    var autoSeq by remember { mutableIntStateOf(0) }
     // Gate and pending payload live in the ViewModel: they survive an
     // Activity recreation so a picker callback still finds its owner
     // and the export content. Never persisted — memory only.
@@ -125,6 +133,16 @@ fun AjustesScreen(
         }
     }
 
+    fun refreshAutoStatus() {
+        val seq = ++autoSeq
+        scope.launch {
+            val s = withContext(Dispatchers.IO) {
+                com.spentia.app.core.AutoBackups.status(context)
+            }
+            if (seq == autoSeq) autoStatus = s
+        }
+    }
+
     LaunchedEffect(Unit) {
         // A worker coroutine that died with the previous composition
         // (recreation mid-operation) leaves the ViewModel-held gate
@@ -137,10 +155,39 @@ fun AjustesScreen(
                 Toast.LENGTH_SHORT
             ).show()
         }
-        autoStatus = withContext(Dispatchers.IO) {
-            com.spentia.app.core.AutoBackups.status(context)
-        }
+        refreshAutoStatus()
         refreshRecoveryStatus()
+    }
+
+    // The status line follows reality on every path that can change it:
+    // returning to the screen (worker ran in the meantime) and the
+    // unique-work observation (worker finishes while it stays visible).
+    // No polling — lifecycle + WorkManager signals only.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val resumeObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshAutoStatus()
+        }
+        lifecycleOwner.lifecycle.addObserver(resumeObserver)
+        val workLive = WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWorkLiveData(
+                com.spentia.app.core.AutoBackups.WORK_NAME
+            )
+        var lastSeen: WorkInfo.State? = null
+        val workObserver = Observer<List<WorkInfo>> { infos ->
+            val state = infos.firstOrNull()?.state
+            if (lastSeen != null && state == WorkInfo.State.SUCCEEDED &&
+                lastSeen != WorkInfo.State.SUCCEEDED
+            ) {
+                refreshAutoStatus()
+            }
+            lastSeen = state
+        }
+        workLive.observe(lifecycleOwner, workObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(resumeObserver)
+            workLive.removeObserver(workObserver)
+        }
     }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -943,6 +990,10 @@ fun AjustesScreen(
                                         BackupManager.RestoreResult.Failed ->
                                             toast("Error al restaurar el backup")
                                     }
+                                    // A restore regenerates the automatic
+                                    // copy — the line must not keep the
+                                    // pre-restore status.
+                                    refreshAutoStatus()
                                     refreshRecoveryStatus()
                                 } finally {
                                     pickerGate.settle(op)
@@ -1007,6 +1058,7 @@ fun AjustesScreen(
                                         BackupManager.RestoreResult.Failed ->
                                             toast("Error al restaurar el backup")
                                     }
+                                    refreshAutoStatus()
                                     refreshRecoveryStatus()
                                 } finally {
                                     pickerGate.settle(op)
@@ -1058,6 +1110,7 @@ fun AjustesScreen(
                                     else ->
                                         toast("No se pudo deshacer la restauración")
                                 }
+                                refreshAutoStatus()
                                 refreshRecoveryStatus()
                             } finally {
                                 pickerGate.settle(op)
