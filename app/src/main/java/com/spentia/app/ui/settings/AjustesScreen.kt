@@ -176,11 +176,7 @@ fun AjustesScreen(
         var lastSeen: WorkInfo.State? = null
         val workObserver = Observer<List<WorkInfo>> { infos ->
             val state = infos.firstOrNull()?.state
-            if (lastSeen != null && state == WorkInfo.State.SUCCEEDED &&
-                lastSeen != WorkInfo.State.SUCCEEDED
-            ) {
-                refreshAutoStatus()
-            }
+            if (autoBackupRunFinished(lastSeen, state)) refreshAutoStatus()
             lastSeen = state
         }
         workLive.observe(lifecycleOwner, workObserver)
@@ -1291,3 +1287,15 @@ internal fun safPickerOutcome(op: Long?, awaiting: Boolean): SafPickerOutcome = 
     awaiting -> SafPickerOutcome.REPORT_LOST
     else -> SafPickerOutcome.IGNORE
 }
+
+/** Whether a WorkInfo state transition means the auto-backup worker
+ *  finished a run and wrote its result. Periodic work never reaches
+ *  SUCCEEDED — a completed run cycles RUNNING -> ENQUEUED (re-queued
+ *  for the next period), and a failed one leaves RUNNING too. Any
+ *  transition out of RUNNING is a finished run; the initial ENQUEUED
+ *  observation (no run seen) is not. */
+internal fun autoBackupRunFinished(
+    previous: WorkInfo.State?,
+    current: WorkInfo.State?,
+): Boolean = previous == WorkInfo.State.RUNNING &&
+    current != null && current != WorkInfo.State.RUNNING
