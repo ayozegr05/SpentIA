@@ -1128,15 +1128,21 @@ class LocalAssistantTest {
         val catMayo = db.categoryDao().insert(
             CategoryEntity(name = "Mayo", icon = "🌷", colorHex = "#E91E63")
         )
+        val baseline = resolve("¿cuánto gasté en mayo?") as AssistantAnswer.Summary
         db.expenseDao().insert(
             expense("Flor", 30_00, 2025, 5, 10).copy(categoryId = catMayo)
         )
         db.expenseDao().insert(
             expense("Flor", 20_00, 2025, 6, 10).copy(categoryId = catMayo)
         )
-        val a = resolve("¿cuánto gasté en mayo?")
-        assertTrue(a is AssistantAnswer.Summary)
-        assertTrue((a as AssistantAnswer.Summary).periodLabel.contains("mayo"))
+        val a = resolve("¿cuánto gasté en mayo?") as AssistantAnswer.Summary
+        assertTrue(a.periodLabel.contains("mayo"))
+        // Differential: the mayo movement adds its 30 € and one movement;
+        // the june movement (20 €) contributes nothing — the answer is the
+        // mayo period, not the whole "Mayo" category.
+        assertEquals(baseline.net.knownCents + 30_00L, a.net.knownCents)
+        assertEquals(baseline.expenseCount + 1, a.expenseCount)
+        assertEquals(baseline.movementCount + 1, a.movementCount)
     }
 
     @Test
