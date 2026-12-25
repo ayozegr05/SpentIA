@@ -19,6 +19,7 @@ import com.spentia.app.ui.chat.ChatViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1236,6 +1237,17 @@ class LocalAssistantTest {
     fun `errata sin candidato sigue siendo no encontrado`() {
         val a = resolve("cuanto gaste en xyzquop")
         assertTrue(a is AssistantAnswer.NotFound)
+    }
+
+    @Test
+    fun `sugerencias de notfound no se etiquetan como solo comercios`() = runBlocking {
+        // La lista de candidatos mezcla comercios, categorías y viajes —
+        // la etiqueta no puede llamarlos solo "Comercios registrados".
+        val a = resolve("cuanto gaste en xyzquop") as AssistantAnswer.NotFound
+        val text = assistant.answer("cuanto gaste en xyzquop", today)
+        assertTrue(a.candidates.isNotEmpty())
+        assertTrue(text.contains("Sugerencias:"))
+        assertFalse(text.contains("Comercios registrados"))
     }
 
     @Test
