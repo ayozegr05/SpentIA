@@ -1,5 +1,6 @@
 package com.spentia.app.ui.chat
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,7 +49,12 @@ import com.spentia.app.ui.util.chatMarkdown
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
-    viewModel: ChatViewModel = hiltViewModel()
+    // Activity-scoped: tab switches pop the Chat NavBackStackEntry and
+    // would clear a destination-scoped ViewModel. The conversation lives
+    // in memory only — process death starts a fresh session.
+    viewModel: ChatViewModel = hiltViewModel(
+        viewModelStoreOwner = LocalContext.current as ComponentActivity
+    )
 ) {
     val state by viewModel.uiState.collectAsState()
     var input by remember { mutableStateOf("") }
