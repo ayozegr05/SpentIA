@@ -29,7 +29,6 @@ android {
         // Defaults are empty; the debug build type injects real keys from
         // local.properties, so `dist`/`release` artifacts never embed them.
         buildConfigField("String", "GEMINI_API_KEY", "\"\"")
-        buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
     }
 
     buildTypes {
@@ -38,11 +37,6 @@ android {
                 "String",
                 "GEMINI_API_KEY",
                 "\"${localProperties.getProperty("GEMINI_API_KEY", "")}\""
-            )
-            buildConfigField(
-                "String",
-                "OPENROUTER_API_KEY",
-                "\"${localProperties.getProperty("OPENROUTER_API_KEY", "")}\""
             )
         }
         release {
@@ -60,7 +54,6 @@ android {
             initWith(getByName("debug"))
             isDebuggable = false
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
-            buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
         }
     }
     compileOptions {
@@ -137,7 +130,7 @@ dependencies {
 
 // Fails the build if the distributable APK embeds an API key pattern.
 // Scans every decompressed APK entry; patterns cover the providers this app
-// has integrated (OpenRouter, Google AI) plus common formats.
+// has integrated or integrated before (OpenRouter, Google AI) plus common formats.
 tasks.register("verifyDistHasNoSecrets") {
     description = "Scans the dist APK for embedded API key patterns"
     val apk = layout.buildDirectory.file("outputs/apk/dist/app-dist.apk")

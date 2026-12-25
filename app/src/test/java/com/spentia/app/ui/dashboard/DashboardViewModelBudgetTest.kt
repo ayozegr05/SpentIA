@@ -14,7 +14,6 @@ import com.spentia.app.data.repository.ExpenseRepository
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.GeminiRepository
 import com.spentia.app.data.repository.SettingsRepository
-import com.spentia.app.data.repository.TripRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,10 +58,7 @@ class DashboardViewModelBudgetTest {
         vm = DashboardViewModel(
             db, context, expenseRepo,
             CategoryRepository(db, db.categoryDao()),
-            GeminiRepository(
-                expenseRepo, CategoryRepository(db, db.categoryDao()),
-                TripRepository(db, db.tripDao()), FxRateRepository(db.fxRateDao())
-            ),
+            GeminiRepository(),
             SettingsRepository(context),
             FxRateRepository(db.fxRateDao())
         )

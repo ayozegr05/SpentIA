@@ -61,7 +61,11 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String,
-            val totals: ConvertedTotals
+            val totals: ConvertedTotals,
+            /** Term the user actually typed when the name was resolved
+             *  by typo tolerance — rendered as a visible correction,
+             *  never a silent rewrite. */
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         data class Trip(
@@ -69,7 +73,8 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val count: Int,
             val periodLabel: String?,
-            val totals: ConvertedTotals
+            val totals: ConvertedTotals,
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         data class TripYearRow(
@@ -91,7 +96,8 @@ class LocalAssistant @Inject constructor(
             val amounts: Map<String, Money>,
             val totals: ConvertedTotals,
             val count: Int,
-            val periodLabel: String
+            val periodLabel: String,
+            val correctedFrom: String? = null
         ) : AssistantAnswer
 
         /** Ranked spending rows (top categories or merchants). */
@@ -195,8 +201,18 @@ class LocalAssistant @Inject constructor(
         val year: Int? = null
     )
 
-    suspend fun answer(question: String, today: LocalDate = LocalDate.now()): String =
-        render(resolve(question, today))
+    suspend fun answer(question: String, today: LocalDate = LocalDate.now()): String {
+        val resolved = resolve(question, today)
+        // Variant selection is deterministic per question text — same
+        // question, same phrasing. The canonical render is always the
+        // fallback for answer kinds without composed variants.
+        val variants = AnswerComposer.variantCount(resolved)
+        if (variants > 0) {
+            val v = kotlin.math.abs(normalize(question).hashCode()) % variants
+            AnswerComposer.compose(resolved, v)?.let { return it }
+        }
+        return render(resolved)
+    }
 
     internal suspend fun resolve(
         question: String,
@@ -210,22 +226,47 @@ class LocalAssistant @Inject constructor(
         val rates = fxRates.ratesFor(expenses.fxKeys().map { it.first }.toSet())
         val q = normalize(question)
 
-        val year = extractYear(q, today)
-        if ("viajes" in q && year != null) {
+        val catNames = categories.map { it.name }
+        val tripNames = trips.map { it.name }
+        val merchantNames = expenses.mapNotNull { it.merchant }.distinct()
+        // Words of real entity names are never typo candidates for
+        // intent or month vocabulary — "Rubio" the merchant must not
+        // be read as a misspelled "subió".
+        val entityTokens = (catNames + tripNames + merchantNames)
+            .flatMap { normalize(it).split(" ") }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val term = extractTerm(q, entityTokens, KIND_MARKERS)
+
+        // Every entity kind is matched separately so a collision is a
+        // clarification, never a silent pick. Matched names are masked
+        // out of the question before period parsing — a month inside a
+        // resolved entity name ("la categoría Mayo") is a name, not a
+        // date filter. A separately mentioned period still applies.
+        val catMatches = nameMatches(q, catNames, term, CATEGORY_MARKERS)
+        val tripMatches = nameMatches(q, tripNames, term, TRIP_MARKERS)
+        val merchantMatches = nameMatches(q, merchantNames, term, MERCHANT_MARKERS)
+        val qPeriods = maskNames(
+            q, catMatches + tripMatches + merchantMatches
+        )
+
+        val year = extractYear(qPeriods, today)
+        if (hasWord(qPeriods, "viajes", entityTokens) && year != null) {
             return tripYearBalance(expenses, trips, year)
         }
-        if ("viajes" in q) {
+        if (hasWord(qPeriods, "viajes", entityTokens)) {
             return AssistantAnswer.AskYear
         }
 
-        val term = extractTerm(q)
-        val period = extractPeriod(q, today)
-        val periodParse = extractPeriods(q, today)
+        val period = extractPeriod(qPeriods, today, entityTokens)
+        val periodParse = extractPeriods(qPeriods, today)
         val periods = periodParse.periods
         // A month that could not be bound to a year is never guessed:
         // when years are present in the question, the association must
         // be unambiguous or the user is asked.
-        if (periodParse.ambiguousYear && (isCompareIntent(q) || periods.size >= 2)) {
+        if (periodParse.ambiguousYear &&
+            (isCompareIntent(qPeriods, entityTokens) || periods.size >= 2)) {
             return AssistantAnswer.Clarify(
                 "No me queda claro de qué año es cada mes — " +
                     "escríbelo junto al mes, por ejemplo " +
@@ -242,22 +283,32 @@ class LocalAssistant @Inject constructor(
             )
         }
 
-        // Every entity kind is matched separately so a collision is a
-        // clarification, never a silent pick.
-        val catMatches = nameMatches(q, categories.map { it.name }, term)
-        val tripMatches = nameMatches(q, trips.map { it.name }, term)
-        val merchantNames = expenses.mapNotNull { it.merchant }.distinct()
-        val merchantMatches = nameMatches(q, merchantNames, term)
+        // Typo-forgiving tier: runs only when the exact path found
+        // nothing, so it can never hijack a different real name. Used
+        // by the direct entity questions below — budget and compare
+        // paths stay on exact matches and keep asking when unsure.
+        // Lexicon-named entities stay out of the typo tier: a typo'd
+        // month/intent word can't verify its marker, so claiming it
+        // would silently turn a period back into a name.
+        val catFuzzy = catMatches.ifEmpty {
+            fuzzyNames(term, catNames.filter { !isLexiconName(it) })
+        }
+        val tripFuzzy = tripMatches.ifEmpty {
+            fuzzyNames(term, tripNames.filter { !isLexiconName(it) })
+        }
+        val merchFuzzy = merchantMatches.ifEmpty {
+            fuzzyNames(term, merchantNames.filter { !isLexiconName(it) })
+        }
 
         // ---- budget questions ----
-        if (isBudgetQuestion(q)) {
+        if (isBudgetQuestion(qPeriods, entityTokens)) {
             return budgetAnswer(
                 expenses, categories, catMatches, q, period, today, rates
             )
         }
 
         // ---- comparisons ----
-        if (isCompareIntent(q) || periods.size >= 2) {
+        if (isCompareIntent(qPeriods, entityTokens) || periods.size >= 2) {
             val pair = when {
                 periods.size >= 2 -> periods[0] to periods[1]
                 periods.size == 1 -> previousPeriod(periods[0])
@@ -321,13 +372,13 @@ class LocalAssistant @Inject constructor(
         }
 
         // ---- rankings ----
-        if (isCategoryRanking(q)) {
+        if (isCategoryRanking(qPeriods, entityTokens)) {
             return rankingAnswer(
                 "categoría", expenses, categories,
                 period ?: currentMonth(today), extractLimit(q, 1), rates
             )
         }
-        if (isMerchantRanking(q)) {
+        if (isMerchantRanking(qPeriods, entityTokens)) {
             return rankingAnswer(
                 "comercio", expenses, categories,
                 period ?: currentMonth(today), extractLimit(q, 5), rates
@@ -338,14 +389,14 @@ class LocalAssistant @Inject constructor(
         // "categoría"/"viaje"/"comercio" in the question restricts the
         // match to that kind; otherwise every kind competes and a
         // cross-kind hit is ambiguous.
-        val wantCategory = "\\bcategoria(s)?\\b".toRegex().containsMatchIn(q)
-        val wantTrip = TRIP_WORD.containsMatchIn(q)
-        val wantMerchant = "\\bcomercio(s)?\\b".toRegex().containsMatchIn(q)
-        val catHits = if (wantTrip || wantMerchant) emptyList() else catMatches
+        val wantCategory = hasWord(qPeriods, "categoria", entityTokens)
+        val wantTrip = hasWord(qPeriods, "viaje", entityTokens)
+        val wantMerchant = hasWord(qPeriods, "comercio", entityTokens)
+        val catHits = if (wantTrip || wantMerchant) emptyList() else catFuzzy
         val tripHits =
-            if (wantCategory || wantMerchant) emptyList() else tripMatches
+            if (wantCategory || wantMerchant) emptyList() else tripFuzzy
         val merchHits =
-            if (wantCategory || wantTrip) emptyList() else merchantMatches
+            if (wantCategory || wantTrip) emptyList() else merchFuzzy
         val totalHits = catHits.size + tripHits.size + merchHits.size
 
         when {
@@ -367,22 +418,29 @@ class LocalAssistant @Inject constructor(
             }
             catHits.size == 1 -> {
                 val cat = categories.first { it.name == catHits.first() }
-                return categoryTotal(expenses, cat, period, rates)
+                return categoryTotal(
+                    expenses, cat, period, rates,
+                    correctedFrom = if (catMatches.isEmpty()) term else null
+                )
             }
             tripHits.size == 1 ->
                 return tripTotal(
-                    expenses, trips, tripHits.first(), period, rates
+                    expenses, trips, tripHits.first(), period, rates,
+                    correctedFrom = if (tripMatches.isEmpty()) term else null
                 )
             merchHits.size == 1 ->
-                return merchantTotal(expenses, merchHits.first(), period, rates)
-            TRIP_WORD.containsMatchIn(q) -> return AssistantAnswer.Ambiguous(
+                return merchantTotal(
+                    expenses, merchHits.first(), period, rates,
+                    correctedFrom = if (merchantMatches.isEmpty()) term else null
+                )
+            hasWord(qPeriods, "viaje", entityTokens) -> return AssistantAnswer.Ambiguous(
                 "viaje",
                 trips.map { it.name }.sorted()
             )
         }
 
         // ---- aggregate questions with no entity ----
-        if (looksLikeSpendingQuestion(q)) {
+        if (looksLikeSpendingQuestion(qPeriods, entityTokens)) {
             if (term.isBlank()) {
                 return summaryAnswer(
                     expenses, categories, period ?: currentMonth(today), rates
@@ -402,7 +460,8 @@ class LocalAssistant @Inject constructor(
         trips: List<TripEntity>,
         tripName: String,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val trip = trips.first { it.name == tripName }
         // FX-01: gasto + reintegros (devolución/reembolso) ligados al
@@ -415,7 +474,8 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label,
-            totals = own.convertedNet(rates, zone)
+            totals = own.convertedNet(rates, zone),
+            correctedFrom = correctedFrom
         )
     }
 
@@ -461,7 +521,8 @@ class LocalAssistant @Inject constructor(
         expenses: List<ExpenseEntity>,
         merchant: String,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val own = expenses
             .filter {
@@ -477,7 +538,8 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             count = own.size,
             periodLabel = period?.label ?: "en todo tu historial",
-            totals = own.convertedNet(rates, zone)
+            totals = own.convertedNet(rates, zone),
+            correctedFrom = correctedFrom
         )
     }
 
@@ -515,7 +577,8 @@ class LocalAssistant @Inject constructor(
         expenses: List<ExpenseEntity>,
         cat: CategoryEntity,
         period: Period?,
-        rates: FxRateMap
+        rates: FxRateMap,
+        correctedFrom: String? = null
     ): AssistantAnswer {
         val own = expenses
             .filter { it.categoryId == cat.id }
@@ -526,17 +589,19 @@ class LocalAssistant @Inject constructor(
             amounts = own.splitByCurrency(),
             totals = own.convertedNet(rates, zone),
             count = own.size,
-            periodLabel = period?.label ?: "en todo tu historial"
+            periodLabel = period?.label ?: "en todo tu historial",
+            correctedFrom = correctedFrom
         )
     }
 
     // ---- rankings ----
 
-    private fun isCategoryRanking(q: String): Boolean =
-        "categoria" in q && ("mas" in q || "top" in q || "mayor" in q)
+    private fun isCategoryRanking(q: String, entityTokens: Set<String>): Boolean =
+        hasWord(q, "categoria", entityTokens) &&
+            ("mas" in q || "top" in q || "mayor" in q)
 
-    private fun isMerchantRanking(q: String): Boolean =
-        ("comercio" in q || "donde" in q) &&
+    private fun isMerchantRanking(q: String, entityTokens: Set<String>): Boolean =
+        (hasWord(q, "comercio", entityTokens) || "donde" in q) &&
             ("mas" in q || "top" in q || "mayor" in q)
 
     private fun extractLimit(q: String, default: Int): Int =
@@ -639,8 +704,8 @@ class LocalAssistant @Inject constructor(
 
     // ---- comparisons ----
 
-    private fun isCompareIntent(q: String): Boolean =
-        COMPARE_WORDS.any { it in q }
+    private fun isCompareIntent(q: String, entityTokens: Set<String>): Boolean =
+        COMPARE_WORDS.any { hasWord(q, it, entityTokens) }
 
     internal data class PeriodParse(
         val periods: List<Period>,
@@ -793,8 +858,8 @@ class LocalAssistant @Inject constructor(
 
     // ---- budgets ----
 
-    private fun isBudgetQuestion(q: String): Boolean =
-        "presupuesto" in q || "limite" in q
+    private fun isBudgetQuestion(q: String, entityTokens: Set<String>): Boolean =
+        hasWord(q, "presupuesto", entityTokens) || hasWord(q, "limite", entityTokens)
 
     private suspend fun budgetAnswer(
         expenses: List<ExpenseEntity>,
@@ -890,10 +955,12 @@ class LocalAssistant @Inject constructor(
     private fun nameMatches(
         normalizedQuestion: String,
         names: List<String>,
-        term: String
+        term: String,
+        markers: Set<String>
     ): List<String> {
+        val tokens = normalizedQuestion.split(" ")
         val typed = names.filter {
-            it.isNotBlank() && normalizedQuestion.contains(normalize(it))
+            it.isNotBlank() && entityOccurrence(tokens, it, markers)
         }
         // If the user wrote several names verbatim, the longest absorbs
         // the ones contained in it ("amazon fresh" absorbs "amazon");
@@ -909,7 +976,13 @@ class LocalAssistant @Inject constructor(
             }
         }
         val container = if (term.isNotBlank()) {
-            names.filter { normalize(it).contains(term) }
+            names.filter {
+                normalize(it).contains(term) &&
+                    // A lexicon-named entity ("Mayo") needs its marker
+                    // here too — the partial-match fallback can't
+                    // claim an unmarked month/intent word either.
+                    (!isLexiconName(it) || entityOccurrence(tokens, it, markers))
+            }
         } else {
             emptyList()
         }
@@ -927,25 +1000,80 @@ class LocalAssistant @Inject constructor(
     }
 
     /**
+     * A name occurs as a delimited token span in the question — never
+     * as a substring of another word ("bajo" does not match inside
+     * "trabajo"). A single-token name that is itself intent vocabulary
+     * ("bajo", "mayo", "gasto") counts only when the question marks
+     * the entity kind explicitly ("la categoría Bajo") — an
+     * independent intent-word occurrence is not claimed by the entity.
+     */
+    private fun entityOccurrence(
+        tokens: List<String>,
+        name: String,
+        markers: Set<String>
+    ): Boolean {
+        val nt = normalize(name).split(" ").filter { it.isNotBlank() }
+        if (nt.isEmpty()) return false
+        val lexiconName = isLexiconName(name)
+        return tokens.windowed(nt.size).mapIndexed { i, w -> i to w }
+            .any { (i, w) -> w == nt && (!lexiconName || markedBefore(tokens, i, markers)) }
+    }
+
+    /** A single-token entity name that is itself intent or month
+     *  vocabulary ("Mayo", "Bajo", "gasto"). */
+    private fun isLexiconName(name: String): Boolean =
+        normalize(name).split(" ")
+            .filter { it.isNotBlank() }
+            .singleOrNull() in INTENT_LEXICON
+
+    /** The kind marker precedes the name, allowing only articles and
+     *  prepositions between ("la categoría de Bajo"). */
+    private fun markedBefore(
+        tokens: List<String>,
+        pos: Int,
+        markers: Set<String>
+    ): Boolean {
+        val skip = setOf("de", "del", "la", "el", "los", "las", "mi", "mis")
+        var i = pos - 1
+        while (i >= 0 && tokens[i] in skip) i--
+        return i >= 0 && tokens[i] in markers
+    }
+
+    /**
      * What's left of the question after dropping question words, time
      * references and stopwords — the term the user is asking about.
      */
-    internal fun extractTerm(normalizedQuestion: String): String =
-        normalizedQuestion.split(" ")
-            .filter { it.isNotBlank() }
-            .filter { it !in STOPWORDS }
-            .filter { monthOf(it) == null }
-            .filter { !YEAR_REGEX.matches(it) }
-            .joinToString(" ")
-            .trim()
+    internal fun extractTerm(
+        normalizedQuestion: String,
+        entityTokens: Set<String> = emptySet(),
+        markers: Set<String> = emptySet()
+    ): String {
+        val tokens = normalizedQuestion.split(" ")
+        return tokens.mapIndexedNotNull { i, it ->
+            when {
+                it.isBlank() || it in STOPWORDS || YEAR_REGEX.matches(it) -> null
+                // A real entity name word is kept — unless it is also
+                // intent/month vocabulary with no kind marker before
+                // its occurrence ("gasté en mayo" reads as the month).
+                it in entityTokens &&
+                    (it !in INTENT_LEXICON ||
+                        markedBefore(tokens, i, markers)) -> it
+                monthOf(it) == null -> it
+                else -> null
+            }
+        }.joinToString(" ").trim()
+    }
 
-    private fun looksLikeSpendingQuestion(q: String): Boolean =
+    private fun looksLikeSpendingQuestion(
+        q: String,
+        entityTokens: Set<String>
+    ): Boolean =
         listOf(
             "cuanto", "cuantos", "cuantas", "gaste", "gasto", "gastos",
             "llevo", "total", "balance", "resumen", "resumeme",
             "movimiento", "movimientos", "compra", "compras",
             "media", "promedio", "desglose", "desglosa"
-        ).any { it in q }
+        ).any { hasWord(q, it, entityTokens) }
 
     internal fun extractYear(q: String, today: LocalDate): Int? {
         Regex("\\b(19|20)\\d{2}\\b").find(q)?.let { return it.value.toInt() }
@@ -959,7 +1087,11 @@ class LocalAssistant @Inject constructor(
      * the current year when the month already started this year,
      * otherwise the previous year. Explicit and unit-testable.
      */
-    internal fun extractPeriod(q: String, today: LocalDate): Period? {
+    internal fun extractPeriod(
+        q: String,
+        today: LocalDate,
+        entityTokens: Set<String> = emptySet()
+    ): Period? {
         val explicitYear = Regex("\\b(19|20)\\d{2}\\b").find(q)?.value?.toInt()
         when {
             "mes pasado" in q || "mes anterior" in q -> return monthPeriod(
@@ -971,10 +1103,10 @@ class LocalAssistant @Inject constructor(
                 return yearPeriod(today.year - 1)
             "este ano" in q && explicitYear == null ->
                 return yearPeriod(today.year)
-            explicitYear != null && monthOf(q) == null ->
+            explicitYear != null && monthOf(q, entityTokens) == null ->
                 return yearPeriod(explicitYear)
         }
-        val month = monthOf(q) ?: return null
+        val month = monthOf(q, entityTokens) ?: return null
         // Prefer the year written next to the month itself, then the
         // question's explicit year, then the most recent occurrence.
         val boundYear = monthMentions(q).firstOrNull()?.third
@@ -983,8 +1115,27 @@ class LocalAssistant @Inject constructor(
         return monthPeriod(YearMonth.of(year, month))
     }
 
-    private fun monthOf(q: String): Int? =
-        MONTHS.entries.firstOrNull { (name, _) -> "\\b$name\\b".toRegex().containsMatchIn(q) }?.value
+    private fun monthOf(q: String, entityTokens: Set<String> = emptySet()): Int? {
+        MONTHS.entries.firstOrNull { (name, _) ->
+            "\\b$name\\b".toRegex().containsMatchIn(q)
+        }?.let { return it.value }
+        // Typo tier: a token within a single edit of a month name.
+        // Lexicon tokens ("mayor") and real entity names never
+        // fuzzy-match ("mayo"), and two candidate months resolve to
+        // none — never a silent wrong month.
+        val fuzzy = q.split(" ")
+            .filter {
+                it.length >= 5 && it !in INTENT_LEXICON &&
+                    it !in entityTokens
+            }
+            .flatMap { tok ->
+                MONTHS.entries.filter { (name, _) ->
+                    levenshtein(tok, name, 1) <= 1
+                }.map { it.value }
+            }
+            .distinct()
+        return fuzzy.singleOrNull()
+    }
 
     private fun monthPeriod(ym: YearMonth): Period {
         val from = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -1021,39 +1172,72 @@ class LocalAssistant @Inject constructor(
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    /** EUR first, then alphabetical — deterministic ordering. */
-    private fun <V> Map<String, V>.sortedCurrencies(): List<Map.Entry<String, V>> =
-        entries.sortedBy { if (it.key == "EUR") "" else it.key }
+    /**
+     * Intent keyword detection with typo forgiveness: a literal word
+     * inside a question token (never inside a real entity-name token —
+     * "bajo" does not fire within a category "Trabajo" — unless that
+     * token is itself intent vocabulary: an entity named "Bajo" does
+     * not silence a literally written "bajó"), or one token within a
+     * single edit of a word of at least 5 chars. Lexicon tokens and
+     * words of real entity names are never fuzzy candidates, so
+     * neither "mayor" nor a merchant "Rubio" can be read as a typo of
+     * another keyword ("mayo" / "subió").
+     */
+    private fun hasWord(q: String, word: String, entityTokens: Set<String>): Boolean =
+        q.split(" ").any {
+            word in it && (it !in entityTokens || it in INTENT_LEXICON)
+        } || (word.length >= 5 && q.split(" ").any {
+            it.length >= 4 && it !in INTENT_LEXICON &&
+                it !in entityTokens && levenshtein(it, word, 1) <= 1
+        })
 
     /**
-     * "gastado X, devueltos Y, neto Z" for one currency — refunds are
-     * only spelled out when they exist.
+     * Resolved entity-name spans replaced by spaces (positions kept, so
+     * year binding still sees the original layout). Only the FIRST
+     * occurrence of each name is masked — a second, independent month
+     * mention survives as a period.
      */
-    private fun moneyPhrase(currency: String, m: Money): String = buildString {
-        append("gastado **${formatCents(m.spentCents, currency)}**")
-        if (m.refundedCents > 0) {
-            append(", devueltos **${formatCents(m.refundedCents, currency)}**")
-            append(", neto **${formatCents(m.netCents, currency)}**")
+    private fun maskNames(q: String, names: List<String>): String {
+        var masked = q
+        names.map { normalize(it) }
+            .filter { it.isNotBlank() }
+            .sortedByDescending { it.length }
+            .forEach { n ->
+                masked = masked.replaceFirst(n, " ".repeat(n.length))
+            }
+        return masked
+    }
+
+    /**
+     * Typo-forgiving name match, used only after the exact path finds
+     * nothing: term (or one of its tokens) within a small edit distance
+     * of a name or one of its words. Several candidates stay several —
+     * the caller turns them into a clarification, never a silent pick.
+     */
+    private fun fuzzyNames(term: String, names: List<String>): List<String> {
+        if (term.length < 4) return emptyList()
+        val maxDist = if (term.length >= 8) 2 else 1
+        val tokens = term.split(" ").filter { it.length >= 4 }
+        return names.filter { name ->
+            val n = normalize(name)
+            levenshtein(term, n, maxDist) <= maxDist ||
+                n.split(" ").any { w ->
+                    w.length >= 4 && tokens.any { t ->
+                        levenshtein(t, w, 1) <= 1
+                    }
+                }
         }
     }
 
     /**
-     * Per-currency breakdown, one line each — never a combined total
-     * across currencies.
+     * Canonical phrasing — the source of truth every variant must keep
+     * fact-identical to. AnswerComposer alternatives are appended the
+     * same correction note when a typo-tolerant name was resolved.
      */
-    private fun multiCurrencyLines(amounts: Map<String, Money>): String =
-        amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
-            "· $cur: ${moneyPhrase(cur, m)}"
-        }
+    private fun render(answer: AssistantAnswer): String =
+        renderCanonical(answer) + correctionNote(answer)
 
-    /** EUR-equivalent hint appended when conversion is involved —
-     *  empty when every movement is native EUR. */
-    private fun totalsLine(t: ConvertedTotals): String =
-        if (!t.hasConverted && t.missingCount == 0) ""
-        else "\n≈ **${t.display { formatCents(it) }}** en total" +
-            " (referencia BCE)."
-
-    private fun render(answer: AssistantAnswer): String = when (answer) {
+    private fun renderCanonical(answer: AssistantAnswer): String = when (answer) {
         is AssistantAnswer.Merchant -> {
             val eurHint = totalsLine(answer.totals)
             if (answer.amounts.isEmpty()) {
@@ -1353,8 +1537,72 @@ class LocalAssistant @Inject constructor(
     }
 
     companion object {
-        private val TRIP_WORD = Regex("\\bviaje\\b")
         private val YEAR_REGEX = Regex("(19|20)\\d{2}")
+
+        /** EUR first, then alphabetical — deterministic ordering. */
+        internal fun <V> Map<String, V>.sortedCurrencies(): List<Map.Entry<String, V>> =
+            entries.sortedBy { if (it.key == "EUR") "" else it.key }
+
+        /**
+         * "gastado X, devueltos Y, neto Z" for one currency — refunds are
+         * only spelled out when they exist.
+         */
+        internal fun moneyPhrase(currency: String, m: Money): String = buildString {
+            append("gastado **${formatCents(m.spentCents, currency)}**")
+            if (m.refundedCents > 0) {
+                append(", devueltos **${formatCents(m.refundedCents, currency)}**")
+                append(", neto **${formatCents(m.netCents, currency)}**")
+            }
+        }
+
+        /**
+         * Per-currency breakdown, one line each — never a combined total
+         * across currencies.
+         */
+        internal fun multiCurrencyLines(amounts: Map<String, Money>): String =
+            amounts.sortedCurrencies().joinToString("\n") { (cur, m) ->
+                "· $cur: ${moneyPhrase(cur, m)}"
+            }
+
+        /** EUR-equivalent hint appended when conversion is involved —
+         *  empty when every movement is native EUR. */
+        internal fun totalsLine(t: ConvertedTotals): String =
+            if (!t.hasConverted && t.missingCount == 0) ""
+            else "\n≈ **${t.display { formatCents(it) }}** en total" +
+                " (referencia BCE)."
+
+        /** Visible typo disclosure — the correction is never silent. */
+        internal fun correctionNote(answer: AssistantAnswer): String = when (answer) {
+            is AssistantAnswer.Merchant -> note(answer.correctedFrom, answer.name)
+            is AssistantAnswer.Category -> note(answer.correctedFrom, answer.name)
+            is AssistantAnswer.Trip -> note(answer.correctedFrom, answer.name)
+            else -> ""
+        }
+
+        private fun note(from: String?, to: String): String =
+            if (from.isNullOrBlank()) "" else "\n(«$from» → **$to**)"
+
+        /**
+         * Edit distance with early bail-out above [maxDist] — used to
+         * forgive typos in keywords, month names and entity names,
+         * never to merge two different real names.
+         */
+        internal fun levenshtein(a: String, b: String, maxDist: Int): Int {
+            if (kotlin.math.abs(a.length - b.length) > maxDist) return maxDist + 1
+            var prev = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                val cur = IntArray(b.length + 1) { i }
+                var rowMin = i
+                for (j in 1..b.length) {
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+                    if (cur[j] < rowMin) rowMin = cur[j]
+                }
+                if (rowMin > maxDist) return maxDist + 1
+                prev = cur
+            }
+            return prev[b.length]
+        }
 
         private val STOPWORDS = setOf(
             "cuanto", "cuanta", "cuantos", "cuantas", "gaste", "gasto",
@@ -1399,5 +1647,22 @@ class LocalAssistant @Inject constructor(
             "septiembre" to 9, "setiembre" to 9, "octubre" to 10,
             "noviembre" to 11, "diciembre" to 12
         )
+
+        /**
+         * Vocabulary that must never be treated as a typo candidate:
+         * stopwords, intent words and month names — "mayor" is a ranking
+         * keyword, not a misspelled "mayo". Declared last because it
+         * reads the sets above at initialization.
+         */
+        private val INTENT_LEXICON = STOPWORDS + COMPARE_WORDS +
+            MONTHS.keys + setOf("mayor")
+
+        /** Kind markers that explicitly claim a lexicon-named entity
+         *  ("la categoría Bajo", "el viaje Mayo"). */
+        private val CATEGORY_MARKERS = setOf("categoria", "categorias")
+        private val TRIP_MARKERS = setOf("viaje", "viajes")
+        private val MERCHANT_MARKERS = setOf("comercio", "tienda")
+        private val KIND_MARKERS =
+            CATEGORY_MARKERS + TRIP_MARKERS + MERCHANT_MARKERS
     }
 }

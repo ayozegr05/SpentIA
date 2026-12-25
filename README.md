@@ -38,8 +38,9 @@ SpentIA lo resuelve capturando el gasto **en el momento en que ocurre**:
   totales por viaje y badge en el historial.
 - **Resumen anual** — totales gastado/ingresado/ahorro, gasto por mes con barras
   horizontales y donut anual neto por categoría; tocar un mes salta a ese mes.
-- **Asistente IA** — chat con contexto de tus movimientos; cadena de fallback de modelos
-  (OpenRouter `free` → Gemini Flash/Lite) para sobrevivir a los límites de cada free tier.
+- **Asistente local** — chat determinista 100 % en el dispositivo: calcula sobre Room
+  (comercios, categorías, viajes, periodos, comparaciones y presupuestos) y redacta
+  en español natural; no envía ningún dato por red.
 - **Dashboard mensual** — resumen, donut por categoría (neto: las devoluciones restan de
   su categoría), gasto por semana y por comercio, presupuestos con aviso al 80 %/100 %,
   suscripciones detectadas e insights locales sin IA.
@@ -61,8 +62,8 @@ Scanner (visión) / manual ───┘        │                    │
                                                              │
                                        ┌─────────────────────┤
                                        ▼                     ▼
-                              OpenRouter / Gemini      PatternAnalyzer
-                              (chat + visión)          (insights locales)
+                                  Gemini          PatternAnalyzer
+                             (visión tickets)     (insights locales)
 ```
 
 - **UI**: Jetpack Compose (Material 3, dynamic color), Navigation Compose, `StateFlow`.
@@ -71,7 +72,8 @@ Scanner (visión) / manual ───┘        │                    │
 - **Datos**: Room con 20 migraciones explícitas (nunca destructivas), Coroutines + Flow.
 - **Captura**: pipeline compartida `PaymentCapture` — todas las fuentes convergen en las
   mismas reglas de parseo, dedup, enlace de plazos y auto-vinculación de viajes.
-- **IA**: Retrofit → OpenRouter (chat, fallback a Gemini) y Gemini (visión de tickets).
+- **IA**: Retrofit → Gemini (visión de tickets, opt-in con consentimiento). El
+  asistente del chat es determinista y 100 % local — no usa la red.
 - **Tests**: JUnit sobre el parser de notificaciones, planes de plazos y estadísticas.
 
 ## Decisiones técnicas
@@ -82,24 +84,24 @@ Scanner (visión) / manual ───┘        │                    │
 - **Deduplicación por ventana temporal** (10 min entre fuentes, 10 días para fuentes
   provisionales) en vez de IDs transaccionales: las notificaciones no comparten ID entre
   apps, así que la correlación es importe + moneda + tiempo + ranking de fuente.
-- **Datos 100 % locales**: Room en almacenamiento privado; solo el chat envía contexto
-  (movimientos del mes) al pedirlo explícitamente. Sin analytics ni backend propio.
+- **Datos 100 % locales**: Room en almacenamiento privado; el asistente del chat
+  calcula y redacta en el dispositivo — solo la visión de tickets envía la imagen,
+  con consentimiento explícito. Sin analytics ni backend propio.
 - **Migraciones Room explícitas** y conservadoras: la app lleva 20 versiones de schema
   sobre datos reales sin perder nada; `fallbackToDestructiveMigration` no está permitido.
-- **Fallback de modelos** en vez de vendor lock-in: cada petición recorre una cadena de
-  modelos gratuitos ordenada por capacidad, degradando graceful ante errores de cuota.
+- **Fallback de modelos** en vez de vendor lock-in: la visión de tickets recorre una
+  cadena de modelos Gemini degradando graceful ante errores de cuota.
 
 ## Setup
 
 1. Clona el repo y abre el proyecto en Android Studio.
-2. Saca una API key gratuita en [OpenRouter](https://openrouter.ai/keys) o
+2. (Opcional, solo para la visión de tickets) Saca una API key gratuita en
    [Google AI Studio](https://aistudio.google.com/app/apikey).
 3. Añádela a `local.properties` (gitignored):
 
    ```properties
    sdk.dir=C:\Users\<tu-usuario>\AppData\Local\Android\Sdk
-   OPENROUTER_API_KEY=tu_api_key_aqui
-   GEMINI_API_KEY=tu_api_key_aqui   # opcional, fallback
+   GEMINI_API_KEY=tu_api_key_aqui   # opcional, escáner de tickets
    ```
 
 4. `./gradlew assembleDebug` e instala en tu móvil (o descarga el APK de
