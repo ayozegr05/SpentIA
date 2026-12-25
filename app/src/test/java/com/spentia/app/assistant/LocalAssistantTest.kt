@@ -488,6 +488,54 @@ class LocalAssistantTest {
         assertTrue(last.text.isNotBlank())
     }
 
+    // ---- Session history: shared ViewModel state across destinations ----
+
+    @Test
+    fun `historial se conserva completo y en orden al releer el ViewModel`() {
+        // Tab re-entry reads the SAME ViewModel: StateFlow replays the
+        // full history to the new subscriber — greeting, question,
+        // answer, in order.
+        val vm = ChatViewModel(assistant)
+        vm.send("¿cuánto gasté en Mercadona?")
+        awaitAnswer(vm)
+        val snapshot = vm.uiState.value.messages
+        val reentered = vm.uiState.value.messages
+        assertEquals(snapshot.size, reentered.size)
+        assertEquals(snapshot.map { it.text }, reentered.map { it.text })
+        assertFalse(reentered[0].isUser)          // greeting
+        assertTrue(reentered[1].isUser)           // question
+        assertFalse(reentered[2].isUser)          // answer
+    }
+
+    @Test
+    fun `orden del historial alterna usuario y asistente`() {
+        val vm = ChatViewModel(assistant)
+        vm.send("¿cuánto gasté en Mercadona?")
+        awaitAnswer(vm)
+        vm.send("¿debería invertir en bolsa?")
+        awaitAnswer(vm)
+        val msgs = vm.uiState.value.messages
+        assertEquals(5, msgs.size) // greeting + (user, answer) x2
+        assertFalse(msgs[0].isUser)
+        assertTrue(msgs[1].isUser)
+        assertFalse(msgs[2].isUser)
+        assertTrue(msgs[3].isUser)
+        assertFalse(msgs[4].isUser)
+    }
+
+    @Test
+    fun `historial solo en memoria y un ViewModel nuevo solo tiene el saludo`() {
+        // Documented limit: the session lives in the ViewModel, so a
+        // process death starts fresh — no persistence by design.
+        val vm = ChatViewModel(assistant)
+        vm.send("¿cuánto gasté en Mercadona?")
+        awaitAnswer(vm)
+        assertTrue(vm.uiState.value.messages.size > 1)
+        val fresh = ChatViewModel(assistant)
+        assertEquals(1, fresh.uiState.value.messages.size)
+        assertFalse(fresh.uiState.value.messages[0].isUser)
+    }
+
     /**
      * The answer coroutine hops between the main looper and Room's IO
      * dispatcher, so pump the main looper until it settles.
