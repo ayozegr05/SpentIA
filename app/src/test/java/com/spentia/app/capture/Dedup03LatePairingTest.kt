@@ -3,6 +3,7 @@ package com.spentia.app.capture
 import androidx.room.Room
 import com.spentia.app.core.PaymentCapture
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseType
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -480,5 +481,82 @@ class Dedup03LatePairingTest {
         wl("w1", T0 + MIN, "FARMACIA")
         val last = allEvents().first()
         assertEquals("posible duplicado sin corroboración", last.reason)
+    }
+
+    // ---------- RELEASED holds never absorb pairings (audit #4) ----------
+
+    private val holdText = "Gastaste 150,00 € en Plenergy."
+    private val releaseText = "Se ha cancelado el cargo de 150,00 €"
+    private val adjustText = "Tu pago se ha ajustado a 38,03 €."
+    private val walletHoldText = "Plenergy 150,00 € con Trade Republic Visa Card"
+
+    @Test
+    fun `wallet pairs with new pending hold not released twin`() = runBlocking {
+        process(bank, holdText, "h1", T0)
+        process(bank, releaseText, "r1", T0 + 2 * MIN)
+        process(bank, holdText, "h2", T0 + 10 * MIN)
+        val r = process(wallet, walletHoldText, "w1", T0 + 15 * MIN)
+
+        val rows = allExpenses()
+        assertEquals(2, rows.size)
+        val released = rows.single { it.chargeState == ChargeState.RELEASED }
+        val merged = (r as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals(ChargeState.PENDING, merged.chargeState)
+        assertEquals(
+            setOf(bank, wallet),
+            merged.seenSources!!.split(",").toSet()
+        )
+        assertEquals(ChargeState.RELEASED, released.chargeState)
+        assertEquals(bank, released.seenSources)
+    }
+
+    @Test
+    fun `late wallet matching only a released hold stays separate`() = runBlocking {
+        process(bank, holdText, "h1", T0)
+        process(bank, releaseText, "r1", T0 + 2 * MIN)
+        val r = process(wallet, walletHoldText, "w1", T0 + 30 * MIN)
+
+        val rows = allExpenses()
+        assertEquals(2, rows.size)
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val released = rows.single { it.chargeState == ChargeState.RELEASED }
+        assertEquals(bank, released.seenSources)
+        val own = rows.single { it.chargeState != ChargeState.RELEASED }
+        assertEquals(wallet, own.seenSources)
+        assertEquals(
+            "posible coincidencia con retención cancelada",
+            allEvents().first().reason
+        )
+    }
+
+    @Test
+    fun `wallet merged into pending hold ends released`() = runBlocking {
+        process(bank, holdText, "h1", T0)
+        process(wallet, walletHoldText, "w1", T0 + MIN)
+        val r = process(bank, releaseText, "r1", T0 + 5 * MIN)
+
+        assertTrue(r is PaymentCapture.CaptureResult.Released)
+        val row = allExpenses().single()
+        assertEquals(ChargeState.RELEASED, row.chargeState)
+        assertEquals(
+            setOf(bank, wallet),
+            row.seenSources!!.split(",").toSet()
+        )
+    }
+
+    @Test
+    fun `wallet merged into pending hold then adjusted settles`() = runBlocking {
+        process(bank, holdText, "h1", T0)
+        process(wallet, walletHoldText, "w1", T0 + MIN)
+        val r = process(bank, adjustText, "a1", T0 + 5 * MIN)
+
+        assertTrue(r is PaymentCapture.CaptureResult.Adjusted)
+        val row = allExpenses().single()
+        assertEquals(3803, row.amountCents)
+        assertEquals(null, row.chargeState)
+        assertEquals(
+            setOf(bank, wallet),
+            row.seenSources!!.split(",").toSet()
+        )
     }
 }

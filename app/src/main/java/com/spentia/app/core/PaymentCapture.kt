@@ -367,6 +367,14 @@ object PaymentCapture {
         val plausible = sameAmount.filter {
             directionOf(it) == expense.type &&
                 packageName !in seenSourcesOf(it) &&
+                // Una retención ya liberada (RELEASED) nunca absorbe
+                // emparejamientos: es una fila muerta. Sin ese filtro un
+                // Wallet tardío se consumiría en la retención cancelada y
+                // la compra nueva quedaría sin pareja — u oculta del
+                // gasto definitivo (auditoría #4). PENDING sigue siendo
+                // elegible: el aviso de Wallet del propio cargo retenido
+                // sí corresponde a ese movimiento vivo.
+                it.chargeState != ChargeState.RELEASED &&
                 mergeEligible(roleOf(packageName), roleOf(it.sourcePackage)) &&
                 !issuerConflict(packageName, content, it) &&
                 // Un segundo banco no puede fusionar con un movimiento
@@ -423,6 +431,10 @@ object PaymentCapture {
                 "emparejamiento ambiguo: comercios contradictorios"
             eligible.isEmpty() && corroborated.isNotEmpty() ->
                 "comercio contradictorio: movimiento conservado"
+            pool.isEmpty() && sameAmount.any {
+                it.chargeState == ChargeState.RELEASED &&
+                    directionOf(it) == expense.type
+            } -> "posible coincidencia con retención cancelada"
             pool.isEmpty() && sameAmount.any {
                 directionOf(it) == expense.type
             } -> "posible duplicado sin corroboración"
