@@ -687,8 +687,10 @@ object PaymentCapture {
             issuerAliases.firstOrNull { (re, _) -> re.containsMatchIn(c) }?.second
         }
 
-    /** Emisor por paquete cuando la fuente ES la institución. */
-    private fun issuerOfPackage(pkg: String): String? = when (pkg) {
+    /** Emisor por paquete cuando la fuente ES la institución.
+     *  Compartido con TrCsvImport para la resolución de procedencia
+     *  de la reconciliación CSV. */
+    internal fun issuerOfPackage(pkg: String): String? = when (pkg) {
         "de.traderepublic.app" -> "traderepublic"
         "com.revolut.revolut" -> "revolut"
         "de.number26.android" -> "n26"

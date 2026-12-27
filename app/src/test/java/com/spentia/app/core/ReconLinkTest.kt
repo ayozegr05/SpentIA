@@ -197,6 +197,29 @@ class ReconLinkTest {
     }
 
     @Test
+    fun `bbva expense mentioning trade republic in text never links`() {
+        // The bank package decides the institution — notification
+        // text and issuerEvidence can NEVER lift another bank's veto.
+        notifExpense(
+            pkg = otherBankPkg,
+            rawText = "Compra 12,34 € MERCADONA con Trade Republic Visa Card",
+            issuer = "traderepublic"
+        )
+        val c = analyze(batch(row("tx-1"))).single()
+        assertFalse(c.link)
+        assertEquals(TrCsvImport.Bucket.DUP_EXACT, c.bucket)
+    }
+
+    @Test
+    fun `contradictory bank provenances in seenSources never link`() {
+        notifExpense(
+            pkg = trPkg,
+            seen = "$otherBankPkg,$trPkg" // two banks: contradictory
+        )
+        assertFalse(analyze(batch(row("tx-1"))).single().link)
+    }
+
+    @Test
     fun `pending and released holds are never linked`() {
         notifExpense(chargeState = "PENDING")
         notifExpense(chargeState = "RELEASED", timestamp = dayMs + 60_000)
@@ -234,6 +257,20 @@ class ReconLinkTest {
         val cs = analyze(batch(row("tx-1"), row("tx-2")))
         assertTrue(cs.none { it.link })
         assertTrue(cs.all { it.bucket == TrCsvImport.Bucket.DUP_EXACT })
+    }
+
+    @Test
+    fun `empty merchant evidence on the expense side never satisfies strong`() {
+        // merchant=null + rawText with no usable tokens: an empty
+        // token set would pass the subset check vacuously — STRONG
+        // requires merchant signal on BOTH sides.
+        notifExpense(merchant = null, rawText = null)
+        notifExpense(
+            merchant = null, rawText = "123 456", timestamp = dayMs + 10_000
+        )
+        val cs = analyze(batch(row("tx-1")))
+        assertTrue(cs.single().let { !it.link })
+        assertEquals(TrCsvImport.Bucket.DUP_POSSIBLE, cs.single().bucket)
     }
 
     @Test
@@ -366,11 +403,76 @@ class ReconLinkTest {
     }
 
     @Test
+    fun `second candidate appearing after the preview returns the row to review`() =
+        runBlocking {
+            val expId = notifExpense()
+            val r = row("tx-1")
+            val c = analyze(batch(r)).single()
+            assertTrue(c.link)
+            // A second STRONG candidate lands between preview and
+            // commit: the authorisation is now ambiguous — the link
+            // must be revoked, reported, and nothing imported.
+            notifExpense(timestamp = dayMs + 30_000)
+            val res = TrCsvImport.commit(
+                db, listOf(
+                    TrCsvImport.Selection(r, ExpenseType.EXPENSE, null, expId)
+                )
+            )
+            assertEquals(0, res.linked)
+            assertEquals(listOf("tx-1"), res.linkSkipped)
+            assertEquals(0, res.inserted.size)
+            assertTrue(db.reconDao().allLinks().isEmpty())
+            assertEquals(2, db.expenseDao().getAll().size)
+        }
+
+    @Test
+    fun `balanced twins at commit still link one to one`() = runBlocking {
+        val e1 = notifExpense()
+        val e2 = notifExpense(timestamp = dayMs + 10_000)
+        val cs = analyze(batch(row("tx-1"), row("tx-2")))
+        assertTrue(cs.all { it.link })
+        val res = TrCsvImport.commit(
+            db, cs.map {
+                TrCsvImport.Selection(it.row, ExpenseType.EXPENSE, null, it.matched!!.id)
+            }
+        )
+        assertEquals(2, res.linked)
+        assertTrue(res.linkSkipped.isEmpty())
+    }
+
+    @Test
+    fun `twin group becoming unbalanced at commit revokes both links`() =
+        runBlocking {
+            val e1 = notifExpense()
+            val e2 = notifExpense(timestamp = dayMs + 10_000)
+            val cs = analyze(batch(row("tx-1"), row("tx-2")))
+            assertTrue(cs.all { it.link })
+            // A third identical expense lands before the commit:
+            // 2 rows ↔ 3 candidates is a disequilibrium — neither
+            // row links and both are reported for review.
+            notifExpense(timestamp = dayMs + 20_000)
+            val res = TrCsvImport.commit(
+                db, cs.map {
+                    TrCsvImport.Selection(
+                        it.row, ExpenseType.EXPENSE, null, it.matched!!.id
+                    )
+                }
+            )
+            assertEquals(0, res.linked)
+            assertEquals(setOf("tx-1", "tx-2"), res.linkSkipped.toSet())
+            assertEquals(0, res.inserted.size)
+            assertTrue(db.reconDao().allLinks().isEmpty())
+        }
+
+    @Test
     fun `vetoed link selection is skipped while a valid one links`() = runBlocking {
         val expId = notifExpense()
-        val exp2 = notifExpense(timestamp = dayMs + 20_000)
+        val exp2 = notifExpense(
+            merchant = "CARREFOUR", rawText = "Gastaste en CARREFOUR",
+            timestamp = dayMs + 20_000
+        )
         val good = row("tx-1")
-        val bad = row("tx-2")
+        val bad = row("tx-2", name = "CARREFOUR", desc = "CARREFOUR")
         db.reconDao().insertVeto(
             ReconVetoEntity(transactionId = "tx-2", expenseId = exp2)
         )

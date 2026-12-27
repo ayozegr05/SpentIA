@@ -200,7 +200,7 @@ object TrCsvImport {
         // ambiguity is evaluated over the whole lot, from both sides
         // (each row's STRONG candidates AND each expense's claiming
         // rows), never row by row.
-        val linkTargets = resolveLinks(batch, foreign, recon)
+        val linkTargets = resolveLinks(batch.rows, foreign, recon)
 
         return batch.rows.map { row ->
             val suggestedCat = suggestCategory(row, rules)
@@ -289,11 +289,11 @@ object TrCsvImport {
      * Returns transactionId → the expense the row may link to.
      */
     private fun resolveLinks(
-        batch: TrCsvParser.Batch,
+        rows: List<TrCsvParser.Row>,
         foreign: List<ExpenseEntity>,
         recon: ReconState
     ): Map<String, ExpenseEntity> {
-        val linkable = batch.rows.filter {
+        val linkable = rows.filter {
             it.type in CARD_TYPES && it.amountCents < 0 &&
                 it.transactionId !in recon.linkedTxIds
         }
@@ -364,9 +364,12 @@ object TrCsvImport {
         if (e.chargeState != null) return false
         if (!trProvenance(e)) return false
         if (expenseDay(e) != LocalDate.parse(row.date)) return false
+        // Complete merchant identity: BOTH sides must carry merchant
+        // signal — an empty token set can never satisfy STRONG (the
+        // subset check would otherwise accept it vacuously).
         val csvTokens = tokens(row.name) + tokens(row.description)
-        if (csvTokens.isEmpty()) return false
         val expTokens = tokens(e.merchant) + tokens(e.rawText)
+        if (csvTokens.isEmpty() || expTokens.isEmpty()) return false
         return (csvTokens - expTokens).isEmpty() ||
             (expTokens - csvTokens).isEmpty()
     }
@@ -379,9 +382,27 @@ object TrCsvImport {
             ?: java.time.Instant.ofEpochMilli(e.timestamp)
                 .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
 
-    /** TR-compatible provenance of a candidate (§2 of the design). */
-    private fun trProvenance(e: ExpenseEntity): Boolean =
-        TR_PACKAGE in seenSourcesOf(e) || e.issuerEvidence == ISSUER_TR
+    /**
+     * TR-compatible provenance (§2), resolved INSTITUTION-FIRST: the
+     * bank package the movement provably came from decides — another
+     * bank NEVER reconciles with a Trade Republic statement, and no
+     * notification text, issuerEvidence or note can lift that veto
+     * (a BBVA row mentioning "Trade Republic" stays BBVA's). Two
+     * distinct bank issuers in seenSources are contradictory → veto.
+     * With no bank package at all (Wallet-style intermediaries only),
+     * issuerEvidence can only AUTHORISE the captured card issuer —
+     * never override a bank veto, which is checked before it.
+     */
+    private fun trProvenance(e: ExpenseEntity): Boolean {
+        val bankIssuers = seenSourcesOf(e)
+            .mapNotNull { PaymentCapture.issuerOfPackage(it) }
+            .toSet()
+        if (bankIssuers.size > 1) return false
+        return when (val bank = bankIssuers.singleOrNull()) {
+            null -> e.issuerEvidence == ISSUER_TR
+            else -> bank == ISSUER_TR
+        }
+    }
 
     private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
         (e.seenSources ?: e.sourcePackage).split(",").toSet()
@@ -462,6 +483,34 @@ object TrCsvImport {
         val skipped = mutableListOf<String>()
         val linkSkipped = mutableListOf<String>()
         var linked = 0
+        // RECON-01a: bilateral re-verification INSIDE the transaction.
+        // The whole candidate graph is rebuilt from fresh durable
+        // state — a second STRONG candidate, a new veto or a link
+        // landing between the preview and this commit revokes the
+        // authorisation and the row returns to review (reported in
+        // linkSkipped), never linked arbitrarily nor imported
+        // silently.
+        val linkRows = selections.filter { it.linkExpenseId != null }
+            .map { it.row }
+        val revalidated: Map<String, ExpenseEntity> =
+            if (linkRows.isEmpty()) emptyMap() else {
+                val recon = ReconState(
+                    linkedTxIds = db.reconDao().linkedTxIds().toSet(),
+                    linkedExpenseIds = db.reconDao()
+                        .linkedExpenseIds().toSet(),
+                    vetoes = db.reconDao().vetoedPairs()
+                        .map { it.transactionId to it.expenseId }.toSet()
+                )
+                val zone = java.time.ZoneId.systemDefault()
+                val days = linkRows.map { LocalDate.parse(it.date) }
+                val from = days.min().minusDays(DUP_WINDOW_DAYS.toLong())
+                    .atStartOfDay(zone).toInstant().toEpochMilli()
+                val to = days.max().plusDays(DUP_WINDOW_DAYS.toLong() + 1)
+                    .atStartOfDay(zone).toInstant().toEpochMilli() - 1
+                val foreign = db.expenseDao().getBetween(from, to)
+                    .filter { it.sourcePackage != SOURCE_PACKAGE }
+                resolveLinks(linkRows, foreign, recon)
+            }
         val inserted = selections.mapNotNull { sel ->
             val row = sel.row
             // Non-null by parser contract — a row without an id was
@@ -478,12 +527,12 @@ object TrCsvImport {
                 skipped += id
                 return@mapNotNull null
             }
-            // RECON-01a: the user accepted a suggested link — re-verify
-            // the whole STRONG contract inside the transaction before
-            // linking; anything that no longer holds skips the link
-            // and is reported (never silently imported as a duplicate).
+            // The batch re-validation decided the current
+            // authorisation: link only if it still resolves this row
+            // to the SAME expense the user accepted — a changed
+            // outcome is reported back to review, nothing is forced.
             sel.linkExpenseId?.let { targetId ->
-                val target = linkableTarget(db, row, targetId)
+                val target = revalidated[id]?.takeIf { it.id == targetId }
                 if (target != null) {
                     applyLink(db, row, target)
                     linked++
@@ -523,27 +572,6 @@ object TrCsvImport {
             linked
         }
         CommitResult(inserted, skipped, linked, linkSkipped)
-    }
-
-    /**
-     * In-transaction re-verification of a suggested link target: the
-     * expense must still exist, still satisfy the full STRONG contract
-     * against the row, still be unlinked and not vetoed. Everything
-     * else — another import or capture landing mid-commit — makes the
-     * link ineligible and the row is reported, never forced.
-     */
-    private suspend fun linkableTarget(
-        db: SpentIADatabase,
-        row: TrCsvParser.Row,
-        expenseId: Long
-    ): ExpenseEntity? {
-        val e = db.expenseDao().getById(expenseId) ?: return null
-        if (e.sourcePackage == SOURCE_PACKAGE) return null
-        if (db.reconDao().linkForExpense(e.id) != null) return null
-        if (db.reconDao().vetoedPairs()
-                .any { it.transactionId == row.transactionId && it.expenseId == e.id }
-        ) return null
-        return e.takeIf { strongPair(row, it) }
     }
 
     /**
