@@ -358,9 +358,11 @@ object PaymentCapture {
         // mide entre timestamps de entrega (postTime del evento frente
         // a postTime del candidato), no contra el reloj de procesamiento
         // — una entrega tardía no desplaza la ventana (DEDUP-03).
+        // Ambos límites son absolutos: |ΔpostTime| <= 24 h también cuando
+        // se procesa antes un evento con postTime posterior (reordenación).
         val since = eventTime - DEDUP_WINDOW_MS
         val sameAmount = db.expenseDao().findRecentCandidates(
-            parsed.cents, parsed.currency, since
+            parsed.cents, parsed.currency, since, eventTime + DEDUP_WINDOW_MS
         ).filter { it.sourcePackage != packageName }
         val plausible = sameAmount.filter {
             directionOf(it) == expense.type &&
@@ -394,7 +396,18 @@ object PaymentCapture {
         // (id como desempate estable). seenSources garantiza que cada
         // evento queda emparejado una sola vez: TR+TR+W+W idénticos
         // producen exactamente 2 gastos.
-        val dup = corroborated.minWithOrNull(
+        //
+        // Preferencia de comercio exacto (auditoría #1): la corroboración
+        // parcial acepta candidatos con tokens comunes ("SUPERMERCADO
+        // NORTE"/"SUR" comparten "supermercado") — entre los
+        // corroborados se prefiere primero quien tiene el MISMO comercio
+        // (conjunto de tokens idéntico), y solo entre ellos el más
+        // antiguo. Las compras gemelas idénticas emparejan igual que
+        // antes; las de comercio distinto no se intercambian.
+        val merchantIds = significantTokens(expense.merchant)
+        val exactPool = if (merchantIds.isEmpty()) emptyList() else
+            corroborated.filter { significantTokens(it.merchant) == merchantIds }
+        val dup = (exactPool.ifEmpty { corroborated }).minWithOrNull(
             compareBy({ it.timestamp }, { it.id })
         ) ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca

@@ -132,6 +132,81 @@ class Dedup03LatePairingTest {
         assertEquals(2, allExpenses().size)
     }
 
+    @Test
+    fun `bank exactly 24 hours after wallet merges`() = runBlocking {
+        wl("w1", T0)
+        val t = tr("t1", T0 + DAY)
+        assertTrue(t is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `bank beyond 24 hours after wallet stays separate`() = runBlocking {
+        wl("w1", T0)
+        val t = tr("t1", T0 + DAY + 1)
+        assertTrue(t is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    // ---------- Out-of-order processing (audit #2) ----------
+
+    @Test
+    fun `candidate processed first with newer postTime merges inside window`() = runBlocking {
+        // Llega al procesador antes el evento con postTime posterior:
+        // |ΔpostTime| = 30 min sigue dentro de ventana.
+        tr("t1", T0 + 30 * MIN)
+        val w = wl("w1", T0)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `candidate processed first beyond absolute window stays separate`() = runBlocking {
+        // El candidato se procesó antes pero su postTime es 25 h
+        // POSTERIOR al del evento entrante: |Δ| > 24 h -> sin fusión.
+        tr("t1", T0 + DAY + 60 * MIN)
+        val w = wl("w1", T0)
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `candidate exactly 24 hours newer merges`() = runBlocking {
+        // Límite superior también inclusivo: Δ = +24 h exactas.
+        tr("t1", T0 + DAY)
+        val w = wl("w1", T0)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    // ---------- Exact merchant preference (audit #1) ----------
+
+    @Test
+    fun `wallet pairs with exact merchant not older partial match`() = runBlocking {
+        // "SUPERMERCADO" corrobora parcialmente ambas filas, pero el
+        // comercio exacto gana aunque el otro candidato sea más antiguo.
+        tr("t1", T0, "SUPERMERCADO NORTE")
+        tr("t2", T0 + MIN, "SUPERMERCADO SUR")
+        val w = wl("w1", T0 + 2 * MIN, "SUPERMERCADO SUR")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        val merged = (w as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals("SUPERMERCADO SUR", merged.merchant)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `identical twins still pair oldest first among exact matches`() = runBlocking {
+        // Comercio idéntico en ambos candidatos -> desempate por
+        // antigüedad como antes (uno a uno determinista).
+        tr("t1", T0, "SUPERMERCADO")
+        tr("t2", T0 + MIN, "SUPERMERCADO")
+        val w = wl("w1", T0 + 2 * MIN, "SUPERMERCADO")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        val merged = (w as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals(allExpenses().minByOrNull { it.timestamp }!!.id, merged.id)
+        assertEquals(2, allExpenses().size)
+    }
+
     // ---------- Deterministic one-to-one pairing ----------
 
     @Test

@@ -87,10 +87,10 @@ interface ExpenseDao {
 
     @Query(
         "SELECT * FROM expenses WHERE amountCents = :cents AND currency = :currency " +
-            "AND timestamp >= :since ORDER BY timestamp DESC"
+            "AND timestamp BETWEEN :since AND :until ORDER BY timestamp DESC"
     )
     suspend fun findRecentCandidates(
-        cents: Long, currency: String, since: Long
+        cents: Long, currency: String, since: Long, until: Long
     ): List<ExpenseEntity>
 
     @Query("SELECT * FROM expenses WHERE sourcePackage = :pkg AND timestamp >= :since")
