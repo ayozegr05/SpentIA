@@ -36,9 +36,17 @@ import java.text.Normalizer
  *   intermediarios (Wallet, PayPal) y canales (Gmail). La única fusión
  *   automática es banco<->Wallet con emisor de tarjeta corroborado;
  *   nunca banco<->banco. Importe + moneda + dirección + ventana solo
- *   generan CANDIDATOS; la fusión exige corroboración contextual y un
- *   único candidato plausible. Sin identidad suficiente el movimiento
- *   se inserta por separado — nunca se descarta silenciosamente.
+ *   generan CANDIDATOS; la fusión exige corroboración contextual.
+ *   Con varios candidatos corroborados equivalentes el emparejamiento
+ *   es determinista (el más antiguo no vinculado) — nunca una elección
+ *   arbitraria ni un descarte silencioso (DEDUP-03).
+ *
+ *   La ventana de búsqueda es de 24 h entre timestamps de entrega
+ *   (postTime), no de procesamiento: absorbe los retrasos habituales
+ *   de Google Wallet (observados 14–42 min) y cruza medianoche. La
+ *   consulta acota por el índice de timestamp; 24 h de movimientos son
+ *   un conjunto pequeño — el coste es el mismo filtrado posterior por
+ *   importe/moneda, despreciable frente a la transacción Room.
  *
  *   LIMITACIÓN INTENCIONADA: la reconciliación cruzada PayPal/Gmail
  *   (app de PayPal, correo de confirmación, provisional y cargo del
@@ -54,7 +62,7 @@ import java.text.Normalizer
  */
 object PaymentCapture {
 
-    private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
+    private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
     private const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
@@ -346,8 +354,11 @@ object PaymentCapture {
 
         // Dedup entre fuentes. Candidatos: mismo importe + moneda +
         // dirección en la ventana, de una fuente con rol compatible que
-        // todavía no está representada en el movimiento.
-        val since = System.currentTimeMillis() - DEDUP_WINDOW_MS
+        // todavía no está representada en el movimiento. La ventana se
+        // mide entre timestamps de entrega (postTime del evento frente
+        // a postTime del candidato), no contra el reloj de procesamiento
+        // — una entrega tardía no desplaza la ventana (DEDUP-03).
+        val since = eventTime - DEDUP_WINDOW_MS
         val sameAmount = db.expenseDao().findRecentCandidates(
             parsed.cents, parsed.currency, since
         ).filter { it.sourcePackage != packageName }
@@ -370,13 +381,22 @@ object PaymentCapture {
             corroboratedFor(packageName, content, expense.merchant, it)
         }
         val note = when {
-            corroborated.size > 1 -> "candidatos múltiples: movimiento conservado"
+            corroborated.size > 1 ->
+                "emparejamiento determinista entre ${corroborated.size} candidatos"
             corroborated.isEmpty() && sameAmount.any {
                 directionOf(it) == expense.type
             } -> "posible duplicado sin corroboración"
             else -> null
         }
-        val dup = corroborated.singleOrNull() ?: run {
+        // Emparejamiento uno a uno determinista (DEDUP-03): con varios
+        // candidatos corroborados equivalentes — compras gemelas
+        // indistinguibles — se elige siempre el más antiguo no vinculado
+        // (id como desempate estable). seenSources garantiza que cada
+        // evento queda emparejado una sola vez: TR+TR+W+W idénticos
+        // producen exactamente 2 gastos.
+        val dup = corroborated.minWithOrNull(
+            compareBy({ it.timestamp }, { it.id })
+        ) ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca
             // descarte silencioso ni elección arbitraria del candidato.
             // Patrón de retención reconocido (p.ej. Plenergy 150 € TR):
@@ -425,7 +445,7 @@ object PaymentCapture {
             HoldPatterns.matchesDeep(merged) != null
         ) merged.copy(chargeState = ChargeState.PENDING) else merged
         if (marked != dup) db.expenseDao().update(marked)
-        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to null
+        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to note
     }
 
     // ---------- Ciclo de vida de retenciones (DEDUP-01b) ----------

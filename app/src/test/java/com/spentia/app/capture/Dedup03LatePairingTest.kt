@@ -1,0 +1,309 @@
+package com.spentia.app.capture
+
+import androidx.room.Room
+import com.spentia.app.core.PaymentCapture
+import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.ExpenseType
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+/**
+ * DEDUP-03 invariant matrix: 24 h delivery-timestamp window and
+ * deterministic one-to-one pairing between bank and Wallet. All
+ * fixtures synthetic; timestamps are absolute delivery times (postTime).
+ */
+@RunWith(RobolectricTestRunner::class)
+class Dedup03LatePairingTest {
+
+    private lateinit var db: SpentIADatabase
+
+    private val bank = "de.traderepublic.app"
+    private val wallet = "com.google.android.apps.walletnfcrel"
+
+    private val MIN = 60_000L
+    private val DAY = 24 * 60 * MIN
+    private val T0 = 1_766_188_800_000L // 2025-12-27 00:00 UTC boundary
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(),
+            SpentIADatabase::class.java
+        ).allowMainThreadQueries().build()
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private suspend fun process(
+        pkg: String,
+        text: String,
+        key: String,
+        postTime: Long
+    ) = PaymentCapture.process(
+        db, pkg, null, text, emptySet(), sbnKey = key, postTime = postTime
+    )
+
+    private suspend fun tr(key: String, post: Long, merchant: String = "MERCADONA") =
+        process(bank, "Gastaste 12,34 € en $merchant.", key, post)
+
+    private suspend fun wl(key: String, post: Long, merchant: String = "MERCADONA") =
+        process(wallet, "$merchant 12,34 € con Trade Republic Visa Card", key, post)
+
+    private fun allExpenses() = runBlocking { db.expenseDao().getAll() }
+    private fun allEvents() = runBlocking { db.captureEventDao().getAll() }
+    private fun seenSources() = allExpenses().map { it.seenSources }
+
+    // ---------- Late pairing (observed real delays) ----------
+
+    @Test
+    fun `wallet delayed 14 minutes merges`() = runBlocking {
+        tr("t1", T0)
+        val w = wl("w1", T0 + 14 * MIN)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet delayed 34 minutes merges`() = runBlocking {
+        tr("t1", T0)
+        val w = wl("w1", T0 + 34 * MIN)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet delayed 42 minutes merges`() = runBlocking {
+        tr("t1", T0)
+        val w = wl("w1", T0 + 42 * MIN)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `bank delayed after wallet merges`() = runBlocking {
+        wl("w1", T0)
+        val t = tr("t1", T0 + 42 * MIN)
+        assertTrue(t is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+        assertEquals(setOf(bank, wallet), allExpenses().single().seenSources!!.split(",").toSet())
+    }
+
+    // ---------- Midnight crossing ----------
+
+    @Test
+    fun `bank at 23h59 then wallet at 00h30 merges`() = runBlocking {
+        tr("t1", T0 - MIN)                    // 23:59
+        val w = wl("w1", T0 + 30 * MIN)      // 00:30 next day
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet at 23h59 then bank at 00h30 merges`() = runBlocking {
+        wl("w1", T0 - MIN)
+        val t = tr("t1", T0 + 30 * MIN)
+        assertTrue(t is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    // ---------- Window bounds ----------
+
+    @Test
+    fun `exactly 24 hours apart merges`() = runBlocking {
+        tr("t1", T0)
+        val w = wl("w1", T0 + DAY)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `beyond 24 hours stays separate`() = runBlocking {
+        tr("t1", T0)
+        val w = wl("w1", T0 + DAY + 1)
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    // ---------- Deterministic one-to-one pairing ----------
+
+    @Test
+    fun `two identical purchases one hour apart produce two expenses`() = runBlocking {
+        tr("t1", T0)
+        wl("w1", T0 + 15 * MIN)
+        tr("t2", T0 + 60 * MIN)
+        val w2 = wl("w2", T0 + 75 * MIN)
+        assertTrue(w2 is PaymentCapture.CaptureResult.Merged)
+        val all = allExpenses()
+        assertEquals(2, all.size)
+        assertTrue(all.all { it.seenSources == "com.google.android.apps.walletnfcrel,de.traderepublic.app" })
+    }
+
+    @Test
+    fun `two identical purchases close together produce two expenses`() = runBlocking {
+        tr("t1", T0)
+        tr("t2", T0 + 2 * MIN)
+        val w1 = wl("w1", T0 + 3 * MIN)
+        val w2 = wl("w2", T0 + 5 * MIN)
+        assertTrue(w1 is PaymentCapture.CaptureResult.Merged)
+        assertTrue(w2 is PaymentCapture.CaptureResult.Merged)
+        assertEquals(2, allExpenses().size)
+        // determinista: cada Wallet ocupó un TR distinto
+        assertEquals(2, allExpenses().map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun `bank bank wallet wallet pairs deterministically`() = runBlocking {
+        tr("t1", T0)
+        tr("t2", T0 + MIN)
+        val w1 = wl("w1", T0 + 2 * MIN)
+        val w2 = wl("w2", T0 + 3 * MIN)
+        assertTrue(w1 is PaymentCapture.CaptureResult.Merged)
+        assertTrue(w2 is PaymentCapture.CaptureResult.Merged)
+        assertEquals(2, allExpenses().size)
+        // el primero se empareja con el TR más antiguo
+        val first = (w1 as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals(allExpenses().minByOrNull { it.timestamp }!!.id, first.id)
+    }
+
+    @Test
+    fun `wallet bank wallet bank interleaved produces two expenses`() = runBlocking {
+        wl("w1", T0)
+        tr("t1", T0 + MIN)
+        val w2 = wl("w2", T0 + 2 * MIN)
+        val t2 = tr("t2", T0 + 3 * MIN)
+        assertTrue(t2 is PaymentCapture.CaptureResult.Merged)
+        assertTrue(w2 is PaymentCapture.CaptureResult.Inserted ||
+            w2 is PaymentCapture.CaptureResult.Merged)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `two wallet events never collapse into one row`() = runBlocking {
+        // Dos eventos Wallet legítimos (dos compras) jamás se absorben
+        // entre sí: la fuente wallet ya representada queda excluida.
+        tr("t1", T0)
+        wl("w1", T0 + 30 * MIN)
+        val w2 = wl("w2", T0 + 35 * MIN)
+        assertTrue(w2 is PaymentCapture.CaptureResult.Inserted ||
+            w2 is PaymentCapture.CaptureResult.Merged)
+        assertEquals(2, allExpenses().size)
+        // ninguna fila tiene wallet dos veces en seenSources
+        assertTrue(allExpenses().none {
+            it.seenSources!!.split(",").count { s -> s == wallet } > 1
+        })
+    }
+
+    // ---------- Direct card + wallet purchase ----------
+
+    @Test
+    fun `physical card purchase plus wallet purchase keeps two expenses`() = runBlocking {
+        // Compra con tarjeta física (solo TR notifica) y otra con Wallet
+        // (TR + Wallet): dos compras reales -> dos gastos.
+        tr("t1", T0, "RESTAURANTE")                 // tarjeta física
+        tr("t2", T0 + 30 * MIN, "RESTAURANTE")      // compra con Wallet
+        wl("w1", T0 + 45 * MIN, "RESTAURANTE")
+        assertEquals(2, allExpenses().size)
+    }
+
+    // ---------- Missing / replayed notifications ----------
+
+    @Test
+    fun `wallet without bank notification stays single`() = runBlocking {
+        wl("w1", T0)
+        assertEquals(1, allExpenses().size)
+        assertEquals(wallet, allExpenses().single().sourcePackage)
+    }
+
+    @Test
+    fun `identical repost is replayed`() = runBlocking {
+        tr("t1", T0)
+        wl("w1", T0 + MIN)
+        val repost = wl("w1", T0 + MIN)
+        assertTrue(repost is PaymentCapture.CaptureResult.Replayed)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `repost with new postTime is a new event`() = runBlocking {
+        tr("t1", T0)
+        wl("w1", T0 + MIN)
+        val repost = wl("w2", T0 + 2 * MIN) // nueva entrega, mismo contenido
+        assertTrue(repost is PaymentCapture.CaptureResult.Inserted ||
+            repost is PaymentCapture.CaptureResult.Merged)
+        // nueva entrega = nuevo evento; sin señal de que falta notif
+        // del banco, se conserva (riesgo residual documentado)
+        assertEquals(2, allExpenses().size)
+    }
+
+    // ---------- Indistinguishable / residual risk ----------
+
+    @Test
+    fun `single candidate possibly belonging to another purchase merges`() = runBlocking {
+        // Compra X con tarjeta física (solo TR) + compra Y con Wallet
+        // cuya notificación TR nunca llegó: Wallet ve un único
+        // candidato corroborado y se empareja — indistinguible sin
+        // identificador financiero compartido (riesgo residual).
+        tr("t1", T0, "TAXI")                        // compra X (tarjeta)
+        val w = wl("w1", T0 + 30 * MIN, "TAXI")     // compra Y (Wallet)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    // ---------- Incompatible merchant / issuer ----------
+
+    @Test
+    fun `different merchants never merge`() = runBlocking {
+        tr("t1", T0, "MERCADONA")
+        val w = wl("w1", T0 + MIN, "FARMACIA")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `different card issuers never merge`() = runBlocking {
+        tr("t1", T0)
+        val w = process(
+            wallet, "MERCADONA 12,34 € con Revolut Visa Card", "w1", T0 + MIN
+        )
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `wallet without issuer evidence never merges`() = runBlocking {
+        tr("t1", T0)
+        val w = process(wallet, "MERCADONA 12,34 € con Visa Card", "w1", T0 + MIN)
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    // ---------- Diagnostic notes ----------
+
+    @Test
+    fun `deterministic pairing between multiple candidates is logged`() = runBlocking {
+        tr("t1", T0)
+        tr("t2", T0 + MIN)
+        wl("w1", T0 + 2 * MIN)
+        val last = allEvents().first()
+        assertEquals(
+            "emparejamiento determinista entre 2 candidatos",
+            last.reason
+        )
+    }
+
+    @Test
+    fun `uncorroborated same amount keeps diagnostic note`() = runBlocking {
+        tr("t1", T0)
+        wl("w1", T0 + MIN, "FARMACIA")
+        val last = allEvents().first()
+        assertEquals("posible duplicado sin corroboración", last.reason)
+    }
+}
