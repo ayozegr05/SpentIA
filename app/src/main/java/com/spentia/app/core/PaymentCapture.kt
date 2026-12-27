@@ -382,32 +382,43 @@ object PaymentCapture {
         val corroborated = plausible.filter {
             corroboratedFor(packageName, content, expense.merchant, it)
         }
+        // Elegibilidad por comercio (auditorías #1/#2): la corroboración
+        // parcial admite candidatos con tokens comunes, pero dos nombres
+        // con información EXPLÍCITAMENTE distinta no se fusionan —
+        // "SUPERMERCADO NORTE" y "SUPERMERCADO SUR" se contradicen (cada
+        // uno tiene tokens que el otro no tiene). Una abreviatura sigue
+        // siendo compatible: "MERCADONA" vs "MERCADONA NORTE" (subconjunto).
+        // La comparación usa la identidad de comercio de cada lado
+        // (comercio extraído + tokens en mayúsculas/formatos del texto),
+        // así un comercio editado a mano por el usuario no contradice la
+        // evidencia de su propia notificación.
+        val newIds = identityTokens(expense.merchant, content)
+        val eligible = corroborated.filter { cand ->
+            val old = identityTokens(cand.merchant, cand.rawText)
+            (newIds - old).isEmpty() || (old - newIds).isEmpty()
+        }
         val note = when {
-            corroborated.size > 1 ->
-                "emparejamiento determinista entre ${corroborated.size} candidatos"
-            corroborated.isEmpty() && sameAmount.any {
+            eligible.size > 1 ->
+                "emparejamiento determinista entre ${eligible.size} candidatos"
+            eligible.isEmpty() && corroborated.isNotEmpty() ->
+                "comercio contradictorio: movimiento conservado"
+            eligible.isEmpty() && sameAmount.any {
                 directionOf(it) == expense.type
             } -> "posible duplicado sin corroboración"
             else -> null
         }
         // Emparejamiento uno a uno determinista (DEDUP-03): con varios
-        // candidatos corroborados equivalentes — compras gemelas
+        // candidatos elegibles equivalentes — compras gemelas
         // indistinguibles — se elige siempre el más antiguo no vinculado
-        // (id como desempate estable). seenSources garantiza que cada
-        // evento queda emparejado una sola vez: TR+TR+W+W idénticos
-        // producen exactamente 2 gastos.
-        //
-        // Preferencia de comercio exacto (auditoría #1): la corroboración
-        // parcial acepta candidatos con tokens comunes ("SUPERMERCADO
-        // NORTE"/"SUR" comparten "supermercado") — entre los
-        // corroborados se prefiere primero quien tiene el MISMO comercio
-        // (conjunto de tokens idéntico), y solo entre ellos el más
-        // antiguo. Las compras gemelas idénticas emparejan igual que
-        // antes; las de comercio distinto no se intercambian.
-        val merchantIds = significantTokens(expense.merchant)
-        val exactPool = if (merchantIds.isEmpty()) emptyList() else
-            corroborated.filter { significantTokens(it.merchant) == merchantIds }
-        val dup = (exactPool.ifEmpty { corroborated }).minWithOrNull(
+        // (id como desempate estable), prefiriendo la identidad de
+        // comercio idéntica. seenSources garantiza que cada evento
+        // queda emparejado una sola vez: TR+TR+W+W idénticos producen
+        // exactamente 2 gastos.
+        val exactPool = if (newIds.isEmpty()) emptyList() else
+            eligible.filter {
+                identityTokens(it.merchant, it.rawText) == newIds
+            }
+        val dup = (exactPool.ifEmpty { eligible }).minWithOrNull(
             compareBy({ it.timestamp }, { it.id })
         ) ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca

@@ -195,6 +195,61 @@ class Dedup03LatePairingTest {
     }
 
     @Test
+    fun `contradictory merchant names never merge`() = runBlocking {
+        // Cada nombre tiene información que el otro no tiene
+        // (NORTE vs SUR) -> no se fusionan aunque todo lo demás
+        // coincida: importe, emisor y ventana.
+        tr("t1", T0, "SUPERMERCADO NORTE")
+        val w = wl("w1", T0 + MIN, "SUPERMERCADO SUR")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `two contradictory candidates share a word and stay separate`() = runBlocking {
+        // Ambos candidatos comparten "SUPERMERCADO" con Wallet pero
+        // ninguno coincide ni es abreviatura: cero elegibles.
+        tr("t1", T0, "SUPERMERCADO NORTE")
+        tr("t2", T0 + MIN, "SUPERMERCADO ESTE")
+        val w = wl("w1", T0 + 2 * MIN, "SUPERMERCADO SUR")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(3, allExpenses().size)
+    }
+
+    @Test
+    fun `abbreviated merchant still merges`() = runBlocking {
+        // "MERCADONA" es abreviatura compatible de "MERCADONA CENTRO"
+        // (subconjunto de tokens) -> fusión válida.
+        tr("t1", T0, "MERCADONA CENTRO")
+        val w = wl("w1", T0 + MIN, "MERCADONA")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(1, allExpenses().size)
+    }
+
+    @Test
+    fun `abbreviated wallet prefers exact candidate over longer name`() = runBlocking {
+        // Wallet abrevia; MERCADONA exacto gana a MERCADONA NORTE
+        // (ambos compatibles) aunque NORTE sea más antiguo.
+        tr("t1", T0, "MERCADONA NORTE")
+        tr("t2", T0 + MIN, "MERCADONA")
+        val w = wl("w1", T0 + 2 * MIN, "MERCADONA")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        val merged = (w as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals("MERCADONA", merged.merchant)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `contradictory merchant is logged distinctly`() = runBlocking {
+        tr("t1", T0, "SUPERMERCADO NORTE")
+        wl("w1", T0 + MIN, "SUPERMERCADO SUR")
+        assertEquals(
+            "comercio contradictorio: movimiento conservado",
+            allEvents().first().reason
+        )
+    }
+
+    @Test
     fun `identical twins still pair oldest first among exact matches`() = runBlocking {
         // Comercio idéntico en ambos candidatos -> desempate por
         // antigüedad como antes (uno a uno determinista).
