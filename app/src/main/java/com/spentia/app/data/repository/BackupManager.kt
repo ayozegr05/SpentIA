@@ -9,6 +9,8 @@ import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.ReconLinkEntity
+import com.spentia.app.data.local.entity.ReconVetoEntity
 import com.spentia.app.data.local.entity.TripEntity
 import kotlinx.coroutines.CancellationException
 
@@ -34,6 +36,12 @@ import kotlinx.coroutines.CancellationException
  *   version bounds instead of restoring while silently dropping
  *   those fields — losing externalId would let a later reimport of
  *   the same CSV create duplicate movements.
+ * - v6 (RECON-01a): adds expense `issuerEvidence` (immutable issuer
+ *   token captured from real notifications) plus the `reconLinks` and
+ *   `reconVetoes` tables — CSV↔notification identity links, undo
+ *   snapshots and explicit keep-separate decisions. Older builds
+ *   reject v6: restoring while dropping links would let a reimport
+ *   resurrect movements the user already reconciled.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
  * any write (BackupValidator), then all five tables are replaced in a
@@ -44,7 +52,7 @@ import kotlinx.coroutines.CancellationException
  */
 object BackupManager {
 
-    const val VERSION = 5
+    const val VERSION = 6
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1
@@ -59,7 +67,9 @@ object BackupManager {
         val expenses: List<ExpenseEntity>? = null,
         val trips: List<TripEntity>? = null,
         val installments: List<InstallmentEntity>? = null,
-        val fxRates: List<FxRateEntity>? = null
+        val fxRates: List<FxRateEntity>? = null,
+        val reconLinks: List<ReconLinkEntity>? = null,
+        val reconVetoes: List<ReconVetoEntity>? = null
     )
 
     sealed interface RestoreResult {
@@ -121,7 +131,9 @@ object BackupManager {
                 expenses = db.expenseDao().getAll(),
                 trips = db.tripDao().getAll(),
                 installments = db.installmentDao().getAll(),
-                fxRates = db.fxRateDao().getAll()
+                fxRates = db.fxRateDao().getAll(),
+                reconLinks = db.reconDao().allLinks(),
+                reconVetoes = db.reconDao().allVetoes()
             )
         }
         val json = gson.toJson(data)
@@ -210,6 +222,23 @@ object BackupManager {
                 // at replaced expenses. No automatic repair is run: the
                 // file passed full referential validation already.
                 db.installmentDao().insertAll(parsed.installments.orEmpty())
+                // RECON-01a (v6): links and vetoes are restored only
+                // when their expense survives in the file — dangling
+                // references are dropped (the validator tolerates them:
+                // a legitimately deleted expense leaves its link behind).
+                // Older files carry none and restore empty tables.
+                db.reconDao().deleteAllLinks()
+                db.reconDao().deleteAllVetoes()
+                val restoredExpIds = parsed.expenses.orEmpty()
+                    .map { it.id }.toSet()
+                db.reconDao().insertAllLinks(
+                    parsed.reconLinks.orEmpty()
+                        .filter { it.expenseId in restoredExpIds }
+                )
+                db.reconDao().insertAllVetoes(
+                    parsed.reconVetoes.orEmpty()
+                        .filter { it.expenseId in restoredExpIds }
+                )
                 // Event identity survives the restore so a replayed
                 // notification of an already-captured transaction stays a
                 // replay. Only the expenseId correlation is dropped: ids
@@ -256,6 +285,14 @@ object BackupManager {
         raiseFloor(
             "categories",
             insts.mapNotNull { it.categoryId }.maxOrNull() ?: 0
+        )
+        raiseFloor(
+            "recon_links",
+            data.reconLinks.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "recon_vetoes",
+            data.reconVetoes.orEmpty().maxOfOrNull { it.id } ?: 0
         )
     }
 

@@ -297,6 +297,18 @@ private fun RowCard(
                         color = MaterialTheme.colorScheme.tertiary
                     )
                 }
+                // RECON-01a: una coincidencia verificada se enlaza por
+                // defecto; el usuario puede forzar la importación por
+                // separado — nunca se esconde la decisión.
+                if (r.linkSuggested) {
+                    TextButton(onClick = { viewModel.toggleLink(index) }) {
+                        Text(
+                            if (r.link) "Enlazar con el existente"
+                            else "Importar por separado",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
                 if (r.bucket == TrCsvImport.Bucket.NEEDS_TYPE ||
                     r.bucket == TrCsvImport.Bucket.EXCLUDED
                 ) {

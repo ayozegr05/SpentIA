@@ -13,6 +13,8 @@ import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.InstallmentStatus
 import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.ReconLinkEntity
+import com.spentia.app.data.local.entity.ReconVetoEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.money.AmountConverter
 import com.spentia.app.data.money.FxDates
@@ -80,6 +82,12 @@ object BackupValidator {
         // v4 exports the FX cache; earlier files legitimately lack it.
         val fxRates = table(obj, "fxRates", required = version >= 4)
             ?: return Result.Invalid("missing or invalid fxRates array")
+        // v6 (RECON-01a): link/veto tables. Earlier builds legitimately
+        // lack them — no links exist in a pre-reconciliation backup.
+        val reconLinks = table(obj, "reconLinks", required = version >= 6)
+            ?: return Result.Invalid("missing or invalid reconLinks array")
+        val reconVetoes = table(obj, "reconVetoes", required = version >= 6)
+            ?: return Result.Invalid("missing or invalid reconVetoes array")
 
         return runCatching {
             val cats = parseElements(categories, ::category)
@@ -88,7 +96,10 @@ object BackupValidator {
             val trps = parseElements(trips, ::trip)
             val insts = parseElements(installments, ::installment)
             val rates = parseElements(fxRates, ::fxRate)
+            val links = parseElements(reconLinks, ::reconLink)
+            val vetoes = parseElements(reconVetoes, ::reconVeto)
             checkSemantics(cats, rls, exps, trps, insts, rates, version)
+            checkReconSemantics(links, vetoes)
             Result.Ok(
                 BackupManager.BackupData(
                     version = version,
@@ -97,7 +108,9 @@ object BackupValidator {
                     expenses = exps,
                     trips = trps,
                     installments = insts,
-                    fxRates = rates
+                    fxRates = rates,
+                    reconLinks = links,
+                    reconVetoes = vetoes
                 )
             )
         }.getOrElse { e ->
@@ -199,6 +212,10 @@ object BackupValidator {
         if (fxDate != null && !FxDates.isIsoDate(fxDate)) {
             fail("expense fxDate is not an ISO date")
         }
+        // RECON-01a (v6): immutable issuer token — never a free text.
+        o.optStr("issuerEvidence")?.let {
+            if (it.isBlank()) fail("expense has blank issuerEvidence")
+        }
         return gson.fromJson(o, ExpenseEntity::class.java)
     }
 
@@ -208,6 +225,61 @@ object BackupValidator {
         o.reqStr("source"); o.reqNum("fetchedAt")
         o.optBool("pinned")
         return gson.fromJson(o, FxRateEntity::class.java)
+    }
+
+    /** RECON-01a: a link row — strict shape; the JSON snapshot fields
+     *  are opaque strings (validated on use, not trusted blindly). */
+    private fun reconLink(o: JsonObject): ReconLinkEntity {
+        o.reqNum("id"); o.reqStr("transactionId"); o.reqNum("expenseId")
+        o.reqStr("linkKind"); o.reqStr("matchTier")
+        o.optStr("fieldsAdded"); o.optStr("sourcesAdded")
+        o.optStr("csvSnapshot"); o.optStr("captureEvents")
+        o.optStr("issuerObserved"); o.reqNum("linkedAt")
+        return gson.fromJson(o, ReconLinkEntity::class.java)
+    }
+
+    private fun reconVeto(o: JsonObject): ReconVetoEntity {
+        o.reqNum("id"); o.reqStr("transactionId"); o.reqNum("expenseId")
+        o.reqNum("createdAt")
+        return gson.fromJson(o, ReconVetoEntity::class.java)
+    }
+
+    /**
+     * Link/veto invariants: UNIQUE(transactionId) and UNIQUE(expenseId)
+     * on links, UNIQUE(transactionId, expenseId) on vetoes. A dangling
+     * expenseId is tolerated — a legitimately deleted expense leaves
+     * its link behind and the restore drops it — but malformed ids
+     * and duplicates fail the whole file.
+     */
+    private fun checkReconSemantics(
+        links: List<ReconLinkEntity>,
+        vetoes: List<ReconVetoEntity>
+    ) {
+        val txIds = mutableSetOf<String>()
+        val expIds = mutableSetOf<Long>()
+        links.forEach { l ->
+            checkIdBound("recon link id", l.id)
+            if (l.transactionId.isBlank()) fail("recon link has blank transactionId")
+            checkRefBound("recon link ${l.id} expenseId", l.expenseId)
+            if (l.linkKind.isBlank() || l.matchTier.isBlank()) {
+                fail("recon link ${l.id} has blank kind/tier")
+            }
+            if (!txIds.add(l.transactionId)) {
+                fail("recon links contain duplicate transactionId ${l.transactionId}")
+            }
+            if (!expIds.add(l.expenseId)) {
+                fail("recon links contain duplicate expenseId ${l.expenseId}")
+            }
+        }
+        val vetoPairs = mutableSetOf<Pair<String, Long>>()
+        vetoes.forEach { v ->
+            checkIdBound("recon veto id", v.id)
+            if (v.transactionId.isBlank()) fail("recon veto has blank transactionId")
+            checkRefBound("recon veto ${v.id} expenseId", v.expenseId)
+            if (!vetoPairs.add(v.transactionId to v.expenseId)) {
+                fail("recon vetoes contain duplicate pair")
+            }
+        }
     }
 
     private fun trip(o: JsonObject): TripEntity {

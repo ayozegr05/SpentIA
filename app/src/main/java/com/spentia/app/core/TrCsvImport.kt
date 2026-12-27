@@ -2,9 +2,11 @@ package com.spentia.app.core
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.google.gson.Gson
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.countsInTotals
 import com.spentia.app.data.local.entity.isSpendOffset
 import com.spentia.app.data.parser.TrCsvParser
@@ -51,6 +53,15 @@ object TrCsvImport {
      *  package — notification dedup never confuses it with a bank app. */
     const val SOURCE_PACKAGE = "traderepublic-csv"
 
+    /** Trade Republic's app package and the canonical issuer token the
+     *  CSV statement implies — every link requires TR-compatible
+     *  provenance (RECON-01a). */
+    const val TR_PACKAGE = "de.traderepublic.app"
+    const val ISSUER_TR = "traderepublic"
+
+    const val LINK_KIND_IMPORT = "import"
+    const val MATCH_TIER_STRONG = "STRONG"
+
     private val CARD_TYPES = setOf(
         "CARD_TRANSACTION", "CARD_TRANSACTION_INTERNATIONAL"
     )
@@ -96,8 +107,11 @@ object TrCsvImport {
         UNPARSED
     }
 
-    /** Per-row review item. [type]/[categoryId]/[selected] are the
-     *  user-editable decision state. */
+    /** Per-row review item. [type]/[categoryId]/[selected]/[link] are
+     *  the user-editable decision state. [link] marks a verified
+     *  STRONG reconciliation: the commit links the CSV row to
+     *  [matched] instead of inserting a duplicate — the user can
+     *  still force a separate import by clearing it. */
     data class Candidate(
         val row: TrCsvParser.Row,
         var bucket: Bucket,
@@ -106,14 +120,27 @@ object TrCsvImport {
         var selected: Boolean,
         val matched: ExpenseEntity?,
         val reason: String?,
-        val suggestedCategoryId: Long?
+        val suggestedCategoryId: Long?,
+        var link: Boolean = false
     )
 
-    /** The user's final decision for one row. */
+    /** The user's final decision for one row. [linkExpenseId] asks the
+     *  commit to reconcile with that expense instead of importing —
+     *  re-verified inside the transaction before anything is linked. */
     data class Selection(
         val row: TrCsvParser.Row,
         val type: String,
-        val categoryId: Long?
+        val categoryId: Long?,
+        val linkExpenseId: Long? = null
+    )
+
+    /** Durable reconciliation state the matcher must honour: txids
+     *  already consumed by a link, expenses that already own one and
+     *  explicit keep-separate vetoes (txid → expenseId). */
+    data class ReconState(
+        val linkedTxIds: Set<String> = emptySet(),
+        val linkedExpenseIds: Set<Long> = emptySet(),
+        val vetoes: Set<Pair<String, Long>> = emptySet()
     )
 
     /**
@@ -125,7 +152,12 @@ object TrCsvImport {
      */
     data class CommitResult(
         val inserted: List<ExpenseEntity>,
-        val skippedExternalIds: List<String>
+        val skippedExternalIds: List<String>,
+        /** Rows reconciled to an existing expense (recon_links). */
+        val linked: Int = 0,
+        /** Rows whose suggested link failed the in-transaction
+         *  re-check — reported, never silently imported nor dropped. */
+        val linkSkipped: List<String> = emptyList()
     )
 
     /** Batch outcome summary — every row accounted for. */
@@ -138,7 +170,12 @@ object TrCsvImport {
         val dupSkipped: Int,
         val excluded: Int,
         val unparsed: Int,
-        val unparsedReasons: List<String>
+        val unparsedReasons: List<String>,
+        /** Rows reconciled to an existing movement instead of
+         *  imported as duplicates (RECON-01a). */
+        val linked: Int = 0,
+        /** Suggested links the commit could not re-verify — reported. */
+        val linkSkipped: List<String> = emptyList()
     )
 
     /**
@@ -154,17 +191,34 @@ object TrCsvImport {
         batch: TrCsvParser.Batch,
         existing: List<ExpenseEntity>,
         rules: List<com.spentia.app.data.local.entity.MerchantRuleEntity>,
-        importedExternalIds: Set<String>
+        importedExternalIds: Set<String>,
+        recon: ReconState = ReconState()
     ): List<Candidate> {
         val foreign = existing.filter { it.sourcePackage != SOURCE_PACKAGE }
         val dayMs = 86_400_000L
+        // RECON-01a: batch-wide link resolution BEFORE classification —
+        // ambiguity is evaluated over the whole lot, from both sides
+        // (each row's STRONG candidates AND each expense's claiming
+        // rows), never row by row.
+        val linkTargets = resolveLinks(batch, foreign, recon)
 
         return batch.rows.map { row ->
             val suggestedCat = suggestCategory(row, rules)
+            val linkTo = linkTargets[row.transactionId]
             when {
-                row.transactionId in importedExternalIds ->
+                row.transactionId in importedExternalIds ||
+                    row.transactionId in recon.linkedTxIds ->
                     Candidate(row, Bucket.ALREADY_IMPORTED, null, null, false,
                         null, "ya importado (transaction_id)", suggestedCat)
+
+                // STRONG link verified over the whole batch: suggested
+                // and pre-marked — the review can still force import
+                // (clear link) or skip the row entirely.
+                linkTo != null && row.type in CARD_TYPES && row.amountCents < 0 ->
+                    Candidate(row, Bucket.DUP_EXACT,
+                        ExpenseType.EXPENSE, suggestedCat, true, linkTo,
+                        "coincidencia segura: se enlazará con el movimiento existente",
+                        suggestedCat, link = true)
 
                 row.amountCents == 0L ->
                     Candidate(row, Bucket.UNPARSED, null, null, false,
@@ -219,6 +273,118 @@ object TrCsvImport {
             }
         }
     }
+
+    // ---------- RECON-01a: CSV ↔ notification reconciliation ----------
+
+    /**
+     * Batch-wide link resolution (approved design): for every
+     * card-negative row, compute its STRONG expenses; for every
+     * expense, the rows claiming it. A link is allowed only for a
+     * truly unique candidate or an exactly balanced twin group
+     * (N indistinguishable rows ↔ N indistinguishable expenses, paired
+     * deterministically). Any disequilibrium — one expense claimed by
+     * two identical rows, a single merely-plausible candidate — leaves
+     * the row for the review without linking.
+     *
+     * Returns transactionId → the expense the row may link to.
+     */
+    private fun resolveLinks(
+        batch: TrCsvParser.Batch,
+        foreign: List<ExpenseEntity>,
+        recon: ReconState
+    ): Map<String, ExpenseEntity> {
+        val linkable = batch.rows.filter {
+            it.type in CARD_TYPES && it.amountCents < 0 &&
+                it.transactionId !in recon.linkedTxIds
+        }
+        if (linkable.isEmpty()) return emptyMap()
+
+        // Per-row STRONG candidate sets (provenance, vetoes, eligibility
+        // and already-linked expenses are all enforced inside).
+        val perRow: Map<TrCsvParser.Row, List<ExpenseEntity>> =
+            linkable.associateWith { row ->
+                foreign.filter { e ->
+                    e.id !in recon.linkedExpenseIds &&
+                        (row.transactionId to e.id) !in recon.vetoes &&
+                        strongPair(row, e)
+                }
+            }
+
+        // Reverse map: expense -> claiming rows.
+        val claims = mutableMapOf<Long, MutableList<TrCsvParser.Row>>()
+        perRow.forEach { (row, cands) ->
+            cands.forEach { e -> claims.getOrPut(e.id) { mutableListOf() }.add(row) }
+        }
+
+        val result = mutableMapOf<String, ExpenseEntity>()
+        for ((row, cands) in perRow) {
+            when {
+                cands.size == 1 && claims.getValue(cands[0].id).size == 1 ->
+                    result[row.transactionId] = cands[0]
+                // Balanced twin group: rows sharing the IDENTICAL
+                // candidate set, claiming it exclusively, and of equal
+                // size → deterministic 1:1 pairing (oldest first, id as
+                // stable tiebreak) — every twin is consumed exactly once.
+                cands.size > 1 -> {
+                    val group = perRow.filter { (_, cs) ->
+                        cs.map { it.id }.toSet() == cands.map { it.id }.toSet()
+                    }.keys
+                    val exclusive = cands.all { e ->
+                        claims.getValue(e.id).all { it in group }
+                    }
+                    if (exclusive && group.size == cands.size) {
+                        val orderedRows = group.sortedBy { it.lineNo }
+                        val orderedCands = cands.sortedWith(
+                            compareBy({ it.timestamp }, { it.id })
+                        )
+                        val i = orderedRows.indexOf(row)
+                        if (i >= 0) result[row.transactionId] = orderedCands[i]
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * STRONG evidence for one CSV row ↔ expense pair (approved
+     * policy): identical |amount| + currency; SAME calendar day
+     * (expense day = fxDate, else its timestamp); complete merchant
+     * identity — the CSV must carry merchant signal and token sets
+     * must be equal or nested; EXPENSE row only; no PENDING/RELEASED
+     * holds; and TR-compatible provenance — TR in seenSources, or a
+     * Wallet-only row with issuerEvidence = traderepublic. Every other
+     * bank is vetoed; user notes/categories never prove the issuer.
+     */
+    private fun strongPair(row: TrCsvParser.Row, e: ExpenseEntity): Boolean {
+        if (e.amountCents != kotlin.math.abs(row.amountCents) ||
+            e.currency != row.currency
+        ) return false
+        if (e.type != null && e.type != ExpenseType.EXPENSE) return false
+        if (e.chargeState != null) return false
+        if (!trProvenance(e)) return false
+        if (expenseDay(e) != LocalDate.parse(row.date)) return false
+        val csvTokens = tokens(row.name) + tokens(row.description)
+        if (csvTokens.isEmpty()) return false
+        val expTokens = tokens(e.merchant) + tokens(e.rawText)
+        return (csvTokens - expTokens).isEmpty() ||
+            (expTokens - csvTokens).isEmpty()
+    }
+
+    /** The movement's calendar day: the persisted FX day when present —
+     *  stable against timestamp edits — else derived from timestamp in
+     *  the device zone (same rule the rest of the app uses). */
+    private fun expenseDay(e: ExpenseEntity): LocalDate =
+        e.fxDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: java.time.Instant.ofEpochMilli(e.timestamp)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+
+    /** TR-compatible provenance of a candidate (§2 of the design). */
+    private fun trProvenance(e: ExpenseEntity): Boolean =
+        TR_PACKAGE in seenSourcesOf(e) || e.issuerEvidence == ISSUER_TR
+
+    private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
+        (e.seenSources ?: e.sourcePackage).split(",").toSet()
 
     private enum class MatchKind { EXACT, POSSIBLE }
 
@@ -294,6 +460,8 @@ object TrCsvImport {
     ): CommitResult = db.withTransaction {
         val recurring = TripLinker.recurringMerchants(db)
         val skipped = mutableListOf<String>()
+        val linkSkipped = mutableListOf<String>()
+        var linked = 0
         val inserted = selections.mapNotNull { sel ->
             val row = sel.row
             // Non-null by parser contract — a row without an id was
@@ -301,9 +469,27 @@ object TrCsvImport {
             val id = row.transactionId
             // Re-check identity inside the transaction: an import
             // committed since the review was analysed (or a stored
-            // row outside its window) is a reported no-op.
-            if (db.expenseDao().findByExternalId(SOURCE_PACKAGE, id) != null) {
+            // row outside its window) is a reported no-op. A link
+            // already covering this txid counts too — the row was
+            // reconciled, it must not import as a duplicate.
+            if (db.expenseDao().findByExternalId(SOURCE_PACKAGE, id) != null ||
+                db.reconDao().linkForTx(id) != null
+            ) {
                 skipped += id
+                return@mapNotNull null
+            }
+            // RECON-01a: the user accepted a suggested link — re-verify
+            // the whole STRONG contract inside the transaction before
+            // linking; anything that no longer holds skips the link
+            // and is reported (never silently imported as a duplicate).
+            sel.linkExpenseId?.let { targetId ->
+                val target = linkableTarget(db, row, targetId)
+                if (target != null) {
+                    applyLink(db, row, target)
+                    linked++
+                } else {
+                    linkSkipped += id
+                }
                 return@mapNotNull null
             }
             var entity = ExpenseEntity(
@@ -336,7 +522,94 @@ object TrCsvImport {
             }
             linked
         }
-        CommitResult(inserted, skipped)
+        CommitResult(inserted, skipped, linked, linkSkipped)
+    }
+
+    /**
+     * In-transaction re-verification of a suggested link target: the
+     * expense must still exist, still satisfy the full STRONG contract
+     * against the row, still be unlinked and not vetoed. Everything
+     * else — another import or capture landing mid-commit — makes the
+     * link ineligible and the row is reported, never forced.
+     */
+    private suspend fun linkableTarget(
+        db: SpentIADatabase,
+        row: TrCsvParser.Row,
+        expenseId: Long
+    ): ExpenseEntity? {
+        val e = db.expenseDao().getById(expenseId) ?: return null
+        if (e.sourcePackage == SOURCE_PACKAGE) return null
+        if (db.reconDao().linkForExpense(e.id) != null) return null
+        if (db.reconDao().vetoedPairs()
+                .any { it.transactionId == row.transactionId && it.expenseId == e.id }
+        ) return null
+        return e.takeIf { strongPair(row, it) }
+    }
+
+    /**
+     * Apply an 'import'-kind link: the notification expense stays
+     * canonical — the CSV only FILLS empty fields (never overwrites
+     * merchant, category, note, trip, installments or manual edits)
+     * and every added value is recorded in fieldsAdded so a future
+     * undo can revert exactly what the link introduced (01c).
+     */
+    private suspend fun applyLink(
+        db: SpentIADatabase,
+        row: TrCsvParser.Row,
+        e: ExpenseEntity
+    ) {
+        val added = mutableMapOf<String, Pair<String?, String?>>()
+        fun <T> fill(prev: T?, new: T?, field: String): T? =
+            if (prev == null && new != null) {
+                added[field] = null to new.toString()
+                new
+            } else prev
+
+        val csvSource = SOURCE_PACKAGE
+        val seen = seenSourcesOf(e) + csvSource
+        val enriched = e.copy(
+            merchant = if (e.merchant.isNullOrBlank()) {
+                row.name?.take(40)?.also { added["merchant"] = e.merchant to it }
+            } else e.merchant,
+            rawText = fill(e.rawText, row.description?.take(MAX_EVIDENCE_CHARS), "rawText"),
+            // originalAmountCents + originalCurrency revert as a PAIR
+            // on undo — only filled together.
+            originalAmountCents = if (e.originalAmountCents == null &&
+                e.originalCurrency == null && row.originalAmountCents != null
+            ) {
+                added["originalAmountCents"] = null to row.originalAmountCents.toString()
+                row.originalAmountCents
+            } else e.originalAmountCents,
+            originalCurrency = if (e.originalAmountCents == null &&
+                e.originalCurrency == null && row.originalCurrency != null
+            ) {
+                added["originalCurrency"] = null to row.originalCurrency
+                row.originalCurrency
+            } else e.originalCurrency,
+            seenSources = seen.sorted().joinToString(",")
+        )
+        if (csvSource !in seenSourcesOf(e)) {
+            added["seenSources"] = (e.seenSources ?: e.sourcePackage) to enriched.seenSources
+        }
+        db.expenseDao().update(enriched)
+        db.reconDao().insertLink(
+            ReconLinkEntity(
+                transactionId = row.transactionId,
+                expenseId = e.id,
+                linkKind = LINK_KIND_IMPORT,
+                matchTier = MATCH_TIER_STRONG,
+                fieldsAdded = if (added.isEmpty()) null else Gson().toJson(added),
+                sourcesAdded = if (csvSource in seenSourcesOf(e)) null else csvSource,
+                // Full CSV row: undo can materialise it as its own
+                // expense (sourcePackage=traderepublic-csv,
+                // externalId=txid) without re-reading the file.
+                csvSnapshot = Gson().toJson(row),
+                // No notification was absorbed by an import link — the
+                // canonical row IS the notification's expense.
+                captureEvents = "[]",
+                issuerObserved = ISSUER_TR
+            )
+        )
     }
 
     /**

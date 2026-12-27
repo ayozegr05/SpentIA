@@ -145,7 +145,13 @@ class ExpenseRepository @Inject constructor(
         }
     }
 
-    suspend fun deleteById(id: Long) = dao.deleteById(id)
+    suspend fun deleteById(id: Long) = database.withTransaction {
+        dao.deleteById(id)
+        // RECON-01a: links/vetoes die with their expense — the txid is
+        // freed (case A) or the CSV canonical row is gone (case B).
+        database.reconDao().deleteLinksForExpense(id)
+        database.reconDao().deleteVetoesForExpense(id)
+    }
 
     suspend fun recategorizeByKeyword(keyword: String, categoryId: Long) =
         dao.recategorizeByKeyword(keyword, categoryId)

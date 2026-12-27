@@ -328,7 +328,11 @@ object PaymentCapture {
             seenSources = packageName,
             // FX-01: fecha de referencia congelada una vez, de la zona
             // del dispositivo en el momento de la captura.
-            fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime)
+            fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime),
+            // RECON-01a: emisor acreditado por la notificación real —
+            // solo el token canónico, nunca texto adicional, nunca
+            // editable por el usuario.
+            issuerEvidence = issuerOf(content)
         )
 
         // Plazo ya confirmado a mano desde el aviso: el cargo real del
@@ -485,7 +489,11 @@ object PaymentCapture {
             sourcePackage = if (better) packageName else dup.sourcePackage,
             payMethod = if (isPaypal) "PayPal" else dup.payMethod,
             rawText = if (better) content else dup.rawText,
-            seenSources = appendSource(dup, packageName)
+            seenSources = appendSource(dup, packageName),
+            // RECON-01a: la evidencia de emisor observada por la nueva
+            // notificación completa la fila — nunca se pisa una ya
+            // registrada ni se fabrica si el evento no la acredita.
+            issuerEvidence = dup.issuerEvidence ?: issuerOf(content)
         )
         // La evidencia del banco que llega después (p.ej. el cargo TR de
         // Plenergy fusionado con la compra de Wallet) puede convertir el
