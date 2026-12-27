@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.provider.Settings
+import androidx.compose.ui.graphics.Color
 import com.spentia.app.core.CaptureNotifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -169,5 +170,79 @@ class PublishBlockTest {
         shadowOf(manager).setNotificationsEnabled(false)
         assertTrue(isNotificationListenerEnabled(context))
         assertEquals(PublishBlock.APP_DISABLED, publishBlockedReason(context))
+    }
+
+    // ---------- Textos según el bloqueo (mockup aprobado) ----------
+
+    @Test
+    fun `app disabled copy keeps the approved wording`() {
+        val (title, body) = publishBannerCopy(PublishBlock.APP_DISABLED)
+        assertEquals("Avisos de SpentIA desactivados", title)
+        assertTrue(body.contains("siguen registrándose"))
+        assertTrue(body.contains("recibir confirmaciones"))
+    }
+
+    @Test
+    fun `channel blocked copy names the movements channel`() {
+        val (title, body) = publishBannerCopy(PublishBlock.CHANNEL_BLOCKED)
+        assertEquals("Avisos de movimientos desactivados", title)
+        assertTrue(body.contains("siguen registrándose"))
+        assertTrue(body.contains("canal de avisos"))
+    }
+
+    // ---------- Contraste WCAG de la paleta ámbar ----------
+
+    private fun luminance(c: Color): Double {
+        fun lin(v: Float): Double =
+            if (v <= 0.03928f) v / 12.92
+            else Math.pow((v + 0.055) / 1.055, 2.4)
+        return 0.2126 * lin(c.red) + 0.7152 * lin(c.green) +
+            0.0722 * lin(c.blue)
+    }
+
+    private fun contrast(fg: Color, bg: Color): Double {
+        val hi = maxOf(luminance(fg), luminance(bg))
+        val lo = minOf(luminance(fg), luminance(bg))
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    @Test
+    fun `amber title meets AA contrast in both themes`() {
+        assertTrue(
+            contrast(PublishAmber.lightText, PublishAmber.lightBg) >= 4.5
+        )
+        assertTrue(
+            contrast(PublishAmber.darkText, PublishAmber.darkBg) >= 4.5
+        )
+    }
+
+    @Test
+    fun `amber description meets AA contrast in both themes`() {
+        assertTrue(
+            contrast(PublishAmber.lightDesc, PublishAmber.lightBg) >= 4.5
+        )
+        assertTrue(
+            contrast(PublishAmber.darkDesc, PublishAmber.darkBg) >= 4.5
+        )
+    }
+
+    @Test
+    fun `amber action meets AA contrast in both themes`() {
+        assertTrue(
+            contrast(PublishAmber.lightAction, PublishAmber.lightBg) >= 4.5
+        )
+        assertTrue(
+            contrast(PublishAmber.darkAction, PublishAmber.darkBg) >= 4.5
+        )
+    }
+
+    @Test
+    fun `amber border stays visible on its background`() {
+        assertTrue(
+            contrast(PublishAmber.lightBorder, PublishAmber.lightBg) >= 3.0
+        )
+        assertTrue(
+            contrast(PublishAmber.darkBorder, PublishAmber.darkBg) >= 3.0
+        )
     }
 }

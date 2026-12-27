@@ -52,3 +52,11 @@ y marcando `[x]` conforme se resuelven.
       uso para entrenamiento y encaje del consentimiento actual.
       Evaluación independiente del control de consentimiento de F1-05 —
       NO se da por resuelta con este cambio.
+
+## 8. Incidencias observadas en auditoría
+
+- [ ] `DashboardScreen.filterIndex`: posible desajuste previo del índice de
+      scroll cuando `AnnualTeaserCard` y/o `UpcomingInstallmentsCard` están
+      presentes (observación de Codex durante NOTIF-01, fuera del alcance
+      de esa corrección). Revisar el cómputo de `i` frente a los `item {}`
+      reales de la lista.
