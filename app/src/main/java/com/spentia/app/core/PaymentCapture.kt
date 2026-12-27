@@ -397,12 +397,33 @@ object PaymentCapture {
             val old = identityTokens(cand.merchant, cand.rawText)
             (newIds - old).isEmpty() || (old - newIds).isEmpty()
         }
+        // Sin coincidencia exacta, la abreviatura solo fusiona si los
+        // elegibles son equivalentes ENTRE SÍ: "MERCADONA" es compatible
+        // con NORTE y con SUR, pero si ambos son candidatos se contradicen
+        // mutuamente — emparejar sería arbitrario, así que el movimiento
+        // se conserva y la ambigüedad queda registrada (auditoría #3).
+        // Con coincidencia exacta basta la preferencia de identidad.
+        val exactPool = if (newIds.isEmpty()) emptyList() else
+            eligible.filter {
+                identityTokens(it.merchant, it.rawText) == newIds
+            }
+        val candidateIds = eligible.map { identityTokens(it.merchant, it.rawText) }
+        val mutuallyContradictory = candidateIds.any { a ->
+            candidateIds.any { b -> (a - b).isNotEmpty() && (b - a).isNotEmpty() }
+        }
+        val pool = when {
+            exactPool.isNotEmpty() -> exactPool
+            mutuallyContradictory -> emptyList()
+            else -> eligible
+        }
         val note = when {
-            eligible.size > 1 ->
+            pool.isNotEmpty() && eligible.size > 1 ->
                 "emparejamiento determinista entre ${eligible.size} candidatos"
+            pool.isEmpty() && eligible.isNotEmpty() ->
+                "emparejamiento ambiguo: comercios contradictorios"
             eligible.isEmpty() && corroborated.isNotEmpty() ->
                 "comercio contradictorio: movimiento conservado"
-            eligible.isEmpty() && sameAmount.any {
+            pool.isEmpty() && sameAmount.any {
                 directionOf(it) == expense.type
             } -> "posible duplicado sin corroboración"
             else -> null
@@ -410,15 +431,10 @@ object PaymentCapture {
         // Emparejamiento uno a uno determinista (DEDUP-03): con varios
         // candidatos elegibles equivalentes — compras gemelas
         // indistinguibles — se elige siempre el más antiguo no vinculado
-        // (id como desempate estable), prefiriendo la identidad de
-        // comercio idéntica. seenSources garantiza que cada evento
-        // queda emparejado una sola vez: TR+TR+W+W idénticos producen
-        // exactamente 2 gastos.
-        val exactPool = if (newIds.isEmpty()) emptyList() else
-            eligible.filter {
-                identityTokens(it.merchant, it.rawText) == newIds
-            }
-        val dup = (exactPool.ifEmpty { eligible }).minWithOrNull(
+        // (id como desempate estable). seenSources garantiza que cada
+        // evento queda emparejado una sola vez: TR+TR+W+W idénticos
+        // producen exactamente 2 gastos.
+        val dup = pool.minWithOrNull(
             compareBy({ it.timestamp }, { it.id })
         ) ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca

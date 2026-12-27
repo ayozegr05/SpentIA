@@ -250,6 +250,51 @@ class Dedup03LatePairingTest {
     }
 
     @Test
+    fun `abbreviation compatible with mutually contradictory candidates stays separate`() = runBlocking {
+        // "MERCADONA" abreviada es compatible con NORTE y con SUR, pero
+        // NORTE y SUR se contradicen entre sí -> emparejar sería
+        // arbitrario: el movimiento se conserva y se registra.
+        tr("t1", T0, "MERCADONA NORTE")
+        tr("t2", T0 + MIN, "MERCADONA SUR")
+        val w = wl("w1", T0 + 2 * MIN, "MERCADONA")
+        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(3, allExpenses().size)
+        assertEquals(
+            "emparejamiento ambiguo: comercios contradictorios",
+            allEvents().first().reason
+        )
+    }
+
+    @Test
+    fun `wallet first abbreviated then contradictory banks keep count`() = runBlocking {
+        // Orden inverso: Wallet llega primero. El primer TR ("MERCADONA
+        // NORTE") ve UN único candidato compatible (la fila Wallet
+        // abreviada) y se empareja — emparejamiento único, no
+        // arbitrario. El segundo TR no puede anexarse a una fila que ya
+        // representa a un banco -> movimiento propio.
+        wl("w1", T0, "MERCADONA")
+        val t1 = tr("t1", T0 + MIN, "MERCADONA NORTE")
+        val t2 = tr("t2", T0 + 2 * MIN, "MERCADONA SUR")
+        assertTrue(t1 is PaymentCapture.CaptureResult.Merged)
+        assertTrue(t2 is PaymentCapture.CaptureResult.Inserted)
+        assertEquals(2, allExpenses().size)
+    }
+
+    @Test
+    fun `exact match still wins when contradictory candidates exist`() = runBlocking {
+        // Hay coincidencia exacta para "MERCADONA" aunque NORTE y SUR
+        // se contradigan: la identidad exacta resuelve sin ambigüedad.
+        tr("t1", T0, "MERCADONA NORTE")
+        tr("t2", T0 + MIN, "MERCADONA")
+        tr("t3", T0 + 2 * MIN, "MERCADONA SUR")
+        val w = wl("w1", T0 + 3 * MIN, "MERCADONA")
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        val merged = (w as PaymentCapture.CaptureResult.Merged).expense
+        assertEquals("MERCADONA", merged.merchant)
+        assertEquals(3, allExpenses().size)
+    }
+
+    @Test
     fun `identical twins still pair oldest first among exact matches`() = runBlocking {
         // Comercio idéntico en ambos candidatos -> desempate por
         // antigüedad como antes (uno a uno determinista).
