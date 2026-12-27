@@ -36,9 +36,17 @@ import java.text.Normalizer
  *   intermediarios (Wallet, PayPal) y canales (Gmail). La única fusión
  *   automática es banco<->Wallet con emisor de tarjeta corroborado;
  *   nunca banco<->banco. Importe + moneda + dirección + ventana solo
- *   generan CANDIDATOS; la fusión exige corroboración contextual y un
- *   único candidato plausible. Sin identidad suficiente el movimiento
- *   se inserta por separado — nunca se descarta silenciosamente.
+ *   generan CANDIDATOS; la fusión exige corroboración contextual.
+ *   Con varios candidatos corroborados equivalentes el emparejamiento
+ *   es determinista (el más antiguo no vinculado) — nunca una elección
+ *   arbitraria ni un descarte silencioso (DEDUP-03).
+ *
+ *   La ventana de búsqueda es de 24 h entre timestamps de entrega
+ *   (postTime), no de procesamiento: absorbe los retrasos habituales
+ *   de Google Wallet (observados 14–42 min) y cruza medianoche. La
+ *   consulta acota por el índice de timestamp; 24 h de movimientos son
+ *   un conjunto pequeño — el coste es el mismo filtrado posterior por
+ *   importe/moneda, despreciable frente a la transacción Room.
  *
  *   LIMITACIÓN INTENCIONADA: la reconciliación cruzada PayPal/Gmail
  *   (app de PayPal, correo de confirmación, provisional y cargo del
@@ -54,7 +62,7 @@ import java.text.Normalizer
  */
 object PaymentCapture {
 
-    private const val DEDUP_WINDOW_MS = 10 * 60 * 1000L
+    private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
     private const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
@@ -346,14 +354,27 @@ object PaymentCapture {
 
         // Dedup entre fuentes. Candidatos: mismo importe + moneda +
         // dirección en la ventana, de una fuente con rol compatible que
-        // todavía no está representada en el movimiento.
-        val since = System.currentTimeMillis() - DEDUP_WINDOW_MS
+        // todavía no está representada en el movimiento. La ventana se
+        // mide entre timestamps de entrega (postTime del evento frente
+        // a postTime del candidato), no contra el reloj de procesamiento
+        // — una entrega tardía no desplaza la ventana (DEDUP-03).
+        // Ambos límites son absolutos: |ΔpostTime| <= 24 h también cuando
+        // se procesa antes un evento con postTime posterior (reordenación).
+        val since = eventTime - DEDUP_WINDOW_MS
         val sameAmount = db.expenseDao().findRecentCandidates(
-            parsed.cents, parsed.currency, since
+            parsed.cents, parsed.currency, since, eventTime + DEDUP_WINDOW_MS
         ).filter { it.sourcePackage != packageName }
         val plausible = sameAmount.filter {
             directionOf(it) == expense.type &&
                 packageName !in seenSourcesOf(it) &&
+                // Una retención ya liberada (RELEASED) nunca absorbe
+                // emparejamientos: es una fila muerta. Sin ese filtro un
+                // Wallet tardío se consumiría en la retención cancelada y
+                // la compra nueva quedaría sin pareja — u oculta del
+                // gasto definitivo (auditoría #4). PENDING sigue siendo
+                // elegible: el aviso de Wallet del propio cargo retenido
+                // sí corresponde a ese movimiento vivo.
+                it.chargeState != ChargeState.RELEASED &&
                 mergeEligible(roleOf(packageName), roleOf(it.sourcePackage)) &&
                 !issuerConflict(packageName, content, it) &&
                 // Un segundo banco no puede fusionar con un movimiento
@@ -369,14 +390,65 @@ object PaymentCapture {
         val corroborated = plausible.filter {
             corroboratedFor(packageName, content, expense.merchant, it)
         }
+        // Elegibilidad por comercio (auditorías #1/#2): la corroboración
+        // parcial admite candidatos con tokens comunes, pero dos nombres
+        // con información EXPLÍCITAMENTE distinta no se fusionan —
+        // "SUPERMERCADO NORTE" y "SUPERMERCADO SUR" se contradicen (cada
+        // uno tiene tokens que el otro no tiene). Una abreviatura sigue
+        // siendo compatible: "MERCADONA" vs "MERCADONA NORTE" (subconjunto).
+        // La comparación usa la identidad de comercio de cada lado
+        // (comercio extraído + tokens en mayúsculas/formatos del texto),
+        // así un comercio editado a mano por el usuario no contradice la
+        // evidencia de su propia notificación.
+        val newIds = identityTokens(expense.merchant, content)
+        val eligible = corroborated.filter { cand ->
+            val old = identityTokens(cand.merchant, cand.rawText)
+            (newIds - old).isEmpty() || (old - newIds).isEmpty()
+        }
+        // Sin coincidencia exacta, la abreviatura solo fusiona si los
+        // elegibles son equivalentes ENTRE SÍ: "MERCADONA" es compatible
+        // con NORTE y con SUR, pero si ambos son candidatos se contradicen
+        // mutuamente — emparejar sería arbitrario, así que el movimiento
+        // se conserva y la ambigüedad queda registrada (auditoría #3).
+        // Con coincidencia exacta basta la preferencia de identidad.
+        val exactPool = if (newIds.isEmpty()) emptyList() else
+            eligible.filter {
+                identityTokens(it.merchant, it.rawText) == newIds
+            }
+        val candidateIds = eligible.map { identityTokens(it.merchant, it.rawText) }
+        val mutuallyContradictory = candidateIds.any { a ->
+            candidateIds.any { b -> (a - b).isNotEmpty() && (b - a).isNotEmpty() }
+        }
+        val pool = when {
+            exactPool.isNotEmpty() -> exactPool
+            mutuallyContradictory -> emptyList()
+            else -> eligible
+        }
         val note = when {
-            corroborated.size > 1 -> "candidatos múltiples: movimiento conservado"
-            corroborated.isEmpty() && sameAmount.any {
+            pool.isNotEmpty() && eligible.size > 1 ->
+                "emparejamiento determinista entre ${eligible.size} candidatos"
+            pool.isEmpty() && eligible.isNotEmpty() ->
+                "emparejamiento ambiguo: comercios contradictorios"
+            eligible.isEmpty() && corroborated.isNotEmpty() ->
+                "comercio contradictorio: movimiento conservado"
+            pool.isEmpty() && sameAmount.any {
+                it.chargeState == ChargeState.RELEASED &&
+                    directionOf(it) == expense.type
+            } -> "posible coincidencia con retención cancelada"
+            pool.isEmpty() && sameAmount.any {
                 directionOf(it) == expense.type
             } -> "posible duplicado sin corroboración"
             else -> null
         }
-        val dup = corroborated.singleOrNull() ?: run {
+        // Emparejamiento uno a uno determinista (DEDUP-03): con varios
+        // candidatos elegibles equivalentes — compras gemelas
+        // indistinguibles — se elige siempre el más antiguo no vinculado
+        // (id como desempate estable). seenSources garantiza que cada
+        // evento queda emparejado una sola vez: TR+TR+W+W idénticos
+        // producen exactamente 2 gastos.
+        val dup = pool.minWithOrNull(
+            compareBy({ it.timestamp }, { it.id })
+        ) ?: run {
             // Sin identidad suficiente: movimiento independiente, nunca
             // descarte silencioso ni elección arbitraria del candidato.
             // Patrón de retención reconocido (p.ej. Plenergy 150 € TR):
@@ -425,7 +497,7 @@ object PaymentCapture {
             HoldPatterns.matchesDeep(merged) != null
         ) merged.copy(chargeState = ChargeState.PENDING) else merged
         if (marked != dup) db.expenseDao().update(marked)
-        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to null
+        return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to note
     }
 
     // ---------- Ciclo de vida de retenciones (DEDUP-01b) ----------

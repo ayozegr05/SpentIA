@@ -347,17 +347,19 @@ class Dedup01aIntegrityTest {
     }
 
     @Test
-    fun `multiple plausible candidates are never picked arbitrarily`() = runBlocking {
+    fun `multiple corroborated candidates pair deterministically`() = runBlocking {
         // Dos compras legítimas en el mismo comercio e importe cobradas
         // por Trade Republic: la notificación de Wallet (tarjeta TR)
-        // corrobora ambas — no se elige ninguna arbitrariamente.
+        // corrobora ambas. DEDUP-03 — decisión del propietario: dos
+        // compras equivalentes con sus avisos deben producir 2 gastos;
+        // la asignación es determinista, nunca arbitraria.
         process(bank, text = "Compra en MERCADONA por 12,34 €", key = "t1")
         process(bank, text = "Compra en MERCADONA por 12,34 €", key = "t2")
         val w = process(
             wallet, text = "MERCADONA 12,34 € con Trade Republic Visa Card", key = "w1"
         )
-        assertTrue(w is PaymentCapture.CaptureResult.Inserted)
-        assertEquals(3, allExpenses().size)
+        assertTrue(w is PaymentCapture.CaptureResult.Merged)
+        assertEquals(2, allExpenses().size)
     }
 
     @Test
