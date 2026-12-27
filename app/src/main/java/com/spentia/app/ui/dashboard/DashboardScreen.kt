@@ -91,9 +91,11 @@ import com.spentia.app.ui.components.CategoryDonut
 import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.MonthlyBarChart
 import com.spentia.app.ui.components.PermissionBanner
+import com.spentia.app.ui.components.PublishBanner
 import com.spentia.app.ui.components.TicketConsentDialog
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
+import com.spentia.app.ui.components.publishBlockedReason
 import com.spentia.app.ui.util.CategoryColors
 import com.spentia.app.ui.theme.InsightYellow
 import com.spentia.app.ui.util.formatCents
@@ -127,11 +129,13 @@ fun DashboardScreen(
     val context = LocalContext.current
 
     var listenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
+    var publishBlock by remember { mutableStateOf(publishBlockedReason(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 listenerEnabled = isNotificationListenerEnabled(context)
+                publishBlock = publishBlockedReason(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -508,7 +512,7 @@ fun DashboardScreen(
         }
     ) { padding ->
         val filterIndex = run {
-            var i = if (!listenerEnabled) 3 else 2 // banner? + navegador + resumen
+            var i = if (!listenerEnabled || publishBlock != null) 3 else 2 // banner? + navegador + resumen
             if (state.monthOffset == 0L && state.activeTrip != null) i++
             if (state.monthlyTotals.any { it.totalCents > 0 }) i++
             if (state.weeklyTotals.any { it > 0 }) i++
@@ -545,6 +549,10 @@ fun DashboardScreen(
         ) {
             if (!listenerEnabled) {
                 item { PermissionBanner(context) }
+            } else publishBlock?.let { block ->
+                // Avisos propios desactivados: la captura sigue — la
+                // alerta es informativa, nunca bloqueante (NOTIF-01).
+                item { PublishBanner(context, block) }
             }
 
             item {
