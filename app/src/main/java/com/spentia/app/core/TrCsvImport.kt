@@ -60,6 +60,10 @@ object TrCsvImport {
     const val ISSUER_TR = "traderepublic"
 
     const val LINK_KIND_IMPORT = "import"
+
+    /** RECON-01b: CSV first, notification later — the canonical
+     *  expense IS the imported CSV row (it already owns externalId). */
+    const val LINK_KIND_CAPTURE = "capture"
     const val MATCH_TIER_STRONG = "STRONG"
 
     private val CARD_TYPES = setOf(
@@ -377,7 +381,7 @@ object TrCsvImport {
     /** The movement's calendar day: the persisted FX day when present —
      *  stable against timestamp edits — else derived from timestamp in
      *  the device zone (same rule the rest of the app uses). */
-    private fun expenseDay(e: ExpenseEntity): LocalDate =
+    internal fun expenseDay(e: ExpenseEntity): LocalDate =
         e.fxDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             ?: java.time.Instant.ofEpochMilli(e.timestamp)
                 .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
@@ -461,7 +465,7 @@ object TrCsvImport {
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
             .replace(Regex("\\p{M}"), "")
 
-    private fun tokens(s: String?): Set<String> =
+    internal fun tokens(s: String?): Set<String> =
         s?.let { normalize(it) }
             ?.split(Regex("[^\\p{L}0-9]+"))
             ?.filter { t -> t.length >= 3 && t.any(Char::isLetter) }

@@ -1,17 +1,23 @@
 package com.spentia.app.core
 
 import androidx.room.withTransaction
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CaptureOutcome
 import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.parser.NotificationParser
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * Pipeline compartida de captura de pagos:
@@ -369,7 +375,14 @@ object PaymentCapture {
         val since = eventTime - DEDUP_WINDOW_MS
         val sameAmount = db.expenseDao().findRecentCandidates(
             parsed.cents, parsed.currency, since, eventTime + DEDUP_WINDOW_MS
-        ).filter { it.sourcePackage != packageName }
+            // RECON-01b: imported CSV rows are never dedup material —
+            // they reconcile only through the recon channel below,
+            // which applies the STRONG/veto policy and keeps the
+            // link bookkeeping a dedup merge could not record.
+        ).filter {
+            it.sourcePackage != packageName &&
+                it.sourcePackage != TrCsvImport.SOURCE_PACKAGE
+        }
         val plausible = sameAmount.filter {
             directionOf(it) == expense.type &&
                 packageName !in seenSourcesOf(it) &&
@@ -455,6 +468,29 @@ object PaymentCapture {
         val dup = pool.minWithOrNull(
             compareBy({ it.timestamp }, { it.id })
         ) ?: run {
+            // RECON-01b: CSV → notification. A notification with no
+            // dedup partner can still belong to a Trade Republic CSV
+            // row already imported — the posted statement is
+            // canonical. With STRONG evidence the event is absorbed
+            // into that row (first event creates the single
+            // 'capture' link, later ones corroborate it) instead of
+            // creating a second movement. PENDING holds, ambiguous
+            // candidate sets and unaccredited provenance keep the
+            // movements separate — registered in the event note,
+            // never silently.
+            val (recon, reconNote) =
+                if (!probableHold &&
+                    expense.type == ExpenseType.EXPENSE &&
+                    roleOf(packageName).let {
+                        it == Role.BANK || it == Role.WALLET
+                    }
+                ) {
+                    reconcileCsvStatement(
+                        db, packageName, content, expense, eventTime
+                    )
+                } else null to null
+            recon?.let { return it to (reconNote ?: note) }
+            val finalNote = reconNote ?: note
             // Sin identidad suficiente: movimiento independiente, nunca
             // descarte silencioso ni elección arbitraria del candidato.
             // Patrón de retención reconocido (p.ej. Plenergy 150 € TR):
@@ -475,7 +511,7 @@ object PaymentCapture {
                 linked = linked.copy(tripId = tripId)
                 db.expenseDao().update(linked)
             }
-            return CaptureResult.Inserted(linked) to note
+            return CaptureResult.Inserted(linked) to finalNote
         }
 
         val isPaypal = paypalLike || dup.payMethod == "PayPal" ||
@@ -510,6 +546,228 @@ object PaymentCapture {
         if (marked != dup) db.expenseDao().update(marked)
         return CaptureResult.Merged(InstallmentPlans.linkIfMatches(db, marked)) to note
     }
+
+    // ---------- RECON-01b: CSV → notification reconciliation ----------
+
+    /**
+     * Reverse-direction recon (approved design): when the Trade
+     * Republic CSV was imported first, its rows are canonical
+     * expenses — they already own `externalId=txid` and
+     * `sourcePackage=traderepublic-csv`. A notification matching one
+     * under the same STRONG policy as the import side is absorbed:
+     * the FIRST corresponding event creates the single
+     * `linkKind='capture'` link and every later matching event
+     * corroborates it (seenSources + sourcesAdded + captureEvents),
+     * never a second link nor a second movement.
+     *
+     * Provenance is resolved INSTITUTION-FIRST, identical to the
+     * import side: the notification's issuer — bank package or
+     * validated Wallet card clause — must equal the statement's
+     * reference issuer `traderepublic`. A different accredited
+     * issuer vetoes; an absent one leaves the event DUBIOUS. In
+     * every non-link case the notification follows its normal path
+     * and keeps its own movement.
+     *
+     * Runs entirely inside the caller's Room transaction under
+     * [captureMutex]: candidate read, bilateral check, link write
+     * and enrichment are atomic — a competing import or capture
+     * serialises on the same locks.
+     *
+     * Returns (result, note): a non-null result means the event was
+     * absorbed; the note records what happened (link/corroboration)
+     * or why it stayed separate (ambiguity) — both registry points
+     * are the capture event itself.
+     */
+    private suspend fun reconcileCsvStatement(
+        db: SpentIADatabase,
+        packageName: String,
+        content: String,
+        expense: ExpenseEntity,
+        eventTime: Long
+    ): Pair<CaptureResult?, String?> {
+        // Institution-first: a recognised bank package decides; only
+        // Wallet may accredit its card through the validated clause.
+        // An unrecognised package is a bank-like unknown → veto, and
+        // a different accredited issuer (BBVA card…) vetoes too.
+        val issuer = issuerOfPackage(packageName)
+            ?: cardIssuerEvidence(packageName, content)
+        if (issuer != TrCsvImport.ISSUER_TR) return null to null
+
+        // Same STRONG side as the import: identical amount+currency,
+        // SAME calendar day, complete merchant identity, EXPENSE
+        // rows without charge state, durable vetoes honoured.
+        val zone = ZoneId.systemDefault()
+        val day = expense.fxDate?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        } ?: Instant.ofEpochMilli(eventTime).atZone(zone).toLocalDate()
+        val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1
+        val vetoes = db.reconDao().vetoedPairs()
+            .map { it.transactionId to it.expenseId }.toSet()
+        val newTokens = TrCsvImport.tokens(expense.merchant) +
+            TrCsvImport.tokens(content)
+        val candidates = db.expenseDao().getBetween(from, to).filter { e ->
+            e.sourcePackage == TrCsvImport.SOURCE_PACKAGE &&
+                e.externalId != null &&
+                e.amountCents == expense.amountCents &&
+                e.currency == expense.currency &&
+                (e.type == null || e.type == ExpenseType.EXPENSE) &&
+                e.chargeState == null &&
+                TrCsvImport.expenseDay(e) == day &&
+                (e.externalId to e.id) !in vetoes &&
+                run {
+                    // Complete merchant identity on BOTH sides — the
+                    // same rule as the import's strongPair.
+                    val old = TrCsvImport.tokens(e.merchant) +
+                        TrCsvImport.tokens(e.rawText)
+                    newTokens.isNotEmpty() && old.isNotEmpty() &&
+                        ((newTokens - old).isEmpty() ||
+                            (old - newTokens).isEmpty())
+                }
+        }
+        val canon = candidates.singleOrNull()
+            ?: return null to if (candidates.size > 1) {
+                // Ambiguous (twins / unbalanced set): keep the
+                // movements — the event note registers the review
+                // situation, no arbitrary choice is ever made.
+                "recon: ${candidates.size} filas CSV compatibles — " +
+                    "movimiento conservado"
+            } else null
+        return absorbIntoCsv(
+            db, canon, packageName, content, expense, eventTime, issuer
+        ) to "recon: notificación absorbida por la fila CSV " +
+            "${canon.externalId}"
+    }
+
+    /**
+     * Absorb one accredited event into the canonical CSV expense:
+     * provenance (`seenSources`), accredited issuer evidence (only
+     * filling NULL — nothing the user or a previous event wrote is
+     * overwritten) and the single link's bookkeeping. No rawText is
+     * fabricated and no user edit is touched — the notification's
+     * real data is preserved inside the link's `captureEvents` for a
+     * future undo (01c), because `capture_events` never stores text.
+     */
+    private suspend fun absorbIntoCsv(
+        db: SpentIADatabase,
+        canon: ExpenseEntity,
+        packageName: String,
+        content: String,
+        expense: ExpenseEntity,
+        eventTime: Long,
+        issuer: String
+    ): CaptureResult {
+        val gson = Gson()
+        val event = ReconCaptureEvent(
+            pkg = packageName, postTime = eventTime,
+            amountCents = expense.amountCents, currency = expense.currency,
+            merchant = expense.merchant, rawText = content
+        )
+        val added = mutableMapOf<String, FieldAdded>()
+        val issuerEvidence = canon.issuerEvidence
+            ?: cardIssuerEvidence(packageName, content)
+        if (canon.issuerEvidence == null && issuerEvidence != null) {
+            added["issuerEvidence"] = FieldAdded(null, issuerEvidence)
+        }
+        val updated = canon.copy(
+            seenSources = (seenSourcesOf(canon) + packageName)
+                .sorted().joinToString(","),
+            issuerEvidence = issuerEvidence
+        )
+        if (updated != canon) db.expenseDao().update(updated)
+
+        val txId = canon.externalId
+        if (txId != null) {
+            val link = db.reconDao().linkForExpense(canon.id)
+            if (link == null) {
+                // First corresponding event → THE link (1 CSV ↔ 1
+                // expense, UNIQUE both ways).
+                db.reconDao().insertLink(
+                    ReconLinkEntity(
+                        transactionId = txId,
+                        expenseId = canon.id,
+                        linkKind = TrCsvImport.LINK_KIND_CAPTURE,
+                        matchTier = TrCsvImport.MATCH_TIER_STRONG,
+                        fieldsAdded = added.takeIf { it.isNotEmpty() }
+                            ?.let { gson.toJson(it) },
+                        sourcesAdded = packageName,
+                        // The CSV row IS the canonical expense — undo
+                        // never materialises it, no snapshot needed.
+                        csvSnapshot = null,
+                        captureEvents = gson.toJson(listOf(event)),
+                        issuerObserved = issuer
+                    )
+                )
+            } else {
+                // Corroborating event on an already-linked row: the
+                // same link accumulates provenance and the event
+                // record — cardinality stays 1 CSV ↔ 1 expense.
+                val priorFields = parseFieldsAdded(gson, link.fieldsAdded)
+                    .toMutableMap()
+                added.forEach { (k, v) -> priorFields.putIfAbsent(k, v) }
+                db.reconDao().updateLink(
+                    link.copy(
+                        sourcesAdded = (
+                            link.sourcesAdded?.split(",")
+                                ?.filter { it.isNotBlank() }?.toSet()
+                                ?: emptySet()
+                            ).plus(packageName).sorted()
+                            .joinToString(","),
+                        captureEvents = gson.toJson(
+                            parseCaptureEvents(gson, link.captureEvents) + event
+                        ),
+                        fieldsAdded = priorFields.takeIf { it.isNotEmpty() }
+                            ?.let { gson.toJson(it) }
+                    )
+                )
+            }
+        }
+        return CaptureResult.Merged(updated)
+    }
+
+    /** Minimal absorbed-event record persisted in the link's
+     *  `captureEvents` — enough for undo 'capture' materialisation
+     *  (01c): the real data of each notification, nothing invented. */
+    internal data class ReconCaptureEvent(
+        val pkg: String,
+        val postTime: Long,
+        val amountCents: Long,
+        val currency: String,
+        val merchant: String?,
+        val rawText: String?
+    )
+
+    /** Same {"first","second"} shape the import link's fieldsAdded
+     *  serialises (a Kotlin Pair) — prev value, introduced value. */
+    internal data class FieldAdded(val first: String?, val second: String?)
+
+    private val reconCaptureEventsType =
+        object : TypeToken<List<ReconCaptureEvent>>() {}.type
+
+    private val fieldsAddedType =
+        object : TypeToken<Map<String, FieldAdded>>() {}.type
+
+    private fun parseCaptureEvents(
+        gson: Gson,
+        json: String?
+    ): List<ReconCaptureEvent> =
+        json?.let {
+            runCatching {
+                gson.fromJson<List<ReconCaptureEvent>>(
+                    it, reconCaptureEventsType
+                )
+            }.getOrNull()
+        } ?: emptyList()
+
+    private fun parseFieldsAdded(
+        gson: Gson,
+        json: String?
+    ): Map<String, FieldAdded> =
+        json?.let {
+            runCatching {
+                gson.fromJson<Map<String, FieldAdded>>(it, fieldsAddedType)
+            }.getOrNull()
+        } ?: emptyMap()
 
     // ---------- Ciclo de vida de retenciones (DEDUP-01b) ----------
 
