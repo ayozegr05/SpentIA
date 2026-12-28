@@ -267,19 +267,37 @@ class ReconCaptureLinkTest {
     }
 
     @Test
-    fun `notification already absorbed keeps corroborating without dup`() =
+    fun `second event from the same source keeps its own movement`() =
         runBlocking {
             csvExpense("tx-1")
             notify(trPkg, "Gastaste 12,34 € en MERCADONA.", key = "t1")
-            // A re-notification (new key/time, same purchase) still
-            // belongs to the same canonical row — no second movement.
+            // A second TR event (new key/time — a legitimate twin
+            // purchase or an indistinguishable repost) can never
+            // re-consume the linked row: the source is already
+            // represented there. The movement is kept separate.
             val r2 = notify(trPkg, "Gastaste 12,34 € en MERCADONA.",
                 key = "t2", postTime = dayMs + 300_000)
-            assertTrue(r2 is PaymentCapture.CaptureResult.Merged)
-            assertEquals(1, db.expenseDao().getAll().size)
+            assertTrue(r2 is PaymentCapture.CaptureResult.Inserted)
+            assertEquals(2, db.expenseDao().getAll().size)
+            assertEquals(1, db.reconDao().allLinks().size)
             val link = db.reconDao().allLinks().single()
-            assertEquals(trPkg, link.sourcesAdded) // set, not duplicated
-            assertTrue(link.captureEvents!!.contains("postTime"))
+            assertEquals(trPkg, link.sourcesAdded)
+        }
+
+    @Test
+    fun `two legitimate twin purchases keep their multiplicity`() =
+        runBlocking {
+            csvExpense("tx-1")
+            // tx-1 absorbed one TR purchase; the second identical
+            // purchase keeps its own movement — 2 expenses total.
+            notify(trPkg, "Gastaste 12,34 € en MERCADONA.", key = "t1")
+            notify(trPkg, "Gastaste 12,34 € en MERCADONA.",
+                key = "t2", postTime = dayMs + 300_000)
+            assertEquals(2, db.expenseDao().getAll().size)
+            assertEquals(1, db.reconDao().allLinks().size)
+            // The unlinked movement keeps its own identity.
+            val own = db.expenseDao().getAll().single { it.externalId == null }
+            assertEquals(trPkg, own.sourcePackage)
         }
 
     @Test

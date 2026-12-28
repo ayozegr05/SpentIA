@@ -556,9 +556,12 @@ object PaymentCapture {
      * `sourcePackage=traderepublic-csv`. A notification matching one
      * under the same STRONG policy as the import side is absorbed:
      * the FIRST corresponding event creates the single
-     * `linkKind='capture'` link and every later matching event
-     * corroborates it (seenSources + sourcesAdded + captureEvents),
-     * never a second link nor a second movement.
+     * `linkKind='capture'` link and later matching events from
+     * sources NOT yet represented corroborate it (seenSources +
+     * sourcesAdded + captureEvents). A second event from a source
+     * the row already contains is a different purchase (or an
+     * indistinguishable repost — kept by conservative policy):
+     * multiplicity is preserved, never a second link.
      *
      * Provenance is resolved INSTITUTION-FIRST, identical to the
      * import side: the notification's issuer — bank package or
@@ -609,6 +612,13 @@ object PaymentCapture {
         val candidates = db.expenseDao().getBetween(from, to).filter { e ->
             e.sourcePackage == TrCsvImport.SOURCE_PACKAGE &&
                 e.externalId != null &&
+                // Multiplicity (same rule as dedup): a source already
+                // represented in the canonical row has delivered its
+                // event — a second one from the SAME package is a
+                // different purchase (or an indistinguishable repost,
+                // which the conservative policy keeps) and must never
+                // re-consume the row. Only a NEW source may absorb.
+                packageName !in seenSourcesOf(e) &&
                 e.amountCents == expense.amountCents &&
                 e.currency == expense.currency &&
                 (e.type == null || e.type == ExpenseType.EXPENSE) &&
