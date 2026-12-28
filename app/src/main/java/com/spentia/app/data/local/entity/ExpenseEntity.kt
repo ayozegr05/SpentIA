@@ -77,7 +77,18 @@ data class ExpenseEntity(
      * amount/date text matching. NULL on rows from notifications,
      * manual entry, tickets or restores of older backups.
      */
-    val externalId: String? = null
+    val externalId: String? = null,
+    /**
+     * Card-issuer evidence captured ONCE from the original
+     * notification's validated text at capture time (RECON-01a): the
+     * canonical issuer token ("traderepublic", "bbva", ...) parsed
+     * from the raw notification ("con Trade Republic Visa Card"),
+     * NULL when the notification named no issuer. Immutable — user
+     * edits never rewrite it and notes/categories can NEVER act as
+     * issuer proof. Rows predating the column keep NULL (unknown):
+     * no evidence is ever fabricated for them.
+     */
+    val issuerEvidence: String? = null
 )
 
 object ExpenseType {

@@ -40,7 +40,9 @@ class CsvImportViewModel @Inject constructor(
 
     enum class Stage { IDLE, READING, REVIEW, IMPORTING, DONE }
 
-    /** One reviewable row: parser row + classification + user choice. */
+    /** One reviewable row: parser row + classification + user choice.
+     *  [link] = the row will reconcile to [matched] at commit
+     *  (RECON-01a) instead of importing a duplicate. */
     data class UiRow(
         val row: TrCsvParser.Row,
         val bucket: TrCsvImport.Bucket,
@@ -49,7 +51,11 @@ class CsvImportViewModel @Inject constructor(
         val selected: Boolean,
         val matched: ExpenseEntity?,
         val reason: String?,
-        val suggestedCategoryId: Long?
+        val suggestedCategoryId: Long?,
+        /** The batch analysis verified a STRONG target — only these
+         *  rows may switch between link and forced import. */
+        val linkSuggested: Boolean = false,
+        val link: Boolean = false
     )
 
     var stage by mutableStateOf(Stage.IDLE); private set
@@ -69,7 +75,7 @@ class CsvImportViewModel @Inject constructor(
      *  failure/cancellation paths. */
     internal var commitFn:
         suspend (List<TrCsvImport.Selection>) -> TrCsvImport.CommitResult =
-        { TrCsvImport.commit(db, it) }
+        { TrCsvImport.commit(db, it, batchContext = rows.map { r -> r.row }) }
 
     /** Test seam: post-commit housekeeping (widget refresh + budget
      *  reevaluation). A failure here is NOT an import failure — the
@@ -129,10 +135,21 @@ class CsvImportViewModel @Inject constructor(
                         val importedIds = db.expenseDao()
                             .externalIdsFor(TrCsvImport.SOURCE_PACKAGE)
                             .toSet()
+                        // RECON-01a: durable link/veto state — rows
+                        // already reconciled report ALREADY_IMPORTED
+                        // and keep-separate decisions are honoured.
+                        db.reconDao().deleteOrphanLinks()
+                        db.reconDao().deleteOrphanVetoes()
+                        val recon = TrCsvImport.ReconState(
+                            linkedTxIds = db.reconDao().linkedTxIds().toSet(),
+                            linkedExpenseIds = db.reconDao().linkedExpenseIds().toSet(),
+                            vetoes = db.reconDao().vetoedPairs()
+                                .map { it.transactionId to it.expenseId }.toSet()
+                        )
                         val analysed = TrCsvImport.analyze(
                             batch, existing,
                             db.merchantRuleDao().getEnabled(),
-                            importedIds
+                            importedIds, recon
                         )
                         categories = db.categoryDao().getAll()
                         rejected = batch.rejected
@@ -142,7 +159,7 @@ class CsvImportViewModel @Inject constructor(
                             UiRow(
                                 it.row, it.bucket, it.type, it.categoryId,
                                 it.selected, it.matched, it.reason,
-                                it.suggestedCategoryId
+                                it.suggestedCategoryId, it.link, it.link
                             )
                         }
                         stage = Stage.REVIEW
@@ -175,6 +192,12 @@ class CsvImportViewModel @Inject constructor(
         }
     }
 
+    /** RECON-01a: on a verified link suggestion the user may still
+     *  force a separate import — link off keeps the row selected. */
+    fun toggleLink(i: Int) = update(i) { r ->
+        if (r.linkSuggested) r.copy(link = !r.link) else r
+    }
+
     /** Explicit type choice — required for NEEDS_TYPE and for
      *  reactivating an EXCLUDED row. */
     fun setType(i: Int, type: String) = update(i) { r ->
@@ -201,7 +224,12 @@ class CsvImportViewModel @Inject constructor(
     fun confirm() {
         if (busy) return
         val selections = rows.filter { it.selected && it.type != null }
-            .map { TrCsvImport.Selection(it.row, it.type!!, it.categoryId) }
+            .map {
+                TrCsvImport.Selection(
+                    it.row, it.type!!, it.categoryId,
+                    linkExpenseId = it.matched?.id?.takeIf { _ -> it.link }
+                )
+            }
         if (selections.isEmpty()) { message = "Nada seleccionado"; return }
         busy = true
         stage = Stage.IMPORTING
@@ -276,7 +304,9 @@ class CsvImportViewModel @Inject constructor(
         unparsedReasons = rows.filter {
             it.bucket == TrCsvImport.Bucket.UNPARSED
         }.mapNotNull { it.reason } +
-            rejected.map { "línea ${it.lineNo}: ${it.reason}" }
+            rejected.map { "línea ${it.lineNo}: ${it.reason}" },
+        linked = result.linked,
+        linkSkipped = result.linkSkipped
     )
 
     fun back() {

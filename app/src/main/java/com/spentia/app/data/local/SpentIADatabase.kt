@@ -12,6 +12,7 @@ import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.dao.FxRateDao
 import com.spentia.app.data.local.dao.InstallmentDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
+import com.spentia.app.data.local.dao.ReconDao
 import com.spentia.app.data.local.dao.TripDao
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CategoryEntity
@@ -19,6 +20,8 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
+import com.spentia.app.data.local.entity.ReconLinkEntity
+import com.spentia.app.data.local.entity.ReconVetoEntity
 import com.spentia.app.data.local.entity.TripEntity
 import com.spentia.app.data.local.seed.DefaultCategories
 import kotlinx.coroutines.CoroutineScope
@@ -30,9 +33,9 @@ import kotlinx.coroutines.launch
     entities = [
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
         InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class,
-        FxRateEntity::class
+        FxRateEntity::class, ReconLinkEntity::class, ReconVetoEntity::class
     ],
-    version = 26,
+    version = 27,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -44,6 +47,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun tripDao(): TripDao
     abstract fun captureEventDao(): CaptureEventDao
     abstract fun fxRateDao(): FxRateDao
+    abstract fun reconDao(): ReconDao
 
     companion object {
         @Volatile
@@ -381,6 +385,52 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // RECON-01a: durable CSV↔notification identity links,
+                // explicit keep-separate vetoes and the immutable
+                // issuer evidence captured from real notifications.
+                // issuerEvidence stays NULL on every existing row —
+                // no issuer is ever fabricated for legacy data.
+                db.execSQL("ALTER TABLE expenses ADD COLUMN issuerEvidence TEXT")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recon_links (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "transactionId TEXT NOT NULL, expenseId INTEGER NOT NULL, " +
+                        "linkKind TEXT NOT NULL, matchTier TEXT NOT NULL, " +
+                        "fieldsAdded TEXT, sourcesAdded TEXT, csvSnapshot TEXT, " +
+                        "captureEvents TEXT, issuerObserved TEXT, " +
+                        "linkedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_recon_links_transactionId " +
+                        "ON recon_links (transactionId)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_recon_links_expenseId " +
+                        "ON recon_links (expenseId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recon_vetoes (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "transactionId TEXT NOT NULL, expenseId INTEGER NOT NULL, " +
+                        "createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_recon_vetoes_transactionId_expenseId " +
+                        "ON recon_vetoes (transactionId, expenseId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_recon_vetoes_expenseId " +
+                        "ON recon_vetoes (expenseId)"
+                )
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -391,7 +441,7 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
             MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25,
-            MIGRATION_25_26
+            MIGRATION_25_26, MIGRATION_26_27
         )
 
         fun get(context: Context): SpentIADatabase =

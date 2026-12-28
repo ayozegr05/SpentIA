@@ -164,7 +164,11 @@ class TrCsvImportTest {
         seedNotificationExpense("2026-01-10", 1234, "MERCADONA")
         val c = analyze(batch(row(amountCents = -1234)), db.expenseDao().getAll())
         assertEquals(TrCsvImport.Bucket.DUP_EXACT, c[0].bucket)
-        assertFalse(c[0].selected)
+        // RECON-01a: the match is STRONG (TR source, same day, merchant
+        // identity) → the link is suggested and pre-marked; the row is
+        // NOT imported — it reconciles to the existing movement.
+        assertTrue(c[0].selected)
+        assertTrue(c[0].link)
         assertEquals("MERCADONA", c[0].matched?.merchant)
     }
 

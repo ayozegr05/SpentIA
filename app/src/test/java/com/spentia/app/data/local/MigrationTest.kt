@@ -140,15 +140,17 @@ class MigrationTest {
         assertEquals(1, trips.size)
         assertEquals("Viaje Test", trips.first().name)
 
-        // The migration really ran: user_version is now 26 and new rows
+        // The migration really ran: user_version is now 27 and new rows
         // can carry the manual-override flag. The 21→22 step adds the
         // capture_events identity table; 22→23 adds the expenses
         // seenSources column; 23→24 adds chargeState/userEdited;
         // 24→25 (FX-01) adds fx_rates + expenses.fxDate and normalizes
         // type NULL → EXPENSE; 25→26 (CSV-01) adds the original
-        // amount/currency context and the externalId provenance —
-        // none of them loses existing data.
-        assertEquals(26, migrated.openHelper.readableDatabase.version)
+        // amount/currency context and the externalId provenance;
+        // 26→27 (RECON-01a) adds expenses.issuerEvidence and the
+        // recon_links/recon_vetoes tables — none of them loses
+        // existing data.
+        assertEquals(27, migrated.openHelper.readableDatabase.version)
         // FX-01 (24→25): type NULL legado se normaliza a EXPENSE y
         // fxDate se rellena desde el timestamp en la zona local —
         // la fila 2 del fixture v20 lleva ambos a NULL.
@@ -180,6 +182,12 @@ class MigrationTest {
             assertEquals("USD", it.originalCurrency)
             assertEquals("tx-test", it.externalId)
         }
+        // RECON-01a (26→27): issuerEvidence lands NULL on every
+        // existing row — no issuer is ever fabricated for legacy data —
+        // and the recon tables exist, empty.
+        assertNull(migratedRow.issuerEvidence)
+        assertTrue(migrated.reconDao().allLinks().isEmpty())
+        assertTrue(migrated.reconDao().allVetoes().isEmpty())
         assertTrue(migrated.captureEventDao().getAll().isEmpty())
         val newId = migrated.expenseDao().insert(
             expenses.first().copy(

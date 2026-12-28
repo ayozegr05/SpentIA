@@ -196,17 +196,26 @@ fun CsvImportScreen(
                         Text(
                             "Importados: ${s.imported}\n" +
                                 "Ya importados: ${s.alreadyImported}\n" +
+                                "Enlazados con movimientos existentes: ${s.linked}\n" +
                                 "Omitidos por duplicado: ${s.dupSkipped}\n" +
                                 "Excluidos: ${s.excluded}\n" +
                                 "No interpretados: ${s.unparsed}" +
                                 if (s.commitSkipped.isNotEmpty())
                                     "\nYa existían (detectado al guardar): " +
                                         "${s.commitSkipped.size}"
+                                else "" +
+                                if (s.linkSkipped.isNotEmpty())
+                                    "\nEnlace no confirmado — vuelve a " +
+                                        "revisarlos: ${s.linkSkipped.size}"
                                 else "",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         val reasons = s.unparsedReasons + s.commitSkipped.map {
                             "transaction_id ya existía en el registro: $it"
+                        } + s.linkSkipped.map {
+                            "La coincidencia de $it cambió durante la " +
+                                "importación; ni se enlazó ni se importó — " +
+                                "vuelve a importar el CSV para revisarlo"
                         }
                         if (reasons.isNotEmpty()) {
                             LazyColumn(modifier = Modifier.weight(1f)) {
@@ -296,6 +305,18 @@ private fun RowCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary
                     )
+                }
+                // RECON-01a: una coincidencia verificada se enlaza por
+                // defecto; el usuario puede forzar la importación por
+                // separado — nunca se esconde la decisión.
+                if (r.linkSuggested) {
+                    TextButton(onClick = { viewModel.toggleLink(index) }) {
+                        Text(
+                            if (r.link) "Enlazar con el existente"
+                            else "Importar por separado",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
                 if (r.bucket == TrCsvImport.Bucket.NEEDS_TYPE ||
                     r.bucket == TrCsvImport.Bucket.EXCLUDED

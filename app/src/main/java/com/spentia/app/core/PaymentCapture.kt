@@ -65,7 +65,7 @@ object PaymentCapture {
     private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
-    private const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
+    internal const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
     private const val DAY_MS = 86_400_000L
     private const val EVENT_RETENTION_MS = 30 * DAY_MS
 
@@ -328,7 +328,13 @@ object PaymentCapture {
             seenSources = packageName,
             // FX-01: fecha de referencia congelada una vez, de la zona
             // del dispositivo en el momento de la captura.
-            fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime)
+            fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime),
+            // RECON-01a: emisor acreditado por la notificación real —
+            // solo el token canónico extraído del formato de tarjeta
+            // Wallet ("con Trade Republic Visa Card"); una mera
+            // mención al emisor (incluso un comercio llamado "Trade
+            // Republic") NO acredita nada → null.
+            issuerEvidence = cardIssuerEvidence(packageName, content)
         )
 
         // Plazo ya confirmado a mano desde el aviso: el cargo real del
@@ -485,7 +491,12 @@ object PaymentCapture {
             sourcePackage = if (better) packageName else dup.sourcePackage,
             payMethod = if (isPaypal) "PayPal" else dup.payMethod,
             rawText = if (better) content else dup.rawText,
-            seenSources = appendSource(dup, packageName)
+            seenSources = appendSource(dup, packageName),
+            // RECON-01a: la evidencia de emisor observada por la nueva
+            // notificación completa la fila — nunca se pisa una ya
+            // registrada ni se fabrica si el evento no la acredita.
+            issuerEvidence = dup.issuerEvidence
+                ?: cardIssuerEvidence(packageName, content)
         )
         // La evidencia del banco que llega después (p.ej. el cargo TR de
         // Plenergy fusionado con la compra de Wallet) puede convertir el
@@ -679,8 +690,55 @@ object PaymentCapture {
             issuerAliases.firstOrNull { (re, _) -> re.containsMatchIn(c) }?.second
         }
 
-    /** Emisor por paquete cuando la fuente ES la institución. */
-    private fun issuerOfPackage(pkg: String): String? = when (pkg) {
+    /**
+     * RECON-01a: evidencia persistente del emisor de tarjeta. Solo una
+     * notificación de Wallet puede acreditar la tarjeta subyacente, y
+     * únicamente mediante su formato reconocido: la cláusula
+     * "con <emisor> <marca> Card" CERRANDO el texto. El emisor no
+     * puede contener otro "con" — en "…con Trade Republic Visa Store
+     * con BBVA Visa Card" la única tarjeta es la última (BBVA); la
+     * primera coincidencia textual jamás acredita. Sin marca
+     * reconocida seguida de "card" al final → formato no reconocido
+     * → null (un comercio llamado "Trade Republic" tampoco acredita).
+     */
+    private val walletCardClause = Regex(
+        """\bcon\s+((?:(?!\bcon\b)[\s\S]){1,60}?)\s+""" +
+            """(?:visa|mastercard|maestro|amex)\s+card\.?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Every issuer alias present in a text — the evidence only
+     *  counts when exactly ONE is named. */
+    private fun issuersIn(content: String): Set<String> =
+        issuerAliases.mapNotNull { (re, canonical) ->
+            if (re.containsMatchIn(content)) canonical else null
+        }.toSet()
+
+    internal fun cardIssuerEvidence(
+        packageName: String,
+        content: String?
+    ): String? {
+        if (packageName != WALLET_PKG || content == null) return null
+        val clause = walletCardClause.find(content)?.groupValues?.get(1)
+            ?: return null
+        // A single unequivocal issuer is required — "BBVA / Trade
+        // Republic Visa Card" names two incompatible issuers and
+        // accredits nothing.
+        val issuer = issuersIn(clause).singleOrNull() ?: return null
+        // …and the clause must BE that issuer's complete designation:
+        // "Trade Republic / Banco Desconocido" leaves an unknown name
+        // in the residue — ambiguous, never accredited.
+        val residue = issuerAliases.fold(clause) { acc, (re, _) ->
+            re.replace(acc, " ")
+        }
+        if (residue.any { it.isLetterOrDigit() }) return null
+        return issuer
+    }
+
+    /** Emisor por paquete cuando la fuente ES la institución.
+     *  Compartido con TrCsvImport para la resolución de procedencia
+     *  de la reconciliación CSV. */
+    internal fun issuerOfPackage(pkg: String): String? = when (pkg) {
         "de.traderepublic.app" -> "traderepublic"
         "com.revolut.revolut" -> "revolut"
         "de.number26.android" -> "n26"

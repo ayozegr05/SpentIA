@@ -143,7 +143,7 @@ class BackupManagerTest {
             )
         )
         val json = exportJson()
-        assertEquals(5, JsonParser.parseString(json).asJsonObject.get("version").asInt)
+        assertEquals(6, JsonParser.parseString(json).asJsonObject.get("version").asInt)
         assertTrue(json.contains("\"externalId\":\"tx-abc\""))
         assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
         db.expenseDao().getAll().first { it.externalId == "tx-abc" }.let {
@@ -153,12 +153,13 @@ class BackupManagerTest {
     }
 
     @Test
-    fun `export contains all six arrays and format version 5`() = runBlocking {
+    fun `export contains all arrays and format version 6`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject
-        assertEquals(5, obj.get("version").asInt)
+        assertEquals(6, obj.get("version").asInt)
         listOf(
-            "categories", "rules", "expenses", "trips", "installments", "fxRates"
+            "categories", "rules", "expenses", "trips", "installments", "fxRates",
+            "reconLinks", "reconVetoes"
         ).forEach {
             assertTrue(obj.get(it).isJsonArray)
         }
@@ -310,29 +311,31 @@ class BackupManagerTest {
         seed()
         val before = snapshot()
         listOf(
-            """{"version":6}""" to 6, """{"version":0}""" to 0, """{"version":99}""" to 99
+            """{"version":7}""" to 7, """{"version":0}""" to 0, """{"version":99}""" to 99
         ).forEach { (json, v) ->
             val r = BackupManager.restore(db, json)
             assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)
         }
         assertTrue(BackupManager.restore(db, """{"version":"2"}""") is RestoreResult.Invalid)
         assertTrue(BackupManager.restore(db, """{"categories":[]}""") is RestoreResult.Invalid)
-        // v5 is in-range but a bare object still fails validation.
+        // v5/v6 are in-range but a bare object still fails validation.
         assertTrue(BackupManager.restore(db, """{"version":5}""") is RestoreResult.Invalid)
+        assertTrue(BackupManager.restore(db, """{"version":6}""") is RestoreResult.Invalid)
         assertEquals(before, snapshot())
     }
 
     // ---------- v5 versioning contract ----------
 
     @Test
-    fun `v4-era version policy refuses v5 instead of dropping fields`() {
-        // Contract test for CSV-01 backward compatibility: the old
-        // builds' acceptance range was MIN_VERSION..4 — a v5 file is
-        // REJECTED outright, never restored with externalId and the
-        // original-amount fields silently dropped.
-        assertEquals(5, BackupManager.VERSION)
-        assertTrue(5 !in BackupManager.MIN_VERSION..4)
-        assertTrue(5 in BackupManager.MIN_VERSION..BackupManager.VERSION)
+    fun `v5-era version policy refuses v6 instead of dropping fields`() {
+        // Contract test for RECON-01a backward compatibility: the old
+        // builds' acceptance range was MIN_VERSION..5 — a v6 file is
+        // REJECTED outright, never restored with links, vetoes and
+        // issuerEvidence silently dropped (a reimport would resurrect
+        // reconciled movements and undo history would be lost).
+        assertEquals(6, BackupManager.VERSION)
+        assertTrue(6 !in BackupManager.MIN_VERSION..5)
+        assertTrue(6 in BackupManager.MIN_VERSION..BackupManager.VERSION)
     }
 
     @Test
