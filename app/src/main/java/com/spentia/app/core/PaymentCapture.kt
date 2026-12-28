@@ -693,15 +693,17 @@ object PaymentCapture {
     /**
      * RECON-01a: evidencia persistente del emisor de tarjeta. Solo una
      * notificación de Wallet puede acreditar la tarjeta subyacente, y
-     * únicamente mediante su formato reconocido ("con Trade Republic
-     * Visa Card") — el emisor debe aparecer dentro de la cláusula de
-     * tarjeta, no como mera mención en el texto (un comercio llamado
-     * "Trade Republic" no acredita nada). Sin tarjeta identificable:
-     * null.
+     * únicamente mediante su formato reconocido: la cláusula
+     * "con <emisor> <marca> Card" CERRANDO el texto. El emisor no
+     * puede contener otro "con" — en "…con Trade Republic Visa Store
+     * con BBVA Visa Card" la única tarjeta es la última (BBVA); la
+     * primera coincidencia textual jamás acredita. Sin marca
+     * reconocida seguida de "card" al final → formato no reconocido
+     * → null (un comercio llamado "Trade Republic" tampoco acredita).
      */
     private val walletCardClause = Regex(
-        """\bcon\s+(.{1,60}?)\s+""" +
-            """(?:visa|mastercard|maestro|amex|tarjeta|card)\b""",
+        """\bcon\s+((?:(?!\bcon\b)[\s\S]){1,60}?)\s+""" +
+            """(?:visa|mastercard|maestro|amex)\s+card\.?\s*$""",
         RegexOption.IGNORE_CASE
     )
 

@@ -394,7 +394,9 @@ object TrCsvImport {
      * never override a bank veto, which is checked before it.
      */
     private fun trProvenance(e: ExpenseEntity): Boolean {
-        val sources = seenSourcesOf(e)
+        // sourcePackage counts even when seenSources exists: legacy
+        // rows may carry a narrower sources list.
+        val sources = seenSourcesOf(e) + e.sourcePackage
         val bankIssuers = sources
             .mapNotNull { PaymentCapture.issuerOfPackage(it) }
             .toSet()
@@ -402,13 +404,19 @@ object TrCsvImport {
         // single non-TR bank = its own statement — both vetoed before
         // anything else can authorise the link.
         if (bankIssuers.size > 1) return false
-        bankIssuers.singleOrNull()?.let { return it == ISSUER_TR }
-        // No recognised bank package: ONLY Wallet intermediaries can
-        // accredit the underlying card via validated issuerEvidence.
-        // Any other unrecognised package is a bank-like source — an
-        // unknown bank never reconciles with a TR statement.
-        if (sources.any { it != PaymentCapture.WALLET_PKG }) return false
-        return e.issuerEvidence == ISSUER_TR
+        // Every source must be accountable BEFORE TR is accepted: an
+        // unrecognised package is a bank-like unknown ("TR + unknown
+        // bank" stays vetoed) — only the Wallet intermediary may
+        // accompany the evidence.
+        if (sources.any {
+                PaymentCapture.issuerOfPackage(it) == null &&
+                    it != PaymentCapture.WALLET_PKG
+            }
+        ) return false
+        return when (val bank = bankIssuers.singleOrNull()) {
+            null -> e.issuerEvidence == ISSUER_TR
+            else -> bank == ISSUER_TR
+        }
     }
 
     private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
@@ -482,9 +490,18 @@ object TrCsvImport {
      * can account for them. A failure rolls the whole batch back —
      * no partial import.
      */
+    /**
+     * [batchContext] is the FULL analysed lot — every row the review
+     * presented, including ones the user deselected or forced to
+     * import separately. Bilateral claims are evaluated over that
+     * context, never just the user's link decisions: a deselected
+     * twin still claims its candidates and keeps the pairing
+     * ambiguous.
+     */
     suspend fun commit(
         db: SpentIADatabase,
-        selections: List<Selection>
+        selections: List<Selection>,
+        batchContext: List<TrCsvParser.Row> = emptyList()
     ): CommitResult = db.withTransaction {
         val recurring = TripLinker.recurringMerchants(db)
         val skipped = mutableListOf<String>()
@@ -496,10 +513,11 @@ object TrCsvImport {
         // landing between the preview and this commit revokes the
         // authorisation and the row returns to review (reported in
         // linkSkipped), never linked arbitrarily nor imported
-        // silently. The graph covers the FULL commit context: every
-        // selected card row still claims its candidates, so a
-        // force-imported or merely-selected twin keeps a link from
-        // being authorised while the pairing is ambiguous.
+        // silently. The graph covers the FULL original batch —
+        // selected, deselected and force-import rows all claim their
+        // candidates — while only the user's link selections may
+        // actually link. Rows already persisted (externalId) do not
+        // claim: they are reimports, not candidates.
         val linkRows = selections.filter { it.linkExpenseId != null }
             .map { it.row }
         val revalidated: Map<String, ExpenseEntity> =
@@ -512,14 +530,21 @@ object TrCsvImport {
                         .map { it.transactionId to it.expenseId }.toSet()
                 )
                 val zone = java.time.ZoneId.systemDefault()
-                val days = selections.map { LocalDate.parse(it.row.date) }
-                val from = days.min().minusDays(DUP_WINDOW_DAYS.toLong())
-                    .atStartOfDay(zone).toInstant().toEpochMilli()
-                val to = days.max().plusDays(DUP_WINDOW_DAYS.toLong() + 1)
-                    .atStartOfDay(zone).toInstant().toEpochMilli() - 1
-                val foreign = db.expenseDao().getBetween(from, to)
-                    .filter { it.sourcePackage != SOURCE_PACKAGE }
-                resolveLinks(selections.map { it.row }, foreign, recon)
+                val storedIds = db.expenseDao()
+                    .externalIdsFor(SOURCE_PACKAGE).toSet()
+                val claimRows = (batchContext + selections.map { it.row })
+                    .distinctBy { it.transactionId }
+                    .filter { it.transactionId !in storedIds }
+                if (claimRows.isEmpty()) emptyMap() else {
+                    val days = claimRows.map { LocalDate.parse(it.date) }
+                    val from = days.min().minusDays(DUP_WINDOW_DAYS.toLong())
+                        .atStartOfDay(zone).toInstant().toEpochMilli()
+                    val to = days.max().plusDays(DUP_WINDOW_DAYS.toLong() + 1)
+                        .atStartOfDay(zone).toInstant().toEpochMilli() - 1
+                    val foreign = db.expenseDao().getBetween(from, to)
+                        .filter { it.sourcePackage != SOURCE_PACKAGE }
+                    resolveLinks(claimRows, foreign, recon)
+                }
             }
         val inserted = selections.mapNotNull { sel ->
             val row = sel.row

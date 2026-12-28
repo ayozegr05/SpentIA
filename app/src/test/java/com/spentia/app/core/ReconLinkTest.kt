@@ -231,6 +231,32 @@ class ReconLinkTest {
     }
 
     @Test
+    fun `tr plus unknown package in seenSources is vetoed`() {
+        // Every source must be accountable: a TR package accompanied
+        // by an unrecognised (bank-like) source stays vetoed.
+        notifExpense(pkg = trPkg, seen = "$trPkg,com.fintech.unknown")
+        assertFalse(analyze(batch(row("tx-1"))).single().link)
+    }
+
+    @Test
+    fun `unknown sourcePackage vetoes even when seenSources names tr`() {
+        // The row's own sourcePackage counts: an unknown origin
+        // cannot be laundered through a TR sources list.
+        notifExpense(pkg = "com.fintech.unknown", seen = trPkg)
+        assertFalse(analyze(batch(row("tx-1"))).single().link)
+    }
+
+    @Test
+    fun `tr plus wallet in seenSources remains linkable`() {
+        // Legitimate combination: TR bank + Wallet intermediary.
+        notifExpense(
+            pkg = walletPkg, seen = "$trPkg,$walletPkg",
+            issuer = "traderepublic"
+        )
+        assertTrue(analyze(batch(row("tx-1"))).single().link)
+    }
+
+    @Test
     fun `pending and released holds are never linked`() {
         notifExpense(chargeState = "PENDING")
         notifExpense(chargeState = "RELEASED", timestamp = dayMs + 60_000)
@@ -452,43 +478,69 @@ class ReconLinkTest {
     }
 
     @Test
-    fun `deselected twin keeps the remaining row ambiguous at commit`() =
+    fun `deselected twin still claims - deterministic pairing keeps the accepted link`() =
         runBlocking {
             val e1 = notifExpense()
             notifExpense(timestamp = dayMs + 10_000)
             val cs = analyze(batch(row("tx-1"), row("tx-2")))
             assertTrue(cs.all { it.link })
-            // The user deselects tx-2 — but tx-1 still has TWO
-            // candidates: the authorisation is ambiguous, the link
-            // is revoked and reported.
+            // tx-2 is deselected BUT still part of the batch context:
+            // the twin group stays balanced (2 rows ↔ 2 expenses) and
+            // the deterministic pairing keeps tx-1 → e1 — the same
+            // target the user accepted.
             val res = TrCsvImport.commit(
-                db, listOf(
+                db,
+                listOf(
                     TrCsvImport.Selection(
                         cs[0].row, ExpenseType.EXPENSE, null, e1
                     )
-                )
+                ),
+                batchContext = listOf(cs[0].row, cs[1].row)
             )
-            assertEquals(0, res.linked)
-            assertEquals(listOf("tx-1"), res.linkSkipped)
-            assertTrue(db.reconDao().allLinks().isEmpty())
+            assertEquals(1, res.linked)
+            assertEquals(e1, db.reconDao().linkForTx("tx-1")!!.expenseId)
         }
 
     @Test
-    fun `deleted expense before confirm resolves the surviving pair`() =
+    fun `deselected twin plus deleted expense stays ambiguous at commit`() =
         runBlocking {
             val e1 = notifExpense()
             val e2 = notifExpense(timestamp = dayMs + 10_000)
             val cs = analyze(batch(row("tx-1"), row("tx-2")))
             assertTrue(cs.all { it.link })
-            // tx-2 deselected AND e2 deleted before confirm: tx-1 → e1
-            // is now a truly unique pair — the link commits.
+            // tx-2 deselected AND e2 deleted before confirm: both
+            // rows now chase e1 — the deselected twin still claims
+            // it, so the pair is NOT unique → revoked, reported.
             db.expenseDao().deleteById(e2)
             val res = TrCsvImport.commit(
-                db, listOf(
+                db,
+                listOf(
                     TrCsvImport.Selection(
                         cs[0].row, ExpenseType.EXPENSE, null, e1
                     )
-                )
+                ),
+                batchContext = listOf(cs[0].row, cs[1].row)
+            )
+            assertEquals(0, res.linked)
+            assertEquals(listOf("tx-1"), res.linkSkipped)
+            assertTrue(db.reconDao().allLinks().isEmpty())
+            assertEquals(1, db.expenseDao().getAll().size)
+        }
+
+    @Test
+    fun `unrelated batch rows do not block a unique link at commit`() =
+        runBlocking {
+            val e1 = notifExpense()
+            val r1 = row("tx-1")
+            val other = row("tx-9", name = "CARREFOUR", desc = "CARREFOUR")
+            val cs = analyze(batch(r1, other))
+            assertTrue(cs[0].link)
+            // The full batch claims nothing else: tx-1 → e1 stays
+            // unique and links.
+            val res = TrCsvImport.commit(
+                db,
+                listOf(TrCsvImport.Selection(r1, ExpenseType.EXPENSE, null, e1)),
+                batchContext = listOf(r1, other)
             )
             assertEquals(1, res.linked)
             assertNotNull(db.reconDao().linkForTx("tx-1"))
@@ -602,6 +654,61 @@ class ReconLinkTest {
             )
             assertTrue(r is PaymentCapture.CaptureResult.Inserted)
             assertNull(
+                (r as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+        }
+
+    @Test
+    fun `fake card clause mid-text never accredits tr`() = runBlocking {
+        // Mandatory counterexample: a merchant embedding a card-like
+        // phrase must not be read as the card issuer — only the REAL
+        // trailing clause counts ("con BBVA Visa Card"), so the
+        // evidence is BBVA, never TR.
+        val r = PaymentCapture.process(
+            db, walletPkg, "Compra",
+            "Compra en Café 12,34 € con Trade Republic Visa Store " +
+                "con BBVA Visa Card",
+            postTime = dayMs
+        )
+        assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+        val e = (r as PaymentCapture.CaptureResult.Inserted).expense
+        assertEquals("bbva", e.issuerEvidence)
+    }
+
+    @Test
+    fun `wallet card clause without issuer or brand stores no issuer`() =
+        runBlocking {
+            // "con Visa Card" names no issuer; "con Trade Republic
+            // Card" lacks a recognised brand — both unrecognised
+            // formats → null.
+            val r = PaymentCapture.process(
+                db, walletPkg, "Café", "12,34 € con Visa Card",
+                postTime = dayMs
+            )
+            assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+            val r2 = PaymentCapture.process(
+                db, walletPkg, "Café", "9,99 € con Trade Republic Card",
+                postTime = dayMs + 10_000
+            )
+            assertTrue(r2 is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r2 as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+        }
+
+    @Test
+    fun `wallet card clause accredits other issuers honestly`() =
+        runBlocking {
+            val r = PaymentCapture.process(
+                db, walletPkg, "Café", "5,00 € con BBVA Visa Card",
+                postTime = dayMs
+            )
+            assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+            assertEquals(
+                "bbva",
                 (r as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
             )
         }

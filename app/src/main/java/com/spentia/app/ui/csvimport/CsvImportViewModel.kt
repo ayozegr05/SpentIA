@@ -75,7 +75,7 @@ class CsvImportViewModel @Inject constructor(
      *  failure/cancellation paths. */
     internal var commitFn:
         suspend (List<TrCsvImport.Selection>) -> TrCsvImport.CommitResult =
-        { TrCsvImport.commit(db, it) }
+        { TrCsvImport.commit(db, it, batchContext = rows.map { r -> r.row }) }
 
     /** Test seam: post-commit housekeeping (widget refresh + budget
      *  reevaluation). A failure here is NOT an import failure — the
