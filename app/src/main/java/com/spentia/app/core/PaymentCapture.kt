@@ -65,7 +65,7 @@ object PaymentCapture {
     private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
     private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
-    private const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
+    internal const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
     private const val DAY_MS = 86_400_000L
     private const val EVENT_RETENTION_MS = 30 * DAY_MS
 
@@ -330,9 +330,11 @@ object PaymentCapture {
             // del dispositivo en el momento de la captura.
             fxDate = com.spentia.app.data.money.FxDates.fxDateOf(eventTime),
             // RECON-01a: emisor acreditado por la notificación real —
-            // solo el token canónico, nunca texto adicional, nunca
-            // editable por el usuario.
-            issuerEvidence = issuerOf(content)
+            // solo el token canónico extraído del formato de tarjeta
+            // Wallet ("con Trade Republic Visa Card"); una mera
+            // mención al emisor (incluso un comercio llamado "Trade
+            // Republic") NO acredita nada → null.
+            issuerEvidence = cardIssuerEvidence(packageName, content)
         )
 
         // Plazo ya confirmado a mano desde el aviso: el cargo real del
@@ -493,7 +495,8 @@ object PaymentCapture {
             // RECON-01a: la evidencia de emisor observada por la nueva
             // notificación completa la fila — nunca se pisa una ya
             // registrada ni se fabrica si el evento no la acredita.
-            issuerEvidence = dup.issuerEvidence ?: issuerOf(content)
+            issuerEvidence = dup.issuerEvidence
+                ?: cardIssuerEvidence(packageName, content)
         )
         // La evidencia del banco que llega después (p.ej. el cargo TR de
         // Plenergy fusionado con la compra de Wallet) puede convertir el
@@ -686,6 +689,31 @@ object PaymentCapture {
         content?.let { c ->
             issuerAliases.firstOrNull { (re, _) -> re.containsMatchIn(c) }?.second
         }
+
+    /**
+     * RECON-01a: evidencia persistente del emisor de tarjeta. Solo una
+     * notificación de Wallet puede acreditar la tarjeta subyacente, y
+     * únicamente mediante su formato reconocido ("con Trade Republic
+     * Visa Card") — el emisor debe aparecer dentro de la cláusula de
+     * tarjeta, no como mera mención en el texto (un comercio llamado
+     * "Trade Republic" no acredita nada). Sin tarjeta identificable:
+     * null.
+     */
+    private val walletCardClause = Regex(
+        """\bcon\s+(.{1,60}?)\s+""" +
+            """(?:visa|mastercard|maestro|amex|tarjeta|card)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun cardIssuerEvidence(
+        packageName: String,
+        content: String?
+    ): String? {
+        if (packageName != WALLET_PKG || content == null) return null
+        val clause = walletCardClause.find(content)?.groupValues?.get(1)
+            ?: return null
+        return issuerOf(clause)
+    }
 
     /** Emisor por paquete cuando la fuente ES la institución.
      *  Compartido con TrCsvImport para la resolución de procedencia

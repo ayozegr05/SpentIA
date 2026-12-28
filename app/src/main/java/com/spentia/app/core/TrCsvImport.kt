@@ -394,14 +394,21 @@ object TrCsvImport {
      * never override a bank veto, which is checked before it.
      */
     private fun trProvenance(e: ExpenseEntity): Boolean {
-        val bankIssuers = seenSourcesOf(e)
+        val sources = seenSourcesOf(e)
+        val bankIssuers = sources
             .mapNotNull { PaymentCapture.issuerOfPackage(it) }
             .toSet()
+        // Two distinct bank issuers = contradictory provenance; any
+        // single non-TR bank = its own statement — both vetoed before
+        // anything else can authorise the link.
         if (bankIssuers.size > 1) return false
-        return when (val bank = bankIssuers.singleOrNull()) {
-            null -> e.issuerEvidence == ISSUER_TR
-            else -> bank == ISSUER_TR
-        }
+        bankIssuers.singleOrNull()?.let { return it == ISSUER_TR }
+        // No recognised bank package: ONLY Wallet intermediaries can
+        // accredit the underlying card via validated issuerEvidence.
+        // Any other unrecognised package is a bank-like source — an
+        // unknown bank never reconciles with a TR statement.
+        if (sources.any { it != PaymentCapture.WALLET_PKG }) return false
+        return e.issuerEvidence == ISSUER_TR
     }
 
     private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
@@ -489,7 +496,10 @@ object TrCsvImport {
         // landing between the preview and this commit revokes the
         // authorisation and the row returns to review (reported in
         // linkSkipped), never linked arbitrarily nor imported
-        // silently.
+        // silently. The graph covers the FULL commit context: every
+        // selected card row still claims its candidates, so a
+        // force-imported or merely-selected twin keeps a link from
+        // being authorised while the pairing is ambiguous.
         val linkRows = selections.filter { it.linkExpenseId != null }
             .map { it.row }
         val revalidated: Map<String, ExpenseEntity> =
@@ -502,14 +512,14 @@ object TrCsvImport {
                         .map { it.transactionId to it.expenseId }.toSet()
                 )
                 val zone = java.time.ZoneId.systemDefault()
-                val days = linkRows.map { LocalDate.parse(it.date) }
+                val days = selections.map { LocalDate.parse(it.row.date) }
                 val from = days.min().minusDays(DUP_WINDOW_DAYS.toLong())
                     .atStartOfDay(zone).toInstant().toEpochMilli()
                 val to = days.max().plusDays(DUP_WINDOW_DAYS.toLong() + 1)
                     .atStartOfDay(zone).toInstant().toEpochMilli() - 1
                 val foreign = db.expenseDao().getBetween(from, to)
                     .filter { it.sourcePackage != SOURCE_PACKAGE }
-                resolveLinks(linkRows, foreign, recon)
+                resolveLinks(selections.map { it.row }, foreign, recon)
             }
         val inserted = selections.mapNotNull { sel ->
             val row = sel.row
