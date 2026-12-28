@@ -707,6 +707,13 @@ object PaymentCapture {
         RegexOption.IGNORE_CASE
     )
 
+    /** Every issuer alias present in a text — the evidence only
+     *  counts when exactly ONE is named. */
+    private fun issuersIn(content: String): Set<String> =
+        issuerAliases.mapNotNull { (re, canonical) ->
+            if (re.containsMatchIn(content)) canonical else null
+        }.toSet()
+
     internal fun cardIssuerEvidence(
         packageName: String,
         content: String?
@@ -714,7 +721,10 @@ object PaymentCapture {
         if (packageName != WALLET_PKG || content == null) return null
         val clause = walletCardClause.find(content)?.groupValues?.get(1)
             ?: return null
-        return issuerOf(clause)
+        // A single unequivocal issuer is required — "BBVA / Trade
+        // Republic Visa Card" names two incompatible issuers and
+        // accredits nothing.
+        return issuersIn(clause).singleOrNull()
     }
 
     /** Emisor por paquete cuando la fuente ES la institución.

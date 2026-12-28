@@ -713,6 +713,31 @@ class ReconLinkTest {
             )
         }
 
+    @Test
+    fun `wallet card clause naming two issuers accredits nothing`() =
+        runBlocking {
+            // Two incompatible issuers in one clause → ambiguous →
+            // null, whichever order they appear.
+            val r = PaymentCapture.process(
+                db, walletPkg, "Compra",
+                "Compra en Café 12,34 € con BBVA / Trade Republic Visa Card",
+                postTime = dayMs
+            )
+            assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+            val r2 = PaymentCapture.process(
+                db, walletPkg, "Compra",
+                "Compra en Café 9,99 € con Trade Republic / BBVA Visa Card",
+                postTime = dayMs + 10_000
+            )
+            assertTrue(r2 is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r2 as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+        }
+
     // ---------- 9. backup v6 round-trip ----------
 
     @Test
