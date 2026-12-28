@@ -738,6 +738,34 @@ class ReconLinkTest {
             )
         }
 
+    @Test
+    fun `wallet card clause naming an unknown bank accredits nothing`() =
+        runBlocking {
+            // One recognised issuer + one unrecognised name: the
+            // clause is not a complete single designation → null,
+            // in either order.
+            val r = PaymentCapture.process(
+                db, walletPkg, "Compra",
+                "Compra en Café 12,34 € con Trade Republic / " +
+                    "Banco Desconocido Visa Card",
+                postTime = dayMs
+            )
+            assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+            val r2 = PaymentCapture.process(
+                db, walletPkg, "Compra",
+                "Compra en Café 9,99 € con Banco Desconocido / " +
+                    "Trade Republic Visa Card",
+                postTime = dayMs + 10_000
+            )
+            assertTrue(r2 is PaymentCapture.CaptureResult.Inserted)
+            assertNull(
+                (r2 as PaymentCapture.CaptureResult.Inserted).expense.issuerEvidence
+            )
+        }
+
     // ---------- 9. backup v6 round-trip ----------
 
     @Test

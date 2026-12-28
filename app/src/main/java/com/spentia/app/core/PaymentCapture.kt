@@ -724,7 +724,15 @@ object PaymentCapture {
         // A single unequivocal issuer is required — "BBVA / Trade
         // Republic Visa Card" names two incompatible issuers and
         // accredits nothing.
-        return issuersIn(clause).singleOrNull()
+        val issuer = issuersIn(clause).singleOrNull() ?: return null
+        // …and the clause must BE that issuer's complete designation:
+        // "Trade Republic / Banco Desconocido" leaves an unknown name
+        // in the residue — ambiguous, never accredited.
+        val residue = issuerAliases.fold(clause) { acc, (re, _) ->
+            re.replace(acc, " ")
+        }
+        if (residue.any { it.isLetterOrDigit() }) return null
+        return issuer
     }
 
     /** Emisor por paquete cuando la fuente ES la institución.
