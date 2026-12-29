@@ -580,25 +580,7 @@ object TrCsvImport {
                 }
                 return@mapNotNull null
             }
-            var entity = ExpenseEntity(
-                amountCents = kotlin.math.abs(row.amountCents),
-                currency = row.currency,
-                merchant = row.name?.take(40),
-                categoryId = sel.categoryId,
-                sourcePackage = SOURCE_PACKAGE,
-                // Row-level evidence only: the description field. The
-                // full CSV, counterparty data and payment references
-                // are never stored.
-                rawText = row.description?.take(MAX_EVIDENCE_CHARS),
-                timestamp = row.timestampMs,
-                type = sel.type,
-                payMethod = if (row.type in CARD_TYPES) PayMethods.TARJETA else null,
-                seenSources = SOURCE_PACKAGE,
-                fxDate = row.date,
-                originalAmountCents = row.originalAmountCents,
-                originalCurrency = row.originalCurrency,
-                externalId = id
-            )
+            var entity = csvRowToExpense(row, sel.categoryId, sel.type)
             // Same write-path normalisation as a manual add: an
             // ineligible tripId never survives the write.
             entity = TripLinker.normalizeNewLink(entity, recurring)
@@ -612,6 +594,34 @@ object TrCsvImport {
         }
         CommitResult(inserted, skipped, linked, linkSkipped)
     }
+
+    /**
+     * Materialise a CSV row as its own expense — the same mapping the
+     * commit path uses (RECON-01c reuses it for undo 'import'
+     * materialisation, so a materialised row is indistinguishable
+     * from an imported one). Row-level evidence only: the
+     * description field; the full CSV is never stored.
+     */
+    internal fun csvRowToExpense(
+        row: TrCsvParser.Row,
+        categoryId: Long?,
+        type: String?
+    ) = ExpenseEntity(
+        amountCents = kotlin.math.abs(row.amountCents),
+        currency = row.currency,
+        merchant = row.name?.take(40),
+        categoryId = categoryId,
+        sourcePackage = SOURCE_PACKAGE,
+        rawText = row.description?.take(MAX_EVIDENCE_CHARS),
+        timestamp = row.timestampMs,
+        type = type,
+        payMethod = if (row.type in CARD_TYPES) PayMethods.TARJETA else null,
+        seenSources = SOURCE_PACKAGE,
+        fxDate = row.date,
+        originalAmountCents = row.originalAmountCents,
+        originalCurrency = row.originalCurrency,
+        externalId = row.transactionId
+    )
 
     /**
      * Apply an 'import'-kind link: the notification expense stays

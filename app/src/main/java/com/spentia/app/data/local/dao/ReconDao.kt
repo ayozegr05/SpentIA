@@ -22,11 +22,34 @@ interface ReconDao {
     @Insert
     suspend fun insertVeto(veto: ReconVetoEntity): Long
 
+    @Query("SELECT * FROM recon_links WHERE id = :id")
+    suspend fun linkById(id: Long): ReconLinkEntity?
+
     @Query("SELECT * FROM recon_links WHERE transactionId = :txId")
     suspend fun linkForTx(txId: String): ReconLinkEntity?
 
     @Query("SELECT * FROM recon_links WHERE expenseId = :expenseId")
     suspend fun linkForExpense(expenseId: Long): ReconLinkEntity?
+
+    /** RECON-01c: undo removes the link inside its transaction — the
+     *  veto written in the same op is what makes the separation
+     *  durable, never the bare link deletion. */
+    @Query("DELETE FROM recon_links WHERE id = :id")
+    suspend fun deleteLinkById(id: Long): Int
+
+    /** RECON-01c: explicit revocation — the pair becomes evaluable
+     *  again. The row is deleted; its disappearance IS the record. */
+    @Query("DELETE FROM recon_vetoes WHERE id = :id")
+    suspend fun deleteVetoById(id: Long): Int
+
+    /** RECON-01c: an undo 'capture' materialisation re-points this
+     *  pair's veto to the materialised expense in the same tx — the
+     *  veto follows the notification movement, not the CSV row. */
+    @Query(
+        "UPDATE recon_vetoes SET expenseId = :newExpenseId " +
+            "WHERE transactionId = :txId AND expenseId = :oldExpenseId"
+    )
+    suspend fun reassignVeto(txId: String, oldExpenseId: Long, newExpenseId: Long): Int
 
     /** Every transactionId already consumed by a link — reimport of
      *  its CSV row must report ALREADY_IMPORTED. */

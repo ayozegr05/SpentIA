@@ -89,7 +89,9 @@ object PaymentCapture {
      * no la comparten — cada captura sigue siendo atómica porque la
      * lectura+decisión+escritura van en una única transacción Room.
      */
-    private val captureMutex = Mutex()
+    // Serialises the capture pipeline; RECON-01c undo ops take the
+    // same lock so a link reversal can never race a live absorption.
+    internal val captureMutex = Mutex()
 
     sealed class CaptureResult {
         data class Inserted(val expense: ExpenseEntity) : CaptureResult()
@@ -757,7 +759,7 @@ object PaymentCapture {
     private val fieldsAddedType =
         object : TypeToken<Map<String, FieldAdded>>() {}.type
 
-    private fun parseCaptureEvents(
+    internal fun parseCaptureEvents(
         gson: Gson,
         json: String?
     ): List<ReconCaptureEvent> =
@@ -769,7 +771,7 @@ object PaymentCapture {
             }.getOrNull()
         } ?: emptyList()
 
-    private fun parseFieldsAdded(
+    internal fun parseFieldsAdded(
         gson: Gson,
         json: String?
     ): Map<String, FieldAdded> =
