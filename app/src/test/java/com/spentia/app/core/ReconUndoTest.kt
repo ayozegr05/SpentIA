@@ -554,6 +554,44 @@ class ReconUndoTest {
         }
 
     @Test
+    fun `legacy link without fxDate refuses after a manual date edit`() =
+        runBlocking {
+            val csvId = csvExpense()
+            // A link written before fxDate was persisted on the event
+            // record — captureEvents carries no historical day.
+            db.reconDao().insertLink(
+                ReconLinkEntity(
+                    transactionId = "tx-1", expenseId = csvId,
+                    linkKind = TrCsvImport.LINK_KIND_CAPTURE,
+                    matchTier = "STRONG",
+                    captureEvents = """[{"pkg":"$trPkg",""" +
+                        """"postTime":${dayMs + 60_000},""" +
+                        """"amountCents":1234,"currency":"EUR",""" +
+                        """"merchant":"MERCADONA","rawText":"x"}]"""
+                )
+            )
+            // The user edits the canonical row's date AFTER the link —
+            // canon.fxDate is no longer the historical capture day.
+            db.expenseDao().update(
+                db.expenseDao().getById(csvId)!!.copy(
+                    fxDate = "2026-01-12", userEdited = true
+                )
+            )
+
+            val link = db.reconDao().linkForTx("tx-1")!!
+            val res = ReconUndo.materialize(db, link.id)
+            // No reliable capture day → refuse rather than fabricate.
+            assertTrue(res is ReconUndo.Result.InsufficientSnapshot)
+            assertEquals(1, db.expenseDao().getAll().size)
+            assertNotNull(db.reconDao().linkForTx("tx-1"))
+            assertEquals(0, db.reconDao().allVetoes().size)
+            // The user's edit is preserved exactly.
+            val canon = db.expenseDao().getById(csvId)!!
+            assertEquals("2026-01-12", canon.fxDate)
+            assertTrue(canon.userEdited)
+        }
+
+    @Test
     fun `import link without csv snapshot refuses materialization`() =
         runBlocking {
             val eId = runBlocking {

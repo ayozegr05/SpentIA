@@ -7,7 +7,6 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
-import com.spentia.app.data.money.FxDates
 import com.spentia.app.data.parser.TrCsvParser
 import kotlinx.coroutines.sync.withLock
 
@@ -184,14 +183,17 @@ object ReconUndo {
         // ONE expense for the whole absorbed operation: TR+Wallet of
         // the same purchase share seenSources — never a row per event.
         val firstPost = events.minOf { it.postTime }
-        // Historical FX day: the day the capture froze at write time
-        // (persisted on the event record; the canonical row's fxDate —
-        // the same calendar day by the STRONG match — is the fallback
-        // for links written before the field existed). Recomputing in
-        // the CURRENT zone could silently re-date the movement after
-        // the device changed timezone.
-        val fxDate = primary.fxDate ?: canon.fxDate
-            ?: FxDates.fxDateOf(firstPost)
+        // Historical FX day: only the day the capture froze at write
+        // time, persisted on the event record. Links predating the
+        // field carry no recoverable capture day — postTime cannot be
+        // re-dated without the capture-timezone, and canon.fxDate may
+        // have been user-edited after the link — so materialising
+        // would fabricate a date: refuse, separate stays available.
+        val fxDate = primary.fxDate
+            ?: return Result.InsufficientSnapshot(
+                "fxDate histórica no recuperable del enlace — " +
+                    "separar sigue disponible"
+            )
         // Issuer evidence re-derived from each event's persisted
         // notification text through the SAME validated-card-clause
         // rule capture applies — a single unequivocal token or none;
