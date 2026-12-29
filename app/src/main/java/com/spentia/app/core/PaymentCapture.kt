@@ -89,7 +89,9 @@ object PaymentCapture {
      * no la comparten — cada captura sigue siendo atómica porque la
      * lectura+decisión+escritura van en una única transacción Room.
      */
-    private val captureMutex = Mutex()
+    // Serialises the capture pipeline; RECON-01c undo ops take the
+    // same lock so a link reversal can never race a live absorption.
+    internal val captureMutex = Mutex()
 
     sealed class CaptureResult {
         data class Inserted(val expense: ExpenseEntity) : CaptureResult()
@@ -671,7 +673,8 @@ object PaymentCapture {
         val event = ReconCaptureEvent(
             pkg = packageName, postTime = eventTime,
             amountCents = expense.amountCents, currency = expense.currency,
-            merchant = expense.merchant, rawText = content
+            merchant = expense.merchant, rawText = content,
+            fxDate = expense.fxDate
         )
         val added = mutableMapOf<String, FieldAdded>()
         val issuerEvidence = canon.issuerEvidence
@@ -744,7 +747,11 @@ object PaymentCapture {
         val amountCents: Long,
         val currency: String,
         val merchant: String?,
-        val rawText: String?
+        val rawText: String?,
+        /** FX day frozen at capture time — recomputing at undo could
+         *  re-date the movement after a timezone change (01c). NULL on
+         *  links written before the field existed. */
+        val fxDate: String? = null
     )
 
     /** Same {"first","second"} shape the import link's fieldsAdded
@@ -757,7 +764,7 @@ object PaymentCapture {
     private val fieldsAddedType =
         object : TypeToken<Map<String, FieldAdded>>() {}.type
 
-    private fun parseCaptureEvents(
+    internal fun parseCaptureEvents(
         gson: Gson,
         json: String?
     ): List<ReconCaptureEvent> =
@@ -769,7 +776,7 @@ object PaymentCapture {
             }.getOrNull()
         } ?: emptyList()
 
-    private fun parseFieldsAdded(
+    internal fun parseFieldsAdded(
         gson: Gson,
         json: String?
     ): Map<String, FieldAdded> =
