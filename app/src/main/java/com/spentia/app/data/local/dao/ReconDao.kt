@@ -3,6 +3,7 @@ package com.spentia.app.data.local.dao
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Update
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
 
@@ -12,6 +13,11 @@ interface ReconDao {
 
     @Insert
     suspend fun insertLink(link: ReconLinkEntity): Long
+
+    /** RECON-01b: a corroborating notification updates the SAME link
+     *  (sourcesAdded + captureEvents) — never a second row. */
+    @Update
+    suspend fun updateLink(link: ReconLinkEntity)
 
     @Insert
     suspend fun insertVeto(veto: ReconVetoEntity): Long
