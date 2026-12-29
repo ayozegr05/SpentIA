@@ -291,6 +291,9 @@ class ReconUndoTest {
             assertTrue(e.seenSources!!.contains(trPkg))
             assertTrue(e.seenSources!!.contains(walletPkg))
             assertFalse(e.seenSources!!.contains(TrCsvImport.SOURCE_PACKAGE))
+            // The Wallet event's validated card-issuer evidence moves
+            // to the materialised movement — never lost, never invented.
+            assertEquals("traderepublic", e.issuerEvidence)
 
             val canon = db.expenseDao().getById(csvId)!!
             assertEquals("tx-1", canon.externalId)
@@ -319,6 +322,68 @@ class ReconUndoTest {
             assertEquals(trPkg, e.seenSources)
             assertTrue(("tx-1" to e.id) in vetoPairs())
             assertFalse(("tx-1" to csvId) in vetoPairs())
+        }
+
+    @Test
+    fun `wallet tr single source materialize keeps issuer evidence`() =
+        runBlocking {
+            csvExpense("tx-1")
+            notify(
+                walletPkg, "12,34 € con Trade Republic Visa Card",
+                title = "MERCADONA", key = "w1"
+            )
+            val link = db.reconDao().linkForTx("tx-1")!!
+            // The canonical row gained the evidence through the link.
+            assertEquals(
+                "traderepublic",
+                db.expenseDao().getById(link.expenseId)!!.issuerEvidence
+            )
+
+            val res = ReconUndo.materialize(db, link.id)
+            assertTrue(res is ReconUndo.Result.Materialized)
+            val e = db.expenseDao().getById(
+                (res as ReconUndo.Result.Materialized).newExpenseId
+            )!!
+            assertEquals(walletPkg, e.sourcePackage)
+            assertEquals(walletPkg, e.seenSources)
+            // The validated card evidence follows the movement.
+            assertEquals("traderepublic", e.issuerEvidence)
+            // …and the canonical CSV row reverts it honestly.
+            assertNull(
+                db.expenseDao().getById(link.expenseId)!!.issuerEvidence
+            )
+        }
+
+    @Test
+    fun `timezone change between link and undo keeps original fxDate`() =
+        runBlocking {
+            csvExpense("tx-1")
+            // Absorbed at 23:59 of the CSV day in the capture zone.
+            val latePost = LocalDate.parse(day).atTime(23, 59)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            notify(trPkg, "Gastaste 12,34 € en MERCADONA.",
+                key = "t1", postTime = latePost)
+            val link = db.reconDao().linkForTx("tx-1")!!
+            // The event record persisted the frozen FX day.
+            assertTrue(link.captureEvents!!.contains(day))
+
+            val original = java.util.TimeZone.getDefault()
+            try {
+                // Auckland (UTC+13): the same instant is the NEXT day —
+                // a naive recompute would silently re-date the row.
+                java.util.TimeZone.setDefault(
+                    java.util.TimeZone.getTimeZone("Pacific/Auckland")
+                )
+                val res = ReconUndo.materialize(db, link.id)
+                assertTrue(res is ReconUndo.Result.Materialized)
+                val e = db.expenseDao().getById(
+                    (res as ReconUndo.Result.Materialized).newExpenseId
+                )!!
+                assertEquals(day, e.fxDate) // original day, not +1
+                assertEquals(latePost, e.timestamp)
+            } finally {
+                java.util.TimeZone.setDefault(original)
+            }
         }
 
     // ---------- Edit protection ----------

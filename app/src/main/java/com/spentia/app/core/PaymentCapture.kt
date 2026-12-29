@@ -673,7 +673,8 @@ object PaymentCapture {
         val event = ReconCaptureEvent(
             pkg = packageName, postTime = eventTime,
             amountCents = expense.amountCents, currency = expense.currency,
-            merchant = expense.merchant, rawText = content
+            merchant = expense.merchant, rawText = content,
+            fxDate = expense.fxDate
         )
         val added = mutableMapOf<String, FieldAdded>()
         val issuerEvidence = canon.issuerEvidence
@@ -746,7 +747,11 @@ object PaymentCapture {
         val amountCents: Long,
         val currency: String,
         val merchant: String?,
-        val rawText: String?
+        val rawText: String?,
+        /** FX day frozen at capture time — recomputing at undo could
+         *  re-date the movement after a timezone change (01c). NULL on
+         *  links written before the field existed. */
+        val fxDate: String? = null
     )
 
     /** Same {"first","second"} shape the import link's fieldsAdded

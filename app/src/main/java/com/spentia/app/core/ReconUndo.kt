@@ -184,6 +184,21 @@ object ReconUndo {
         // ONE expense for the whole absorbed operation: TR+Wallet of
         // the same purchase share seenSources — never a row per event.
         val firstPost = events.minOf { it.postTime }
+        // Historical FX day: the day the capture froze at write time
+        // (persisted on the event record; the canonical row's fxDate —
+        // the same calendar day by the STRONG match — is the fallback
+        // for links written before the field existed). Recomputing in
+        // the CURRENT zone could silently re-date the movement after
+        // the device changed timezone.
+        val fxDate = primary.fxDate ?: canon.fxDate
+            ?: FxDates.fxDateOf(firstPost)
+        // Issuer evidence re-derived from each event's persisted
+        // notification text through the SAME validated-card-clause
+        // rule capture applies — a single unequivocal token or none;
+        // nothing is invented and no user-editable field accredits.
+        val issuerEvidence = events.mapNotNull {
+            PaymentCapture.cardIssuerEvidence(it.pkg, it.rawText)
+        }.distinct().singleOrNull()
         val materialized = db.expenseDao().insert(
             ExpenseEntity(
                 amountCents = primary.amountCents,
@@ -196,7 +211,8 @@ object ReconUndo {
                 type = ExpenseType.EXPENSE,
                 seenSources = events.map { it.pkg }.toSet().sorted()
                     .joinToString(","),
-                fxDate = FxDates.fxDateOf(firstPost)
+                fxDate = fxDate,
+                issuerEvidence = issuerEvidence
             )
         )
         // The CSV row keeps externalId + identity; only the link's
