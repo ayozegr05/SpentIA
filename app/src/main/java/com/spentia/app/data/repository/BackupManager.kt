@@ -4,10 +4,13 @@ import androidx.room.withTransaction
 import com.google.gson.Gson
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.DedupLinkEntity
+import com.spentia.app.data.local.entity.DedupVetoEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
@@ -42,9 +45,15 @@ import kotlinx.coroutines.CancellationException
  *   snapshots and explicit keep-separate decisions. Older builds
  *   reject v6: restoring while dropping links would let a reimport
  *   resurrect movements the user already reconciled.
+ * - v7 (DEDUP-04a): adds `dedupLinks` (reversible manual unions of
+ *   captured movements with their undo snapshots and veto claims),
+ *   `dedupVetoes` (keep-separate decisions for expense pairs) and
+ *   `merchantAliases` (user-confirmed merchant correspondences).
+ *   Older builds reject v7 via the version bounds instead of
+ *   restoring while silently dropping union/veto decisions.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
- * any write (BackupValidator), then all five tables are replaced in a
+ * any write (BackupValidator), then every table is replaced in a
  * single Room transaction — a failure or cancellation rolls everything
  * back. v1 files always require explicit user confirmation because the
  * complete installment schedule was never exported and a missing
@@ -52,7 +61,7 @@ import kotlinx.coroutines.CancellationException
  */
 object BackupManager {
 
-    const val VERSION = 6
+    const val VERSION = 7
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1
@@ -69,7 +78,10 @@ object BackupManager {
         val installments: List<InstallmentEntity>? = null,
         val fxRates: List<FxRateEntity>? = null,
         val reconLinks: List<ReconLinkEntity>? = null,
-        val reconVetoes: List<ReconVetoEntity>? = null
+        val reconVetoes: List<ReconVetoEntity>? = null,
+        val dedupLinks: List<DedupLinkEntity>? = null,
+        val dedupVetoes: List<DedupVetoEntity>? = null,
+        val merchantAliases: List<MerchantAliasEntity>? = null
     )
 
     sealed interface RestoreResult {
@@ -133,7 +145,10 @@ object BackupManager {
                 installments = db.installmentDao().getAll(),
                 fxRates = db.fxRateDao().getAll(),
                 reconLinks = db.reconDao().allLinks(),
-                reconVetoes = db.reconDao().allVetoes()
+                reconVetoes = db.reconDao().allVetoes(),
+                dedupLinks = db.dedupDao().allLinks(),
+                dedupVetoes = db.dedupDao().allVetoes(),
+                merchantAliases = db.dedupDao().allAliases()
             )
         }
         val json = gson.toJson(data)
@@ -239,6 +254,27 @@ object BackupManager {
                     parsed.reconVetoes.orEmpty()
                         .filter { it.expenseId in restoredExpIds }
                 )
+                // DEDUP-04a (v7): manual unions, pair vetoes and
+                // merchant aliases restore only when the expenses they
+                // reference survive in the file — dangling references
+                // are dropped like the recon ones above. A link whose
+                // absorbed expense somehow exists is rejected by the
+                // validator, never reaches here.
+                db.dedupDao().deleteAllLinks()
+                db.dedupDao().deleteAllVetoes()
+                db.dedupDao().deleteAllAliases()
+                db.dedupDao().insertAllLinks(
+                    parsed.dedupLinks.orEmpty()
+                        .filter { it.canonicalExpenseId in restoredExpIds }
+                )
+                db.dedupDao().insertAllVetoes(
+                    parsed.dedupVetoes.orEmpty()
+                        .filter {
+                            it.expenseIdA in restoredExpIds &&
+                                it.expenseIdB in restoredExpIds
+                        }
+                )
+                db.dedupDao().insertAllAliases(parsed.merchantAliases.orEmpty())
                 // Event identity survives the restore so a replayed
                 // notification of an already-captured transaction stays a
                 // replay. Only the expenseId correlation is dropped: ids
@@ -279,7 +315,11 @@ object BackupManager {
             listOfNotNull(
                 insts.maxOfOrNull { it.planId },
                 insts.mapNotNull { it.expenseId }.maxOrNull(),
-                exps.mapNotNull { it.installmentPlanId }.maxOrNull()
+                exps.mapNotNull { it.installmentPlanId }.maxOrNull(),
+                // DEDUP-04a: dedup_links keep absorbed expense ids that
+                // a future unmerge must restore with their ORIGINAL id
+                // — a new expense can never be allowed to take one.
+                data.dedupLinks.orEmpty().maxOfOrNull { it.absorbedExpenseId }
             ).maxOrNull() ?: 0
         )
         raiseFloor(
@@ -293,6 +333,18 @@ object BackupManager {
         raiseFloor(
             "recon_vetoes",
             data.reconVetoes.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "dedup_links",
+            data.dedupLinks.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "dedup_vetoes",
+            data.dedupVetoes.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "merchant_aliases",
+            data.merchantAliases.orEmpty().maxOfOrNull { it.id } ?: 0
         )
     }
 

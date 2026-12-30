@@ -140,7 +140,7 @@ class MigrationTest {
         assertEquals(1, trips.size)
         assertEquals("Viaje Test", trips.first().name)
 
-        // The migration really ran: user_version is now 27 and new rows
+        // The migration really ran: user_version is now 28 and new rows
         // can carry the manual-override flag. The 21→22 step adds the
         // capture_events identity table; 22→23 adds the expenses
         // seenSources column; 23→24 adds chargeState/userEdited;
@@ -148,9 +148,10 @@ class MigrationTest {
         // type NULL → EXPENSE; 25→26 (CSV-01) adds the original
         // amount/currency context and the externalId provenance;
         // 26→27 (RECON-01a) adds expenses.issuerEvidence and the
-        // recon_links/recon_vetoes tables — none of them loses
-        // existing data.
-        assertEquals(27, migrated.openHelper.readableDatabase.version)
+        // recon_links/recon_vetoes tables; 27→28 (DEDUP-04a) adds
+        // dedup_links/dedup_vetoes/merchant_aliases — none of them
+        // loses existing data.
+        assertEquals(28, migrated.openHelper.readableDatabase.version)
         // FX-01 (24→25): type NULL legado se normaliza a EXPENSE y
         // fxDate se rellena desde el timestamp en la zona local —
         // la fila 2 del fixture v20 lleva ambos a NULL.

@@ -769,7 +769,7 @@ class ReconLinkTest {
     // ---------- 9. backup v6 round-trip ----------
 
     @Test
-    fun `backup v6 exports and restores links vetoes and issuerEvidence`() = runBlocking {
+    fun `backup v7 exports and restores links vetoes and issuerEvidence`() = runBlocking {
         val expId = notifExpense(issuer = "traderepublic")
         TrCsvImport.commit(
             db, listOf(
@@ -784,7 +784,7 @@ class ReconLinkTest {
         )
 
         val json = (BackupManager.export(db) as BackupManager.ExportResult.Success).json
-        assertTrue(json.contains("\"version\":6"))
+        assertTrue(json.contains("\"version\":7"))
         assertTrue(json.contains("reconLinks"))
         assertTrue(json.contains("reconVetoes"))
 

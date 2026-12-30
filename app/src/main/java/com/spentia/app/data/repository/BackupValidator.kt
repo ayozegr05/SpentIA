@@ -7,11 +7,14 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.ChargeState
+import com.spentia.app.data.local.entity.DedupLinkEntity
+import com.spentia.app.data.local.entity.DedupVetoEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.InstallmentStatus
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
@@ -88,6 +91,14 @@ object BackupValidator {
             ?: return Result.Invalid("missing or invalid reconLinks array")
         val reconVetoes = table(obj, "reconVetoes", required = version >= 6)
             ?: return Result.Invalid("missing or invalid reconVetoes array")
+        // v7 (DEDUP-04a): manual unions, pair vetoes, merchant aliases.
+        val dedupLinks = table(obj, "dedupLinks", required = version >= 7)
+            ?: return Result.Invalid("missing or invalid dedupLinks array")
+        val dedupVetoes = table(obj, "dedupVetoes", required = version >= 7)
+            ?: return Result.Invalid("missing or invalid dedupVetoes array")
+        val merchantAliases = table(
+            obj, "merchantAliases", required = version >= 7
+        ) ?: return Result.Invalid("missing or invalid merchantAliases array")
 
         return runCatching {
             val cats = parseElements(categories, ::category)
@@ -98,8 +109,12 @@ object BackupValidator {
             val rates = parseElements(fxRates, ::fxRate)
             val links = parseElements(reconLinks, ::reconLink)
             val vetoes = parseElements(reconVetoes, ::reconVeto)
+            val dLinks = parseElements(dedupLinks, ::dedupLink)
+            val dVetoes = parseElements(dedupVetoes, ::dedupVeto)
+            val aliases = parseElements(merchantAliases, ::merchantAlias)
             checkSemantics(cats, rls, exps, trps, insts, rates, version)
             checkReconSemantics(links, vetoes)
+            checkDedupSemantics(dLinks, dVetoes, aliases, exps)
             Result.Ok(
                 BackupManager.BackupData(
                     version = version,
@@ -110,7 +125,10 @@ object BackupValidator {
                     installments = insts,
                     fxRates = rates,
                     reconLinks = links,
-                    reconVetoes = vetoes
+                    reconVetoes = vetoes,
+                    dedupLinks = dLinks,
+                    dedupVetoes = dVetoes,
+                    merchantAliases = aliases
                 )
             )
         }.getOrElse { e ->
@@ -244,6 +262,30 @@ object BackupValidator {
         return gson.fromJson(o, ReconVetoEntity::class.java)
     }
 
+    /** DEDUP-04a: a manual union row — strict shape; the JSON snapshot
+     *  fields are opaque strings (validated on use). */
+    private fun dedupLink(o: JsonObject): DedupLinkEntity {
+        o.reqNum("id"); o.reqNum("canonicalExpenseId")
+        o.reqNum("absorbedExpenseId"); o.reqStr("absorbedSnapshot")
+        o.optStr("fieldsAdded"); o.optStr("sourcesAdded")
+        o.optStr("absorbedEventRefs"); o.optStr("reassignedVetoIds")
+        o.reqStr("matchTier"); o.reqNum("linkedAt")
+        return gson.fromJson(o, DedupLinkEntity::class.java)
+    }
+
+    private fun dedupVeto(o: JsonObject): DedupVetoEntity {
+        o.reqNum("id"); o.reqNum("expenseIdA"); o.reqNum("expenseIdB")
+        o.reqNum("createdAt")
+        return gson.fromJson(o, DedupVetoEntity::class.java)
+    }
+
+    private fun merchantAlias(o: JsonObject): MerchantAliasEntity {
+        o.reqNum("id"); o.reqStr("identityA"); o.reqStr("pkgA")
+        o.reqStr("identityB"); o.reqStr("pkgB")
+        o.optStr("labelA"); o.optStr("labelB"); o.reqNum("createdAt")
+        return gson.fromJson(o, MerchantAliasEntity::class.java)
+    }
+
     /**
      * Link/veto invariants: UNIQUE(transactionId) and UNIQUE(expenseId)
      * on links, UNIQUE(transactionId, expenseId) on vetoes. A dangling
@@ -280,6 +322,135 @@ object BackupValidator {
                 fail("recon vetoes contain duplicate pair")
             }
         }
+    }
+
+    /**
+     * DEDUP-04a invariants: UNIQUE(absorbedExpenseId) on links,
+     * UNIQUE(expenseIdA, expenseIdB) on pair vetoes (normalized
+     * A < B), UNIQUE endpoint pair on aliases. A dangling
+     * canonicalExpenseId is tolerated — the restore drops it — but
+     * an absorbed expense still present in `expenses` is incoherent
+     * (the union deleted it) and fails the whole file.
+     */
+    private fun checkDedupSemantics(
+        links: List<DedupLinkEntity>,
+        vetoes: List<DedupVetoEntity>,
+        aliases: List<MerchantAliasEntity>,
+        exps: List<ExpenseEntity>
+    ) {
+        val expIds = exps.map { it.id }.toSet()
+        uniqueIds("dedup links", links.map { it.id })
+        uniqueIds("dedup vetoes", vetoes.map { it.id })
+        uniqueIds("merchant aliases", aliases.map { it.id })
+        val absorbed = mutableSetOf<Long>()
+        links.forEach { l ->
+            checkRefBound("dedup link ${l.id} canonicalExpenseId", l.canonicalExpenseId)
+            checkRefBound("dedup link ${l.id} absorbedExpenseId", l.absorbedExpenseId)
+            if (l.canonicalExpenseId == l.absorbedExpenseId) {
+                fail("dedup link ${l.id} absorbs its own canonical expense")
+            }
+            if (l.absorbedSnapshot.isBlank()) {
+                fail("dedup link ${l.id} has blank absorbedSnapshot")
+            }
+            if (l.matchTier.isBlank()) {
+                fail("dedup link ${l.id} has blank matchTier")
+            }
+            if (l.absorbedExpenseId in expIds) {
+                fail(
+                    "dedup link ${l.id} absorbed expense " +
+                        "${l.absorbedExpenseId} is still present"
+                )
+            }
+            l.absorbedEventRefs?.let { checkEventRefs(l.id, it) }
+            if (!absorbed.add(l.absorbedExpenseId)) {
+                fail("dedup links contain duplicate absorbedExpenseId")
+            }
+        }
+        val pairs = mutableSetOf<Pair<Long, Long>>()
+        vetoes.forEach { v ->
+            checkRefBound("dedup veto ${v.id} expenseIdA", v.expenseIdA)
+            checkRefBound("dedup veto ${v.id} expenseIdB", v.expenseIdB)
+            if (v.expenseIdA >= v.expenseIdB) {
+                fail("dedup veto ${v.id} is not normalized (A < B)")
+            }
+            if (!pairs.add(v.expenseIdA to v.expenseIdB)) {
+                fail("dedup vetoes contain duplicate pair")
+            }
+        }
+        val aliasPairs = mutableSetOf<List<String>>()
+        aliases.forEach { a ->
+            if (a.identityA.isBlank() || a.identityB.isBlank() ||
+                a.pkgA.isBlank() || a.pkgB.isBlank()
+            ) {
+                fail("merchant alias ${a.id} has a blank endpoint")
+            }
+            if (a.identityA > a.identityB ||
+                (a.identityA == a.identityB && a.pkgA > a.pkgB)
+            ) {
+                fail("merchant alias ${a.id} endpoints are not normalized")
+            }
+            if (a.identityA == a.identityB && a.pkgA == a.pkgB) {
+                fail("merchant alias ${a.id} has identical endpoints")
+            }
+            if (!aliasPairs.add(
+                    listOf(a.identityA, a.pkgA, a.identityB, a.pkgB)
+                )
+            ) {
+                fail("merchant aliases contain duplicate endpoint pair")
+            }
+        }
+    }
+
+    /**
+     * absorbedEventRefs carries event IDENTITIES — {pkg, sbnKey,
+     * postTime} — never local row ids (meaningless across restores
+     * and devices). Shape-checked here so a malformed file can never
+     * smuggle references the engine would mis-resolve.
+     */
+    private fun checkEventRefs(linkId: Long, json: String) {
+        val el = runCatching { JsonParser.parseString(json) }
+            .getOrNull() ?: fail("dedup link $linkId has unparseable absorbedEventRefs")
+        if (!el.isJsonArray) {
+            fail("dedup link $linkId absorbedEventRefs is not an array")
+        }
+        el.asJsonArray.forEach { r ->
+            if (!r.isJsonObject) fail("dedup link $linkId has non-object event ref")
+            val o = r.asJsonObject
+            // pkg: a real JSON string, never a coerced number/boolean.
+            val pkgEl = o.get("pkg")?.takeIf {
+                it.isJsonPrimitive && it.asJsonPrimitive.isString
+            } ?: fail("dedup link $linkId event ref lacks string pkg")
+            if (pkgEl.asString.isBlank()) {
+                fail("dedup link $linkId event ref has blank pkg")
+            }
+            // sbnKey: the key must be present — a string, or the
+            // explicit JSON null (an absent key is ambiguous, never
+            // equivalent to a recorded null-key delivery).
+            val sbn = o.get("sbnKey")
+                ?: fail("dedup link $linkId event ref lacks sbnKey")
+            if (!sbn.isJsonNull &&
+                !(sbn.isJsonPrimitive && sbn.asJsonPrimitive.isString)
+            ) {
+                fail("dedup link $linkId event ref sbnKey is not a string or null")
+            }
+            reqLongField(linkId, o, "postTime")
+            reqLongField(linkId, o, "contentHash")
+        }
+    }
+
+    /** An identity timestamp/hash must be an integral value that fits
+     *  Long — decimals or out-of-range magnitudes are malformed, never
+     *  truncatable (Gson's lazy parse would silently coerce them). */
+    private fun reqLongField(linkId: Long, o: JsonObject, name: String) {
+        val el = o.get(name)
+            ?: fail("dedup link $linkId event ref lacks $name")
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isNumber) {
+            fail("dedup link $linkId event ref $name is not a number")
+        }
+        runCatching { el.asBigDecimal.longValueExact() }
+            .getOrElse {
+                fail("dedup link $linkId event ref $name is not a Long")
+            }
     }
 
     private fun trip(o: JsonObject): TripEntity {
