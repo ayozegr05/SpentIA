@@ -69,7 +69,7 @@ import java.time.ZoneId
  */
 object PaymentCapture {
 
-    private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
+    internal const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
     internal const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
     internal const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
@@ -1004,13 +1004,41 @@ object PaymentCapture {
      * Republic Visa Card" (Wallet) vs cargo de Trade Republic. Sin
      * evidencia en alguna parte no hay match — el movimiento se conserva.
      */
+    /**
+     * Procedencia institucional del emisor (DEDUP-04b, auditoría):
+     * el paquete bancario ES la institución; el texto solo acredita
+     * mediante su contexto de tarjeta — la cláusula tras el ÚLTIMO
+     * "con", donde debe nombrarse exactamente un emisor. Un nombre
+     * de comercio antes de la cláusula ("TRADE REPUBLIC STORE … con
+     * BBVA Visa Card" → BBVA) o texto editado manualmente NUNCA
+     * acreditan un emisor.
+     */
+    internal fun institutionalIssuer(pkg: String, content: String?): String? =
+        issuerOfPackage(pkg) ?: issuerInCardContext(content)
+
+    internal fun institutionalIssuer(e: ExpenseEntity): String? =
+        issuerOfPackage(e.sourcePackage) ?: e.issuerEvidence
+            ?: e.rawText?.takeIf { !e.userEdited }
+                ?.let { issuerInCardContext(it) }
+
+    /** Emisor nombrado en la cláusula tras el último "con" del texto;
+     *  exige una única denominación reconocible. Sin "con" no hay
+     *  contexto de tarjeta — el comercio no acredita. */
+    private fun issuerInCardContext(content: String?): String? {
+        val tail = content?.split(
+            Regex("""\bcon\b""", RegexOption.IGNORE_CASE)
+        )?.lastOrNull() ?: return null
+        if (tail == content) return null
+        return issuersIn(tail).singleOrNull()
+    }
+
     internal fun issuerMatch(
         packageName: String,
         content: String,
         existing: ExpenseEntity
     ): Boolean {
-        val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
-        val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
+        val newIssuer = institutionalIssuer(packageName, content)
+        val oldIssuer = institutionalIssuer(existing)
         return newIssuer != null && newIssuer == oldIssuer
     }
 
@@ -1115,8 +1143,8 @@ object PaymentCapture {
         content: String,
         existing: ExpenseEntity
     ): Boolean {
-        val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
-        val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
+        val newIssuer = institutionalIssuer(packageName, content)
+        val oldIssuer = institutionalIssuer(existing)
         return newIssuer != null && oldIssuer != null && newIssuer != oldIssuer
     }
 

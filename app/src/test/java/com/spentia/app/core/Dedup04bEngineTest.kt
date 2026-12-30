@@ -6,6 +6,7 @@ import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CaptureOutcome
 import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.DedupVetoClaim
 import com.spentia.app.data.local.entity.DedupVetoEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
@@ -768,4 +769,260 @@ class Dedup04bEngineTest {
     fun `unmerge unknown link reports NotFound`() = runBlocking {
         assertTrue(DedupMerge.unmerge(db, 999) is DedupMerge.Result.NotFound)
     }
+
+    // ---------- auditoría: escrituras sobre enlaces obsoletos ----------
+
+    @Test
+    fun `field and claim transfers to the same heir never clobber`() =
+        runBlocking {
+            // A←B, A←C — campo compartido Y vetos compartidos en dos
+            // txid: al deshacer B, la unión de C hereda la entrada de
+            // fieldsAdded Y las dos reclamaciones sin pisarse.
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense(cat = 5))
+            val c = db.expenseDao().insert(walletExpense(cat = 5, ts = t0 + 300_000))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-y", expenseId = b))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-y", expenseId = c))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c)
+
+            DedupMerge.unmerge(db, linkFor(b).id)
+            val linkC = db.dedupDao().linksForCanonical(a).single()
+            // La contribución del campo Y las dos reclamaciones
+            // repuntadas coexisten en el mismo enlace.
+            assertTrue(
+                PaymentCapture.parseFieldsAdded(Gson(), linkC.fieldsAdded)
+                    .containsKey("categoryId")
+            )
+            val claims = linkC.vetoClaims().filter { it.active }
+            assertEquals(2, claims.size)
+            assertTrue(
+                claims.all {
+                    it.mode == DedupVetoClaim.REPOINTED && it.vetoId != null
+                }
+            )
+            // Filas efectivas: (tx-x/tx-y → A) siguen sirviendo a C y
+            // B recuperó sus vetos originales.
+            assertNotNull(db.reconDao().vetoForPair("tx-x", a))
+            assertNotNull(db.reconDao().vetoForPair("tx-x", b))
+            assertNotNull(db.reconDao().vetoForPair("tx-y", b))
+            assertEquals(5L, db.expenseDao().getById(a)!!.categoryId)
+
+            DedupMerge.unmerge(db, linkC.id)
+            assertNotNull(db.reconDao().vetoForPair("tx-x", c))
+            assertNotNull(db.reconDao().vetoForPair("tx-y", c))
+            assertNull(db.expenseDao().getById(a)!!.categoryId)
+        }
+
+    @Test
+    fun `shared veto chains survive undo in reverse order`() =
+        runBlocking {
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense(cat = 5))
+            val c = db.expenseDao().insert(walletExpense(cat = 5, ts = t0 + 300_000))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c)
+
+            // Deshacer C primero (su reclamación era MERGED):
+            // recrea (tx-x→C); la fila (tx-x→A) sigue sirviendo a B.
+            DedupMerge.unmerge(db, linkFor(c).id)
+            assertNotNull(db.reconDao().vetoForPair("tx-x", a))
+            assertNotNull(db.reconDao().vetoForPair("tx-x", c))
+            assertEquals(5L, db.expenseDao().getById(a)!!.categoryId)
+            // Deshacer B: su reclamación REPOINTED devuelve la fila.
+            DedupMerge.unmerge(db, linkFor(b).id)
+            assertNotNull(db.reconDao().vetoForPair("tx-x", b))
+            assertNotNull(db.reconDao().vetoForPair("tx-x", c))
+            assertNull(db.expenseDao().getById(a)!!.categoryId)
+        }
+
+    // ---------- auditoría: revalidación intra-transacción ----------
+
+    @Test
+    fun `merge rejects pairs invalidated by edits after suggestion`() =
+        runBlocking {
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            assertTrue(DedupReview.suggest(db).isNotEmpty())
+
+            // Importe editado entre sugerencia y confirmación.
+            db.expenseDao().update(
+                db.expenseDao().getById(b)!!.copy(amountCents = 1500)
+            )
+            val r = DedupMerge.merge(db, a, b)
+            assertTrue(r is DedupMerge.Result.Conflicted)
+            // Nada se escribió: ambos movimientos intactos, sin link.
+            assertNotNull(db.expenseDao().getById(b))
+            assertTrue(db.dedupDao().allLinks().isEmpty())
+            assertEquals(
+                setOf(trPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+        }
+
+    @Test
+    fun `merge rejects stale window currency state and issuer`() =
+        runBlocking {
+            // Ventana: timestamps que se separan tras la sugerencia.
+            var a = db.expenseDao().insert(trExpense())
+            var b = db.expenseDao().insert(walletExpense())
+            db.expenseDao().update(
+                db.expenseDao().getById(b)!!
+                    .copy(timestamp = t0 + PaymentCapture.DEDUP_WINDOW_MS + 1)
+            )
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Conflicted)
+
+            // Divisa distinta.
+            db.expenseDao().deleteAll()
+            a = db.expenseDao().insert(trExpense())
+            b = db.expenseDao().insert(walletExpense().copy(currency = "USD"))
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Conflicted)
+
+            // Estado: RELEASED no se absorbe.
+            db.expenseDao().deleteAll()
+            a = db.expenseDao().insert(trExpense())
+            b = db.expenseDao().insert(
+                walletExpense().copy(chargeState = ChargeState.RELEASED)
+            )
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Conflicted)
+
+            // Emisor: evidencia Wallet validada distinta del banco.
+            db.expenseDao().deleteAll()
+            a = db.expenseDao().insert(trExpense())
+            b = db.expenseDao().insert(
+                walletExpense().copy(
+                    rawText = "HD GUIMAR II 14,99 € con BBVA Visa Card",
+                    issuerEvidence = "bbva"
+                )
+            )
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Conflicted)
+        }
+
+    // ---------- auditoría: procedencia institucional ----------
+
+    @Test
+    fun `merchant naming a bank never accredits that issuer`() =
+        runBlocking {
+            // TRADE REPUBLIC STORE pagado con tarjeta BBVA: el comercio
+            // nombra al banco, pero la cláusula validada dice BBVA.
+            val tr = db.expenseDao().insert(
+                trExpense(merchant = "TRADE REPUBLIC STORE")
+            )
+            val wBbva = db.expenseDao().insert(
+                walletExpense(merchant = "TRADE REPUBLIC STORE").copy(
+                    rawText = "TRADE REPUBLIC STORE 14,99 € con BBVA Visa Card",
+                    issuerEvidence = "bbva"
+                )
+            )
+            assertEquals(
+                "bbva",
+                PaymentCapture.institutionalIssuer(db.expenseDao().getById(wBbva)!!)
+            )
+            // Ni sugerencia ni merge — ni siquiera con alias que cubre
+            // la puerta de comercio.
+            assertTrue(DedupReview.suggest(db).isEmpty())
+            MerchantAliases.add(
+                db, "trade republic store", trPkg,
+                "trade republic store", walletPkg
+            )
+            assertTrue(DedupMerge.merge(db, tr, wBbva) is DedupMerge.Result.Conflicted)
+            assertTrue(DedupMerge.merge(db, wBbva, tr) is DedupMerge.Result.Conflicted)
+            // Y la ruta de corroboración del matcher tampoco acredita.
+            assertTrue(
+                !PaymentCapture.issuerMatch(
+                    walletPkg,
+                    "TRADE REPUBLIC STORE 14,99 € con BBVA Visa Card",
+                    db.expenseDao().getById(tr)!!
+                )
+            )
+        }
+
+    @Test
+    fun `validated wallet evidence still pairs with its bank`() =
+        runBlocking {
+            // Control positivo: la evidencia Wallet validada sigue
+            // acreditando al emisor correcto.
+            val tr = db.expenseDao().insert(trExpense())
+            val w = db.expenseDao().insert(walletExpense())
+            assertTrue(
+                PaymentCapture.issuerMatch(
+                    walletPkg,
+                    "HD GUIMAR II 14,99 € con Trade Republic Visa Card",
+                    db.expenseDao().getById(tr)!!
+                )
+            )
+            assertTrue(DedupMerge.merge(db, tr, w) is DedupMerge.Result.Merged)
+        }
+
+    // ---------- auditoría: sbnKey null explícito + repunte seguro ----------
+
+    @Test
+    fun `event ref serializes explicit null sbnKey through backup`() =
+        runBlocking {
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            db.captureEventDao().insert(eventFor(b, walletPkg, null, t0 + 1, 111))
+            DedupMerge.merge(db, a, b)
+            // El null viaja explícito — el validador lo exige.
+            val link = linkFor(b)
+            assertTrue(link.absorbedEventRefs!!.contains("\"sbnKey\":null"))
+            val json = (BackupManager.export(db) as
+                BackupManager.ExportResult.Success).json
+            val db2 = Room.inMemoryDatabaseBuilder(
+                RuntimeEnvironment.getApplication(),
+                SpentIADatabase::class.java
+            ).allowMainThreadQueries().build()
+            try {
+                val r = BackupManager.restore(db2, json)
+                assertTrue("restore: $r", r is BackupManager.RestoreResult.Success)
+                val u = DedupMerge.unmerge(db2, db2.dedupDao().linkForAbsorbed(b)!!.id)
+                assertTrue(u is DedupMerge.Result.Unmerged)
+            } finally {
+                db2.close()
+            }
+        }
+
+    @Test
+    fun `events only repoint while still attached to the canonical`() =
+        runBlocking {
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            val e = db.captureEventDao().insert(eventFor(b, walletPkg, "k1", t0 + 1, 111))
+            val other = db.expenseDao().insert(trExpense(merchant = "OTRO", ts = t0 + 5_000))
+            DedupMerge.merge(db, a, b)
+            // La correlación se movió fuera del canónico (p. ej. otra
+            // ruta de reasignación) — el repunte no la toca.
+            db.captureEventDao().repointTo(e, other)
+            DedupMerge.unmerge(db, linkFor(b).id)
+            assertEquals(other, db.captureEventDao().getAll().single { it.id == e }.expenseId)
+            assertTrue(db.captureEventDao().eventsForExpense(b).isEmpty())
+        }
+
+    // ---------- auditoría: seenSources tras cambio de sourcePackage ----------
+
+    @Test
+    fun `unmerge leaves no residual provenance when sourcePackage moved`() =
+        runBlocking {
+            // Canónico Wallet, absorbido TR (mejor rango): la unión
+            // mueve sourcePackage a TR y añade su fuente.
+            val a = db.expenseDao().insert(walletExpense())
+            val b = db.expenseDao().insert(trExpense())
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Merged)
+            assertEquals(trPkg, db.expenseDao().getById(a)!!.sourcePackage)
+            assertEquals(
+                setOf(walletPkg, trPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+            // Undo: sourcePackage vuelve a Wallet y la procedencia TR
+            // no queda residual.
+            DedupMerge.unmerge(db, linkFor(b).id)
+            val e = db.expenseDao().getById(a)!!
+            assertEquals(walletPkg, e.sourcePackage)
+            assertEquals(setOf(walletPkg), PaymentCapture.seenSourcesOf(e))
+            assertNotNull(db.expenseDao().getById(b))
+        }
 }

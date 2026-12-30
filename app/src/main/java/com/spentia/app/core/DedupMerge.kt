@@ -2,6 +2,7 @@ package com.spentia.app.core
 
 import androidx.room.withTransaction
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.DedupLinkEntity
@@ -64,6 +65,12 @@ object DedupMerge {
 
     private val gson = Gson()
 
+    /** Event refs and veto claims serialize nullable keys EXPLICITLY
+     *  (`"sbnKey":null`, `"vetoId":null`) — the backup validator
+     *  rejects a ref whose identity fields are absent, so the
+     *  default Gson would produce unrestorable rows. */
+    private val gsonNulls = GsonBuilder().serializeNulls().create()
+
     // ---------- merge ----------
 
     /**
@@ -122,6 +129,14 @@ object DedupMerge {
                         "es canónico de uniones vivas — deshazlas primero"
                     )
                 }
+                // Revalidación intra-tx (auditoría): una sugerencia
+                // puede quedar obsoleta entre su cálculo y la
+                // confirmación del usuario — TODAS las puertas del
+                // matcher se recomprueban sobre el estado persistido
+                // actual; nada se escribe si alguna falla.
+                revalidatePair(canon, absorbed)?.let {
+                    return@withTransaction Result.Conflicted(it)
+                }
 
                 val link = doMerge(db, canon, absorbed)
                 if (confirmAlias) confirmAliasFor(db, canon, absorbed)
@@ -129,6 +144,69 @@ object DedupMerge {
             }
         }
     }.getOrElse { Result.Failed(it.message ?: it.javaClass.simpleName) }
+
+    /**
+     * Matcher gates revalidated on the persisted rows inside the
+     * transaction — the same checks `DedupReview.suggest` applies
+     * (amount, currency, 24 h window, bank↔Wallet roles, issuer,
+     * state, provenance) so a stale suggestion or a direct call can
+     * never merge two movements that no longer qualify. Returns the
+     * rejection reason, or null when the pair still qualifies.
+     * `seenSources` overlap is NOT a validity gate here: canonicals
+     * legitimately accumulate sources across successive unions.
+     */
+    private fun revalidatePair(
+        canon: ExpenseEntity,
+        absorbed: ExpenseEntity
+    ): String? {
+        if (canon.amountCents != absorbed.amountCents) {
+            return "importes distintos"
+        }
+        if (canon.currency != absorbed.currency) {
+            return "divisas distintas"
+        }
+        if (kotlin.math.abs(canon.timestamp - absorbed.timestamp) >
+            PaymentCapture.DEDUP_WINDOW_MS
+        ) {
+            return "fuera de la ventana de deduplicación"
+        }
+        if (canon.chargeState == ChargeState.RELEASED ||
+            absorbed.chargeState == ChargeState.RELEASED
+        ) {
+            return "movimiento liquidado"
+        }
+        val rc = PaymentCapture.roleOf(canon.sourcePackage)
+        val ra = PaymentCapture.roleOf(absorbed.sourcePackage)
+        if (!PaymentCapture.mergeEligible(rc, ra)) {
+            return "roles de fuente no emparejables (solo banco↔Wallet)"
+        }
+        // Un banco no empareja con un movimiento que ya representa
+        // a OTRO banco (misma puerta que el matcher/sugerencias).
+        if (rc == PaymentCapture.Role.BANK &&
+            PaymentCapture.seenSourcesOf(absorbed).any {
+                PaymentCapture.roleOf(it) == PaymentCapture.Role.BANK &&
+                    it != canon.sourcePackage
+            }
+        ) {
+            return "el absorbido ya representa a otro banco"
+        }
+        if (ra == PaymentCapture.Role.BANK &&
+            PaymentCapture.seenSourcesOf(canon).any {
+                PaymentCapture.roleOf(it) == PaymentCapture.Role.BANK &&
+                    it != absorbed.sourcePackage
+            }
+        ) {
+            return "el canónico ya representa a otro banco"
+        }
+        // Emisor: procedencia institucional únicamente — paquete
+        // bancario o evidencia Wallet validada persistida.
+        val ic = PaymentCapture.institutionalIssuer(canon)
+        val ia = PaymentCapture.institutionalIssuer(absorbed)
+        if (ic == null || ia == null || ic != ia) {
+            return "emisor no corroborado"
+        }
+        return null
+    }
 
     /** The union's writes, shared by merge and nothing else: returns
      *  the new link id. Caller guarantees all guards passed. */
@@ -234,9 +312,9 @@ object DedupMerge {
                 sourcesAdded = sourcesAdded.takeIf { it.isNotEmpty() }
                     ?.joinToString(","),
                 absorbedEventRefs = refs.takeIf { it.isNotEmpty() }
-                    ?.let { gson.toJson(it) },
+                    ?.let { gsonNulls.toJson(it) },
                 reassignedVetoIds = claims.takeIf { it.isNotEmpty() }
-                    ?.let { gson.toJson(it) },
+                    ?.let { gsonNulls.toJson(it) },
                 matchTier = "MANUAL"
             )
         )
@@ -429,27 +507,11 @@ object DedupMerge {
         val conflicts = mutableListOf<String>()
         var e = canon
 
-        val addedSources = link.sourcesAdded?.split(",")
-            ?.filter { it.isNotBlank() } ?: emptyList()
-        if (addedSources.isNotEmpty()) {
-            val neededElsewhere = otherLive.flatMap { l ->
-                val snap = snapshotOf(l)
-                (snap?.let { PaymentCapture.seenSourcesOf(it) }?.toList()
-                    ?: emptyList()) +
-                    (l.sourcesAdded?.split(",") ?: emptyList())
-            }.toSet()
-            val remove = addedSources.filter {
-                it != e.sourcePackage && it !in neededElsewhere
-            }
-            if (remove.isNotEmpty()) {
-                val keep = PaymentCapture.seenSourcesOf(e) - remove.toSet()
-                e = e.copy(
-                    seenSources = (if (keep.isEmpty()) setOf(e.sourcePackage)
-                    else keep).sorted().joinToString(",")
-                )
-            }
-        }
-
+        // Los campos se revierten ANTES que las fuentes: la
+        // procedencia residual se evalúa contra el sourcePackage
+        // ya restablecido — si esta unión movió sourcePackage al
+        // paquete absorbido, ese paquete deja de ser el origen del
+        // canónico y no puede quedar residual en seenSources.
         val fields = PaymentCapture.parseFieldsAdded(gson, link.fieldsAdded)
         fields.forEach { (field, fa) ->
             val actual = fieldOf(e, field)
@@ -491,6 +553,29 @@ object DedupMerge {
                         fresh.copy(fieldsAdded = gson.toJson(lf))
                     )
                 }
+            }
+        }
+        val addedSources = link.sourcesAdded?.split(",")
+            ?.filter { it.isNotBlank() } ?: emptyList()
+        if (addedSources.isNotEmpty()) {
+            val neededElsewhere = otherLive.flatMap { l ->
+                val snap = snapshotOf(l)
+                (snap?.let { PaymentCapture.seenSourcesOf(it) }?.toList()
+                    ?: emptyList()) +
+                    (l.sourcesAdded?.split(",") ?: emptyList())
+            }.toSet()
+            // `e.sourcePackage` ya refleja la reversión de campos —
+            // una fuente residual del paquete absorbido solo se
+            // conserva si otra unión viva aún la necesita.
+            val remove = addedSources.filter {
+                it != e.sourcePackage && it !in neededElsewhere
+            }
+            if (remove.isNotEmpty()) {
+                val keep = PaymentCapture.seenSourcesOf(e) - remove.toSet()
+                e = e.copy(
+                    seenSources = (if (keep.isEmpty()) setOf(e.sourcePackage)
+                    else keep).sorted().joinToString(",")
+                )
             }
         }
         return e to conflicts
@@ -540,7 +625,10 @@ object DedupMerge {
         link.eventRefs().forEach { ref ->
             val hits = db.captureEventDao()
                 .candidatesFor(ref.pkg, ref.sbnKey)
-                .filter { ref.matches(it) }
+                .filter {
+                    ref.matches(it) &&
+                        it.expenseId == link.canonicalExpenseId
+                }
             if (hits.size == 1) {
                 db.captureEventDao().repointTo(hits.single().id, absorbedId)
             }
@@ -574,7 +662,11 @@ object DedupMerge {
             val owned = claim.mode == DedupVetoClaim.REPOINTED &&
                 pairRow != null && pairRow.id == claim.vetoId
             if (owned) {
+                // Heredero sobre estado FRESCO: una resolución previa
+                // de esta misma pasada pudo haber actualizado el
+                // enlace (fieldsAdded transferidas, otra reclamación).
                 val heir = otherLive
+                    .mapNotNull { db.dedupDao().linkById(it.id) }
                     .filter { l ->
                         l.vetoClaims().any {
                             it.active && it.txid == claim.txid
@@ -585,7 +677,7 @@ object DedupMerge {
                     // La fila permanece en el canónico sirviendo a la
                     // unión viva más antigua; el absorbido recupera
                     // su propia fila del veto.
-                    transferClaim(db, heir, claim.txid, pairRow!!.id)
+                    transferClaim(db, heir.id, claim.txid, pairRow!!.id)
                     insertVetoIfAbsent(db, claim, absorbedId)
                 } else if (
                     db.reconDao().vetoForPair(claim.txid, absorbedId) != null
@@ -618,20 +710,24 @@ object DedupMerge {
     }
 
     /** Ownership transfer: the heir union's claim for `txid` becomes
-     *  REPOINTED owning `vetoId` — the surviving row keeps serving it. */
+     *  REPOINTED owning `vetoId` — the surviving row keeps serving
+     *  it. The link is re-read inside the transaction: earlier field
+     *  transfers or claim resolutions of this same unmerge may have
+     *  written it — a stale entity would clobber their changes. */
     private suspend fun transferClaim(
         db: SpentIADatabase,
-        heir: DedupLinkEntity,
+        heirId: Long,
         txid: String,
         vetoId: Long
     ) {
+        val heir = db.dedupDao().linkById(heirId) ?: return
         val claims = heir.vetoClaims().map {
             if (it.txid == txid && it.active) it.copy(
                 mode = DedupVetoClaim.REPOINTED, vetoId = vetoId
             ) else it
         }
         db.dedupDao().updateLink(
-            heir.copy(reassignedVetoIds = gson.toJson(claims))
+            heir.copy(reassignedVetoIds = gsonNulls.toJson(claims))
         )
     }
 

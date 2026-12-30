@@ -134,14 +134,13 @@ object DedupReview {
     )
 
     /** Emisor acreditado coincidente entre dos gastos persistidos —
-     *  la misma evidencia del matcher (texto, paquete) más la
-     *  acreditación persistida `issuerEvidence` como respaldo. */
+     *  procedencia institucional únicamente: el paquete bancario es
+     *  la institución y Wallet aporta su evidencia validada
+     *  persistida. Un comercio llamado "Trade Republic" o texto
+     *  manual jamás acreditan un emisor. */
     private fun issuerMatched(a: ExpenseEntity, b: ExpenseEntity): Boolean {
-        fun issuer(e: ExpenseEntity) = PaymentCapture.issuerOf(e.rawText)
-            ?: PaymentCapture.issuerOfPackage(e.sourcePackage)
-            ?: e.issuerEvidence
-        val ia = issuer(a)
-        val ib = issuer(b)
+        val ia = PaymentCapture.institutionalIssuer(a)
+        val ib = PaymentCapture.institutionalIssuer(b)
         return ia != null && ia == ib
     }
 
