@@ -315,7 +315,11 @@ object BackupManager {
             listOfNotNull(
                 insts.maxOfOrNull { it.planId },
                 insts.mapNotNull { it.expenseId }.maxOrNull(),
-                exps.mapNotNull { it.installmentPlanId }.maxOrNull()
+                exps.mapNotNull { it.installmentPlanId }.maxOrNull(),
+                // DEDUP-04a: dedup_links keep absorbed expense ids that
+                // a future unmerge must restore with their ORIGINAL id
+                // — a new expense can never be allowed to take one.
+                data.dedupLinks.orEmpty().maxOfOrNull { it.absorbedExpenseId }
             ).maxOrNull() ?: 0
         )
         raiseFloor(

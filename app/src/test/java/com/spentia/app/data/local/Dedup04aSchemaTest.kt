@@ -299,7 +299,9 @@ class Dedup04aSchemaTest {
                 canonicalExpenseId = 1, absorbedExpenseId = 50,
                 absorbedSnapshot = "{\"id\":50}", matchTier = "MANUAL",
                 fieldsAdded = "{\"categoryId\":{\"prev\":null,\"new\":1}}",
-                sourcesAdded = "com.wallet", absorbedEventIds = "[7,8]"
+                sourcesAdded = "com.wallet", absorbedEventRefs =
+                        "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
+                            "\"postTime\":1700000120000}]"
             ).withVetoClaims()
             db.dedupDao().insertLink(link)
             db.dedupDao().insertVeto(
@@ -332,7 +334,7 @@ class Dedup04aSchemaTest {
                 assertEquals(1, links.size)
                 assertEquals(link.reassignedVetoIds, links[0].reassignedVetoIds)
                 assertEquals(link.fieldsAdded, links[0].fieldsAdded)
-                assertEquals(link.absorbedEventIds, links[0].absorbedEventIds)
+                assertEquals(link.absorbedEventRefs, links[0].absorbedEventRefs)
                 assertEquals(1, db2.dedupDao().allVetoes().size)
                 assertEquals(1, db2.dedupDao().allAliases().size)
             } finally {
@@ -518,6 +520,110 @@ class Dedup04aSchemaTest {
                 assertTrue("REPOINTED" in claims)
                 assertTrue("MERGED" in claims)
                 assertTrue("\"active\":false" in claims)
+            } finally {
+                db2.close()
+            }
+        }
+
+    @Test
+    fun `restore reserves absorbed ids so new expenses never collide`() =
+        runBlocking {
+            // The absorbed id (500) far exceeds every restored expense —
+            // raiseIdFloors must reserve it in the expenses id space so
+            // the next auto-generated expense can never take the id a
+            // future unmerge restores.
+            db.dedupDao().insertLink(
+                DedupLinkEntity(
+                    canonicalExpenseId = 1, absorbedExpenseId = 500,
+                    absorbedSnapshot = "{}", matchTier = "MANUAL"
+                )
+            )
+            val json = (BackupManager.export(db) as
+                BackupManager.ExportResult.Success).json
+            val db2 = Room.inMemoryDatabaseBuilder(
+                RuntimeEnvironment.getApplication(),
+                SpentIADatabase::class.java
+            ).allowMainThreadQueries().build()
+            try {
+                assertEquals(
+                    BackupManager.RestoreResult.Success,
+                    BackupManager.restore(db2, json)
+                )
+                val newId = db2.expenseDao().insert(
+                    ExpenseEntity(
+                        amountCents = 100, currency = "EUR",
+                        merchant = "N", categoryId = 1,
+                        sourcePackage = "test", rawText = null,
+                        timestamp = 1_700_000_000_000L
+                    )
+                )
+                assertTrue(newId > 500)
+            } finally {
+                db2.close()
+            }
+        }
+
+    @Test
+    fun `event refs are identities not local row ids`() = runBlocking {
+        // A file carrying bare row ids instead of identity objects is
+        // malformed: ids of a pruned, non-exported table can never
+        // survive a restore — never resolve them.
+        val json = (BackupManager.export(db) as
+            BackupManager.ExportResult.Success).json
+        val obj = JsonParser.parseString(json).asJsonObject
+        obj.getAsJsonArray("dedupLinks").add(
+            com.google.gson.JsonObject().apply {
+                addProperty("id", 1L)
+                addProperty("canonicalExpenseId", 1L)
+                addProperty("absorbedExpenseId", 50L)
+                addProperty("absorbedSnapshot", "{}")
+                addProperty("absorbedEventRefs", "[7, 8]") // bare ids!
+                addProperty("matchTier", "MANUAL")
+                addProperty("linkedAt", 1L)
+            }
+        )
+        assertTrue(
+            BackupManager.restore(db, obj.toString()) is
+                BackupManager.RestoreResult.Invalid
+        )
+    }
+
+    @Test
+    fun `event ref identities survive restore on a clean database`() =
+        runBlocking {
+            // The link's event refs are identity triples the engine
+            // will resolve at unmerge — they travel verbatim even when
+            // the local capture_events are absent (fresh install) or
+            // hold different rows under the same ids.
+            db.dedupDao().insertLink(
+                DedupLinkEntity(
+                    canonicalExpenseId = 1, absorbedExpenseId = 50,
+                    absorbedSnapshot = "{}", matchTier = "MANUAL",
+                    absorbedEventRefs =
+                        "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
+                            "\"postTime\":1700000120000}," +
+                            "{\"pkg\":\"com.traderepublic\",\"sbnKey\":null," +
+                            "\"postTime\":1700000180000}]"
+                )
+            )
+            val json = (BackupManager.export(db) as
+                BackupManager.ExportResult.Success).json
+            // Fresh install: a db whose capture_events hold DIFFERENT
+            // notifications under ids 7/8 — the refs must still travel
+            // verbatim and never point at these unrelated rows.
+            val db2 = Room.inMemoryDatabaseBuilder(
+                RuntimeEnvironment.getApplication(),
+                SpentIADatabase::class.java
+            ).allowMainThreadQueries().build()
+            try {
+                assertEquals(
+                    BackupManager.RestoreResult.Success,
+                    BackupManager.restore(db2, json)
+                )
+                val refs = db2.dedupDao().allLinks().single()
+                    .absorbedEventRefs!!
+                assertTrue("0|w|7" in refs)
+                assertTrue("1700000180000" in refs)
             } finally {
                 db2.close()
             }

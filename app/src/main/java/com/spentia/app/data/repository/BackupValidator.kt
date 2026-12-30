@@ -268,7 +268,7 @@ object BackupValidator {
         o.reqNum("id"); o.reqNum("canonicalExpenseId")
         o.reqNum("absorbedExpenseId"); o.reqStr("absorbedSnapshot")
         o.optStr("fieldsAdded"); o.optStr("sourcesAdded")
-        o.optStr("absorbedEventIds"); o.optStr("reassignedVetoIds")
+        o.optStr("absorbedEventRefs"); o.optStr("reassignedVetoIds")
         o.reqStr("matchTier"); o.reqNum("linkedAt")
         return gson.fromJson(o, DedupLinkEntity::class.java)
     }
@@ -359,6 +359,7 @@ object BackupValidator {
                         "${l.absorbedExpenseId} is still present"
                 )
             }
+            l.absorbedEventRefs?.let { checkEventRefs(l.id, it) }
             if (!absorbed.add(l.absorbedExpenseId)) {
                 fail("dedup links contain duplicate absorbedExpenseId")
             }
@@ -396,6 +397,37 @@ object BackupValidator {
                 )
             ) {
                 fail("merchant aliases contain duplicate endpoint pair")
+            }
+        }
+    }
+
+    /**
+     * absorbedEventRefs carries event IDENTITIES — {pkg, sbnKey,
+     * postTime} — never local row ids (meaningless across restores
+     * and devices). Shape-checked here so a malformed file can never
+     * smuggle references the engine would mis-resolve.
+     */
+    private fun checkEventRefs(linkId: Long, json: String) {
+        val el = runCatching { JsonParser.parseString(json) }
+            .getOrNull() ?: fail("dedup link $linkId has unparseable absorbedEventRefs")
+        if (!el.isJsonArray) {
+            fail("dedup link $linkId absorbedEventRefs is not an array")
+        }
+        el.asJsonArray.forEach { r ->
+            if (!r.isJsonObject) fail("dedup link $linkId has non-object event ref")
+            val o = r.asJsonObject
+            val pkg = o.get("pkg")?.takeIf { it.isJsonPrimitive }
+                ?.asString ?: fail("dedup link $linkId event ref lacks pkg")
+            if (pkg.isBlank()) fail("dedup link $linkId event ref has blank pkg")
+            o.get("sbnKey")?.let {
+                if (!it.isJsonNull && !it.isJsonPrimitive) {
+                    fail("dedup link $linkId event ref has non-string sbnKey")
+                }
+            }
+            val postTime = o.get("postTime")
+                ?: fail("dedup link $linkId event ref lacks postTime")
+            if (!postTime.isJsonPrimitive || !postTime.asJsonPrimitive.isNumber) {
+                fail("dedup link $linkId event ref postTime is not a number")
             }
         }
     }

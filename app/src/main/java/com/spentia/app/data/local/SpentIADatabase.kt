@@ -452,7 +452,7 @@ abstract class SpentIADatabase : RoomDatabase() {
                         "absorbedExpenseId INTEGER NOT NULL, " +
                         "absorbedSnapshot TEXT NOT NULL, " +
                         "fieldsAdded TEXT, sourcesAdded TEXT, " +
-                        "absorbedEventIds TEXT, reassignedVetoIds TEXT, " +
+                        "absorbedEventRefs TEXT, reassignedVetoIds TEXT, " +
                         "matchTier TEXT NOT NULL, linkedAt INTEGER NOT NULL)"
                 )
                 db.execSQL(

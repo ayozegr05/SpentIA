@@ -41,9 +41,15 @@ data class DedupLinkEntity(
     val fieldsAdded: String? = null,
     /** CSV list of source packages this union added to seenSources. */
     val sourcesAdded: String? = null,
-    /** JSON list of capture_event ids re-pointed absorbed→canonical;
-     *  unmerge re-points them back to the restored expense. */
-    val absorbedEventIds: String? = null,
+    /** JSON list of captured-event IDENTITIES {pkg, sbnKey, postTime}
+     *  re-pointed absorbed→canonical; unmerge re-points them back to
+     *  the restored expense. Identity triples — never row ids: local
+     *  capture_event ids are meaningless after a backup restore on
+     *  this or another device (events are not exported) and reusing
+     *  them could corrupt an unrelated local event. If no event with
+     *  the recorded identity exists at unmerge time (pruned, or a
+     *  fresh install), the re-point is skipped — never fabricated. */
+    val absorbedEventRefs: String? = null,
     /** JSON list of veto claims {txid, origExpenseId, createdAt,
      *  vetoId, mode, active} — the full provenance of recon_vetoes
      *  re-assigned absorbed→canonical (design §8.2a). */
