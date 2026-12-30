@@ -279,10 +279,47 @@ private fun fmtCents(cents: Long, currency: String): String =
 private fun fmtTime(ts: Long): String =
     SimpleDateFormat("d MMM, HH:mm", Locale("es", "ES")).format(Date(ts))
 
-private fun pkgLabel(pkg: String): String = when {
-    pkg == com.spentia.app.core.PaymentCapture.WALLET_PKG -> "Wallet"
-    else -> pkg.substringAfterLast('.')
+/** Display names keyed by the issuer slug the engine already maps
+ *  from known bank packages — a new bank added to
+ *  `issuerOfPackage` without an entry here falls back to the full
+ *  package name, which stays identifiable. */
+private val BANK_DISPLAY_NAMES = mapOf(
+    "traderepublic" to "Trade Republic",
+    "revolut" to "Revolut",
+    "n26" to "N26",
+    "openbank" to "Openbank",
+    "caixa" to "CaixaBank",
+    "bbva" to "BBVA",
+    "santander" to "Santander",
+    "ing" to "ING",
+    "wise" to "Wise",
+    "vivid" to "Vivid",
+    "bnext" to "Bnext"
+)
+
+/** Readable source name. Known sources get their name; an unknown
+ *  package shows its full id — never a generic last segment like
+ *  "app" or "mobile". */
+internal fun pkgLabel(pkg: String): String = when (pkg) {
+    com.spentia.app.core.PaymentCapture.WALLET_PKG -> "Wallet"
+    com.spentia.app.core.PaymentCapture.PAYPAL_PKG -> "PayPal"
+    com.spentia.app.core.PaymentCapture.GMAIL_PKG -> "Gmail"
+    com.spentia.app.core.TrCsvImport.SOURCE_PACKAGE ->
+        "Extracto Trade Republic"
+    else -> BANK_DISPLAY_NAMES[
+        com.spentia.app.core.PaymentCapture.issuerOfPackage(pkg)
+    ] ?: pkg
 }
+
+/** Side label derived from the movement's OWN source — never from
+ *  its position (canonical vs absorbed). */
+internal fun sideLabel(pkg: String): String =
+    when (com.spentia.app.core.PaymentCapture.roleOf(pkg)) {
+        com.spentia.app.core.PaymentCapture.Role.BANK -> "Banco"
+        com.spentia.app.core.PaymentCapture.Role.WALLET -> "Tarjeta"
+        com.spentia.app.core.PaymentCapture.Role.PAYPAL -> "PayPal"
+        com.spentia.app.core.PaymentCapture.Role.GMAIL -> "Gmail"
+    }
 
 @Composable
 private fun SuggestionCard(
@@ -303,8 +340,10 @@ private fun SuggestionCard(
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
-                "${pkgLabel(s.suggestion.canonicalPackage)} · banco ⇄ " +
-                    "${pkgLabel(s.suggestion.absorbedPackage)} · tarjeta" +
+                "${pkgLabel(s.suggestion.canonicalPackage)} · " +
+                    "${sideLabel(s.canonical.sourcePackage)} ⇄ " +
+                    "${pkgLabel(s.suggestion.absorbedPackage)} · " +
+                    sideLabel(s.absorbed.sourcePackage) +
                     if (s.suggestion.aliasBacked) " · alias confirmado" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -333,7 +372,9 @@ private fun UnionCard(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    "unido ${fmtTime(u.link.linkedAt)}",
+                    "unido ${fmtTime(u.link.linkedAt)} · " +
+                        "${pkgLabel(u.canonical?.sourcePackage ?: "")} / " +
+                        pkgLabel(u.absorbed?.sourcePackage ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -357,8 +398,9 @@ private fun ReconLinkCard(
             )
             Text(
                 "extracto ${r.link.transactionId} · " +
-                    if (r.link.linkKind == "import") "CSV posterior"
-                    else "notificación posterior",
+                    if (r.link.linkKind ==
+                        com.spentia.app.core.TrCsvImport.LINK_KIND_IMPORT
+                    ) "CSV posterior" else "notificación posterior",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -444,8 +486,14 @@ private fun CompareDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ExpenseColumn("Banco", s.canonical, Modifier.weight(1f))
-                    ExpenseColumn("Tarjeta", s.absorbed, Modifier.weight(1f))
+                    ExpenseColumn(
+                        sideLabel(s.canonical.sourcePackage),
+                        s.canonical, Modifier.weight(1f)
+                    )
+                    ExpenseColumn(
+                        sideLabel(s.absorbed.sourcePackage),
+                        s.absorbed, Modifier.weight(1f)
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
