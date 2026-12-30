@@ -339,9 +339,11 @@ object BackupValidator {
         exps: List<ExpenseEntity>
     ) {
         val expIds = exps.map { it.id }.toSet()
+        uniqueIds("dedup links", links.map { it.id })
+        uniqueIds("dedup vetoes", vetoes.map { it.id })
+        uniqueIds("merchant aliases", aliases.map { it.id })
         val absorbed = mutableSetOf<Long>()
         links.forEach { l ->
-            checkIdBound("dedup link id", l.id)
             checkRefBound("dedup link ${l.id} canonicalExpenseId", l.canonicalExpenseId)
             checkRefBound("dedup link ${l.id} absorbedExpenseId", l.absorbedExpenseId)
             if (l.canonicalExpenseId == l.absorbedExpenseId) {
@@ -366,7 +368,6 @@ object BackupValidator {
         }
         val pairs = mutableSetOf<Pair<Long, Long>>()
         vetoes.forEach { v ->
-            checkIdBound("dedup veto id", v.id)
             checkRefBound("dedup veto ${v.id} expenseIdA", v.expenseIdA)
             checkRefBound("dedup veto ${v.id} expenseIdB", v.expenseIdB)
             if (v.expenseIdA >= v.expenseIdB) {
@@ -378,7 +379,6 @@ object BackupValidator {
         }
         val aliasPairs = mutableSetOf<List<String>>()
         aliases.forEach { a ->
-            checkIdBound("merchant alias id", a.id)
             if (a.identityA.isBlank() || a.identityB.isBlank() ||
                 a.pkgA.isBlank() || a.pkgB.isBlank()
             ) {

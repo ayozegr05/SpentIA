@@ -490,6 +490,88 @@ class Dedup04aSchemaTest {
         }
 
     @Test
+    fun `duplicate primary ids in dedup tables rejected before writes`() =
+        runBlocking {
+            val json = (BackupManager.export(db) as
+                BackupManager.ExportResult.Success).json
+
+            // Two dedup_links sharing id=1 with different content.
+            val linksObj = JsonParser.parseString(json).asJsonObject
+            linksObj.getAsJsonArray("dedupLinks").apply {
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L)
+                    addProperty("canonicalExpenseId", 1L)
+                    addProperty("absorbedExpenseId", 10L)
+                    addProperty("absorbedSnapshot", "{}")
+                    addProperty("matchTier", "MANUAL")
+                    addProperty("linkedAt", 1L)
+                })
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L) // duplicate
+                    addProperty("canonicalExpenseId", 2L)
+                    addProperty("absorbedExpenseId", 11L)
+                    addProperty("absorbedSnapshot", "{\"x\":1}")
+                    addProperty("matchTier", "MANUAL")
+                    addProperty("linkedAt", 2L)
+                })
+            }
+            var hookRan = false
+            val r1 = BackupManager.restore(db, linksObj.toString()) {
+                hookRan = true; true
+            }
+            assertTrue(r1 is BackupManager.RestoreResult.Invalid)
+            assertTrue(!hookRan)
+
+            // Two dedup_vetoes sharing id=1 with different pairs.
+            val vetoesObj = JsonParser.parseString(json).asJsonObject
+            vetoesObj.getAsJsonArray("dedupVetoes").apply {
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L)
+                    addProperty("expenseIdA", 1L)
+                    addProperty("expenseIdB", 2L)
+                    addProperty("createdAt", 1L)
+                })
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L) // duplicate
+                    addProperty("expenseIdA", 2L)
+                    addProperty("expenseIdB", 3L)
+                    addProperty("createdAt", 2L)
+                })
+            }
+            val r2 = BackupManager.restore(db, vetoesObj.toString()) {
+                hookRan = true; true
+            }
+            assertTrue(r2 is BackupManager.RestoreResult.Invalid)
+            assertTrue(!hookRan)
+
+            // Two merchant_aliases sharing id=1 with different pairs.
+            val aliasesObj = JsonParser.parseString(json).asJsonObject
+            aliasesObj.getAsJsonArray("merchantAliases").apply {
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L)
+                    addProperty("identityA", "hd guimar ii")
+                    addProperty("pkgA", "com.wallet")
+                    addProperty("identityB", "superdino")
+                    addProperty("pkgB", "com.traderepublic")
+                    addProperty("createdAt", 1L)
+                })
+                add(com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L) // duplicate
+                    addProperty("identityA", "cafe")
+                    addProperty("pkgA", "com.traderepublic")
+                    addProperty("identityB", "cafe xx")
+                    addProperty("pkgB", "com.wallet")
+                    addProperty("createdAt", 2L)
+                })
+            }
+            val r3 = BackupManager.restore(db, aliasesObj.toString()) {
+                hookRan = true; true
+            }
+            assertTrue(r3 is BackupManager.RestoreResult.Invalid)
+            assertTrue(!hookRan)
+        }
+
+    @Test
     fun `shared veto claims and revoked claim survive round-trip`() =
         runBlocking {
             // §8.2a: a MERGED claim and an inactive (revoked) claim both
