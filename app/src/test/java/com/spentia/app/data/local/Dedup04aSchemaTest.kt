@@ -613,6 +613,51 @@ class Dedup04aSchemaTest {
     }
 
     @Test
+    fun `malformed event ref fields are rejected`() = runBlocking {
+        val json = (BackupManager.export(db) as
+            BackupManager.ExportResult.Success).json
+        val badRefs = listOf(
+            // decimal postTime — never truncatable
+            """[{"pkg":"w","sbnKey":null,"postTime":1.5,"contentHash":1}]""",
+            // postTime beyond Long range
+            """[{"pkg":"w","sbnKey":null,"postTime":9223372036854775808,"contentHash":1}]""",
+            // decimal contentHash
+            """[{"pkg":"w","sbnKey":null,"postTime":1,"contentHash":2.5}]""",
+            // out-of-range contentHash
+            """[{"pkg":"w","sbnKey":null,"postTime":1,"contentHash":9223372036854775808}]""",
+            // pkg as a number, not a string
+            """[{"pkg":7,"sbnKey":null,"postTime":1,"contentHash":1}]""",
+            // empty pkg string
+            """[{"pkg":"","sbnKey":null,"postTime":1,"contentHash":1}]""",
+            // sbnKey absent — ambiguous, never equivalent to null
+            """[{"pkg":"w","postTime":1,"contentHash":1}]""",
+            // sbnKey as a number
+            """[{"pkg":"w","sbnKey":5,"postTime":1,"contentHash":1}]""",
+            // postTime as a string
+            """[{"pkg":"w","sbnKey":null,"postTime":"x","contentHash":1}]"""
+        )
+        badRefs.forEach { refs ->
+            val obj = JsonParser.parseString(json).asJsonObject
+            obj.getAsJsonArray("dedupLinks").add(
+                com.google.gson.JsonObject().apply {
+                    addProperty("id", 1L)
+                    addProperty("canonicalExpenseId", 1L)
+                    addProperty("absorbedExpenseId", 50L)
+                    addProperty("absorbedSnapshot", "{}")
+                    addProperty("absorbedEventRefs", refs)
+                    addProperty("matchTier", "MANUAL")
+                    addProperty("linkedAt", 1L)
+                }
+            )
+            assertTrue(
+                "ref not rejected: $refs",
+                BackupManager.restore(db, obj.toString()) is
+                    BackupManager.RestoreResult.Invalid
+            )
+        }
+    }
+
+    @Test
     fun `event ref identities survive restore on a clean database`() =
         runBlocking {
             // The link's event refs are identity triples the engine

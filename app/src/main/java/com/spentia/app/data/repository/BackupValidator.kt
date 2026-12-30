@@ -416,25 +416,41 @@ object BackupValidator {
         el.asJsonArray.forEach { r ->
             if (!r.isJsonObject) fail("dedup link $linkId has non-object event ref")
             val o = r.asJsonObject
-            val pkg = o.get("pkg")?.takeIf { it.isJsonPrimitive }
-                ?.asString ?: fail("dedup link $linkId event ref lacks pkg")
-            if (pkg.isBlank()) fail("dedup link $linkId event ref has blank pkg")
-            o.get("sbnKey")?.let {
-                if (!it.isJsonNull && !it.isJsonPrimitive) {
-                    fail("dedup link $linkId event ref has non-string sbnKey")
-                }
+            // pkg: a real JSON string, never a coerced number/boolean.
+            val pkgEl = o.get("pkg")?.takeIf {
+                it.isJsonPrimitive && it.asJsonPrimitive.isString
+            } ?: fail("dedup link $linkId event ref lacks string pkg")
+            if (pkgEl.asString.isBlank()) {
+                fail("dedup link $linkId event ref has blank pkg")
             }
-            val postTime = o.get("postTime")
-                ?: fail("dedup link $linkId event ref lacks postTime")
-            if (!postTime.isJsonPrimitive || !postTime.asJsonPrimitive.isNumber) {
-                fail("dedup link $linkId event ref postTime is not a number")
+            // sbnKey: the key must be present — a string, or the
+            // explicit JSON null (an absent key is ambiguous, never
+            // equivalent to a recorded null-key delivery).
+            val sbn = o.get("sbnKey")
+                ?: fail("dedup link $linkId event ref lacks sbnKey")
+            if (!sbn.isJsonNull &&
+                !(sbn.isJsonPrimitive && sbn.asJsonPrimitive.isString)
+            ) {
+                fail("dedup link $linkId event ref sbnKey is not a string or null")
             }
-            val hash = o.get("contentHash")
-                ?: fail("dedup link $linkId event ref lacks contentHash")
-            if (!hash.isJsonPrimitive || !hash.asJsonPrimitive.isNumber) {
-                fail("dedup link $linkId event ref contentHash is not a number")
-            }
+            reqLongField(linkId, o, "postTime")
+            reqLongField(linkId, o, "contentHash")
         }
+    }
+
+    /** An identity timestamp/hash must be an integral value that fits
+     *  Long — decimals or out-of-range magnitudes are malformed, never
+     *  truncatable (Gson's lazy parse would silently coerce them). */
+    private fun reqLongField(linkId: Long, o: JsonObject, name: String) {
+        val el = o.get(name)
+            ?: fail("dedup link $linkId event ref lacks $name")
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isNumber) {
+            fail("dedup link $linkId event ref $name is not a number")
+        }
+        runCatching { el.asBigDecimal.longValueExact() }
+            .getOrElse {
+                fail("dedup link $linkId event ref $name is not a Long")
+            }
     }
 
     private fun trip(o: JsonObject): TripEntity {
