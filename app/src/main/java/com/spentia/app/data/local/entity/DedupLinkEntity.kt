@@ -1,0 +1,110 @@
+package com.spentia.app.data.local.entity
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/**
+ * DEDUP-04 (approved design): reversible manual union of two
+ * captured movements (never CSV rows — CSV↔expense pairs stay in
+ * `recon_links`). The canonical expense absorbs the absorbed one,
+ * which is deleted in the same transaction; this row is the durable
+ * record that lets the union be undone individually.
+ *
+ * Cardinality: at most ONE link per absorbed expense
+ * (UNIQUE `absorbedExpenseId` — a deleted row can never be absorbed
+ * twice), while a canonical expense may own several successive
+ * unions (A←B, A←C); each link reverts only its own contributions.
+ *
+ * The snapshot fields persist everything undo needs: the complete
+ * absorbed expense, which fields/seenSources this union introduced,
+ * which capture_events were re-pointed to the canonical expense and
+ * which recon_veto claims were re-assigned to it.
+ */
+@Entity(
+    tableName = "dedup_links",
+    indices = [Index(value = ["absorbedExpenseId"], unique = true),
+        Index("canonicalExpenseId")]
+)
+data class DedupLinkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** The surviving expense of the union. */
+    val canonicalExpenseId: Long,
+    /** The expense absorbed and deleted by the union. */
+    val absorbedExpenseId: Long,
+    /** JSON snapshot of the complete absorbed ExpenseEntity —
+     *  unmerge restores it with its original id. */
+    val absorbedSnapshot: String,
+    /** JSON: per enriched field {"prev","new"} — undo reverts a field
+     *  only while it still holds the introduced value; a later union
+     *  may inherit the contribution (see design §8.2b). */
+    val fieldsAdded: String? = null,
+    /** CSV list of source packages this union added to seenSources. */
+    val sourcesAdded: String? = null,
+    /** JSON list of capture_event ids re-pointed absorbed→canonical;
+     *  unmerge re-points them back to the restored expense. */
+    val absorbedEventIds: String? = null,
+    /** JSON list of veto claims {txid, origExpenseId, createdAt,
+     *  vetoId, mode, active} — the full provenance of recon_vetoes
+     *  re-assigned absorbed→canonical (design §8.2a). */
+    val reassignedVetoIds: String? = null,
+    /** Evidence level that authorised the union ("MANUAL"). */
+    val matchTier: String,
+    val linkedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * DEDUP-04: the user's durable "keep separate" decision for a pair
+ * of captured movements — the notif↔notif counterpart of
+ * `recon_vetoes` (which requires a CSV transactionId).
+ * `expenseIdA < expenseIdB` always (normalized at write time) so the
+ * symmetric pair has exactly one row. Revocation deletes the row.
+ */
+@Entity(
+    tableName = "dedup_vetoes",
+    indices = [Index(value = ["expenseIdA", "expenseIdB"], unique = true),
+        Index("expenseIdB")]
+)
+data class DedupVetoEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** Normalized: always the smaller expense id of the pair. */
+    val expenseIdA: Long,
+    /** Normalized: always the larger expense id of the pair. */
+    val expenseIdB: Long,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * DEDUP-04: a user-confirmed merchant correspondence as TWO complete
+ * endpoints — (merchantIdentity, packageName) each — never isolated
+ * tokens and never a global equivalence class.
+ *
+ * Acceptance (design §8.3): the matcher corroborates a pair ONLY
+ * when one side equals E1 and the other E2 (original order), or
+ * side↔endpoint fully inverted. Same merchants with swapped
+ * packages, same names from other sources and any partial match are
+ * rejected. Not transitive by construction. Revocation deletes the
+ * row; unions already made are undone individually.
+ */
+@Entity(
+    tableName = "merchant_aliases",
+    indices = [Index(
+        value = ["identityA", "pkgA", "identityB", "pkgB"],
+        unique = true
+    )]
+)
+data class MerchantAliasEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** Normalized merchant identity of endpoint A. */
+    val identityA: String,
+    /** Source package of endpoint A. */
+    val pkgA: String,
+    /** Normalized merchant identity of endpoint B. */
+    val identityB: String,
+    /** Source package of endpoint B. */
+    val pkgB: String,
+    /** Display labels captured with the alias (UI only). */
+    val labelA: String? = null,
+    val labelB: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)

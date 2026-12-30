@@ -140,6 +140,8 @@ class CsvImportViewModel @Inject constructor(
                         // and keep-separate decisions are honoured.
                         db.reconDao().deleteOrphanLinks()
                         db.reconDao().deleteOrphanVetoes()
+                        db.dedupDao().deleteOrphanLinks()
+                        db.dedupDao().deleteOrphanVetoes()
                         val recon = TrCsvImport.ReconState(
                             linkedTxIds = db.reconDao().linkedTxIds().toSet(),
                             linkedExpenseIds = db.reconDao().linkedExpenseIds().toSet(),

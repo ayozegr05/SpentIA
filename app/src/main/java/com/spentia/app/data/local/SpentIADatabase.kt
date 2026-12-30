@@ -8,6 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.spentia.app.data.local.dao.CaptureEventDao
 import com.spentia.app.data.local.dao.CategoryDao
+import com.spentia.app.data.local.dao.DedupDao
 import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.dao.FxRateDao
 import com.spentia.app.data.local.dao.InstallmentDao
@@ -16,9 +17,12 @@ import com.spentia.app.data.local.dao.ReconDao
 import com.spentia.app.data.local.dao.TripDao
 import com.spentia.app.data.local.entity.CaptureEventEntity
 import com.spentia.app.data.local.entity.CategoryEntity
+import com.spentia.app.data.local.entity.DedupLinkEntity
+import com.spentia.app.data.local.entity.DedupVetoEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
@@ -33,9 +37,11 @@ import kotlinx.coroutines.launch
     entities = [
         ExpenseEntity::class, MerchantRuleEntity::class, CategoryEntity::class,
         InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class,
-        FxRateEntity::class, ReconLinkEntity::class, ReconVetoEntity::class
+        FxRateEntity::class, ReconLinkEntity::class, ReconVetoEntity::class,
+        DedupLinkEntity::class, DedupVetoEntity::class,
+        MerchantAliasEntity::class
     ],
-    version = 27,
+    version = 28,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -48,6 +54,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun captureEventDao(): CaptureEventDao
     abstract fun fxRateDao(): FxRateDao
     abstract fun reconDao(): ReconDao
+    abstract fun dedupDao(): DedupDao
 
     companion object {
         @Volatile
@@ -431,6 +438,66 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_27_28 = object : Migration(27, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // DEDUP-04a: reversible manual unions of captured
+                // movements, symmetric per-pair vetoes and
+                // user-confirmed merchant aliases as complete
+                // (identity, package) endpoints. Purely additive —
+                // every existing row is preserved.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS dedup_links (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "canonicalExpenseId INTEGER NOT NULL, " +
+                        "absorbedExpenseId INTEGER NOT NULL, " +
+                        "absorbedSnapshot TEXT NOT NULL, " +
+                        "fieldsAdded TEXT, sourcesAdded TEXT, " +
+                        "absorbedEventIds TEXT, reassignedVetoIds TEXT, " +
+                        "matchTier TEXT NOT NULL, linkedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_dedup_links_absorbedExpenseId " +
+                        "ON dedup_links (absorbedExpenseId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_dedup_links_canonicalExpenseId " +
+                        "ON dedup_links (canonicalExpenseId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS dedup_vetoes (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "expenseIdA INTEGER NOT NULL, " +
+                        "expenseIdB INTEGER NOT NULL, " +
+                        "createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_dedup_vetoes_expenseIdA_expenseIdB " +
+                        "ON dedup_vetoes (expenseIdA, expenseIdB)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_dedup_vetoes_expenseIdB " +
+                        "ON dedup_vetoes (expenseIdB)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS merchant_aliases (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "identityA TEXT NOT NULL, pkgA TEXT NOT NULL, " +
+                        "identityB TEXT NOT NULL, pkgB TEXT NOT NULL, " +
+                        "labelA TEXT, labelB TEXT, " +
+                        "createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_merchant_aliases_identityA_pkgA_identityB_pkgB " +
+                        "ON merchant_aliases (identityA, pkgA, identityB, pkgB)"
+                )
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -441,7 +508,7 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
             MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25,
-            MIGRATION_25_26, MIGRATION_26_27
+            MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28
         )
 
         fun get(context: Context): SpentIADatabase =

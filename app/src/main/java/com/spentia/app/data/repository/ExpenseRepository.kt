@@ -151,6 +151,11 @@ class ExpenseRepository @Inject constructor(
         // freed (case A) or the CSV canonical row is gone (case B).
         database.reconDao().deleteLinksForExpense(id)
         database.reconDao().deleteVetoesForExpense(id)
+        // DEDUP-04a: union rows and pair vetoes die with either
+        // endpoint — the unmerge engine restores absorbids first;
+        // this cascade is the hygiene net for raw deletes.
+        database.dedupDao().deleteLinksForExpense(id)
+        database.dedupDao().deleteVetoesForExpense(id)
     }
 
     suspend fun recategorizeByKeyword(keyword: String, categoryId: Long) =
