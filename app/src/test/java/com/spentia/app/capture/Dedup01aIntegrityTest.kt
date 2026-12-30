@@ -307,14 +307,14 @@ class Dedup01aIntegrityTest {
     fun `revolut wallet same purchase merges in both orders`() = runBlocking {
         // Revolut + Wallet (tarjeta Revolut): una sola compra.
         process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA")
-        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa Card")
         assertTrue(w is PaymentCapture.CaptureResult.Merged)
         assertEquals(1, allExpenses().size)
     }
 
     @Test
     fun `wallet first revolut charge merges`() = runBlocking {
-        process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        process(wallet, text = "MERCADONA 12,34 € con Revolut Visa Card")
         val b = process("com.revolut.revolut", text = "You paid 12,34 € at MERCADONA")
         assertTrue(b is PaymentCapture.CaptureResult.Merged)
         assertEquals(1, allExpenses().size)
@@ -325,7 +325,7 @@ class Dedup01aIntegrityTest {
         // El cargo es de Trade Republic pero la notificación de Wallet
         // evidencia la tarjeta Revolut: emisores en conflicto.
         process(bank, text = "Compra en MERCADONA por 12,34 €")
-        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa")
+        val w = process(wallet, text = "MERCADONA 12,34 € con Revolut Visa Card")
         assertTrue(w is PaymentCapture.CaptureResult.Inserted)
         assertEquals(2, allExpenses().size)
     }

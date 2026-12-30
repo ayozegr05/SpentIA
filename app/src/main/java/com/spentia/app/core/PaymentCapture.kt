@@ -1006,31 +1006,20 @@ object PaymentCapture {
      */
     /**
      * Procedencia institucional del emisor (DEDUP-04b, auditoría):
-     * el paquete bancario ES la institución; el texto solo acredita
-     * mediante su contexto de tarjeta — la cláusula tras el ÚLTIMO
-     * "con", donde debe nombrarse exactamente un emisor. Un nombre
-     * de comercio antes de la cláusula ("TRADE REPUBLIC STORE … con
-     * BBVA Visa Card" → BBVA) o texto editado manualmente NUNCA
-     * acreditan un emisor.
+     * el paquete bancario ES la institución; Wallet solo acredita
+     * mediante la evidencia válida de su cláusula de tarjeta
+     * ("con <emisor> <marca> Card" al cierre — la misma que se
+     * persiste en `issuerEvidence`). Un nombre de comercio que
+     * menciona un banco ("TRADE REPUBLIC STORE … con BBVA Visa
+     * Card" → BBVA) NUNCA acredita ese emisor, y una fila histórica
+     * sin `issuerEvidence` persistido permanece desconocida — su
+     * texto puede haber sido editado manualmente.
      */
     internal fun institutionalIssuer(pkg: String, content: String?): String? =
-        issuerOfPackage(pkg) ?: issuerInCardContext(content)
+        issuerOfPackage(pkg) ?: cardIssuerEvidence(pkg, content)
 
     internal fun institutionalIssuer(e: ExpenseEntity): String? =
         issuerOfPackage(e.sourcePackage) ?: e.issuerEvidence
-            ?: e.rawText?.takeIf { !e.userEdited }
-                ?.let { issuerInCardContext(it) }
-
-    /** Emisor nombrado en la cláusula tras el último "con" del texto;
-     *  exige una única denominación reconocible. Sin "con" no hay
-     *  contexto de tarjeta — el comercio no acredita. */
-    private fun issuerInCardContext(content: String?): String? {
-        val tail = content?.split(
-            Regex("""\bcon\b""", RegexOption.IGNORE_CASE)
-        )?.lastOrNull() ?: return null
-        if (tail == content) return null
-        return issuersIn(tail).singleOrNull()
-    }
 
     internal fun issuerMatch(
         packageName: String,

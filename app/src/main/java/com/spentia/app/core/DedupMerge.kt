@@ -180,6 +180,15 @@ object DedupMerge {
         if (!PaymentCapture.mergeEligible(rc, ra)) {
             return "roles de fuente no emparejables (solo banco↔Wallet)"
         }
+        // seenSources (auditoría): el absorbido no puede representar
+        // ya la fuente del canónico — eso arrastraría una segunda
+        // compra de esa fuente (p. ej. un movimiento Wallet que ya
+        // fusionó un cargo TR previo). La dirección contraria — la
+        // fuente del absorbido presente en el canónico — es la forma
+        // de las uniones sucesivas legítimas de §8.2b y se permite.
+        if (canon.sourcePackage in PaymentCapture.seenSourcesOf(absorbed)) {
+            return "el absorbido ya representa la fuente del canónico"
+        }
         // Un banco no empareja con un movimiento que ya representa
         // a OTRO banco (misma puerta que el matcher/sugerencias).
         if (rc == PaymentCapture.Role.BANK &&

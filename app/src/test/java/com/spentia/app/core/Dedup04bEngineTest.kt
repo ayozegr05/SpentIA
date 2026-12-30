@@ -958,6 +958,83 @@ class Dedup04bEngineTest {
             assertTrue(DedupMerge.merge(db, tr, w) is DedupMerge.Result.Merged)
         }
 
+    // ---------- auditoría: seenSources en revalidación ----------
+
+    @Test
+    fun `absorbed already carrying canonical source is rejected`() =
+        runBlocking {
+            // Una fila Wallet que YA fusionó un cargo TR previo
+            // (seenSources = wallet+tr) es una segunda compra de la
+            // misma fuente — la sugerencia obsoleta se rechaza.
+            val a = db.expenseDao().insert(trExpense())
+            val c = db.expenseDao().insert(
+                walletExpense().copy(seenSources = "$walletPkg,$trPkg")
+            )
+            val r = DedupMerge.merge(db, a, c)
+            assertTrue(r is DedupMerge.Result.Conflicted)
+            assertNotNull(db.expenseDao().getById(c))
+            assertTrue(db.dedupDao().allLinks().isEmpty())
+        }
+
+    @Test
+    fun `successive same-source unions stay legitimate`() =
+        runBlocking {
+            // La dirección permitida: el canónico ya contiene la
+            // fuente del nuevo absorbido (unión sucesiva §8.2b).
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Merged)
+            // c.sourcePackage (wallet) ya está en seenSources de A —
+            // sigue siendo una unión válida.
+            assertTrue(DedupMerge.merge(db, a, c) is DedupMerge.Result.Merged)
+            assertEquals(2, db.dedupDao().linksForCanonical(a).size)
+        }
+
+    // ---------- auditoría: cláusula de tarjeta estricta ----------
+
+    @Test
+    fun `wallet text without valid card clause never accredits`() =
+        runBlocking {
+            // Ruta automática: "con Revolut Visa" sin "Card" no es la
+            // cláusula validada → no acredita emisor → no fusiona.
+            val r = PaymentCapture.process(
+                db, "com.revolut.revolut", null,
+                "You paid 12,34 € at MERCADONA",
+                sbnKey = "r1", postTime = t0
+            )
+            assertTrue(r is PaymentCapture.CaptureResult.Inserted)
+            val w = PaymentCapture.process(
+                db, walletPkg, null,
+                "MERCADONA 12,34 € con Revolut Visa",
+                sbnKey = "w1", postTime = t0 + 60_000
+            )
+            assertTrue(w is PaymentCapture.CaptureResult.Inserted)
+            assertEquals(2, db.expenseDao().getAll().size)
+        }
+
+    @Test
+    fun `historical row without issuerEvidence stays unknown`() =
+        runBlocking {
+            // Fila histórica: texto con cláusula de tarjeta pero SIN
+            // issuerEvidence persistido → emisor desconocido (el texto
+            // pudo editarse a mano). Ni sugerencia ni merge manual.
+            val rev = db.expenseDao().insert(
+                trExpense().copy(sourcePackage = "com.revolut.revolut")
+            )
+            val w = db.expenseDao().insert(
+                walletExpense().copy(
+                    rawText = "HD GUIMAR II 14,99 € con Revolut Visa Card",
+                    issuerEvidence = null
+                )
+            )
+            assertNull(
+                PaymentCapture.institutionalIssuer(db.expenseDao().getById(w)!!)
+            )
+            assertTrue(DedupReview.suggest(db).isEmpty())
+            assertTrue(DedupMerge.merge(db, rev, w) is DedupMerge.Result.Conflicted)
+        }
+
     // ---------- auditoría: sbnKey null explícito + repunte seguro ----------
 
     @Test
