@@ -82,8 +82,27 @@ class ReconViewModel @Inject constructor(
         private set
     var reconVetoes by mutableStateOf<List<ReconVetoUi>>(emptyList())
         private set
+    /** Queued notices, oldest first. A refused action's warning must
+     *  survive the in-flight operation's own result — an overwrite
+     *  would silently erase a rejection the user never saw. All
+     *  accesses happen on the main thread (UI calls + Main.immediate
+     *  continuations). */
+    private val pendingMessages = ArrayDeque<String>()
+
     var message by mutableStateOf<String?>(null)
-    fun consumeMessage() { message = null }
+        private set
+
+    /** Enqueues a notice; the visible one is always the queue head. */
+    private fun post(msg: String) {
+        pendingMessages.addLast(msg)
+        if (message == null) message = pendingMessages.first()
+    }
+
+    /** Consume the visible notice — the next queued one surfaces. */
+    fun consumeMessage() {
+        if (pendingMessages.isNotEmpty()) pendingMessages.removeFirst()
+        message = pendingMessages.firstOrNull()
+    }
 
     /** Serializes engine writes and reloads: a refresh issued while an
      *  action is in flight must observe the state AFTER that write —
@@ -153,7 +172,7 @@ class ReconViewModel @Inject constructor(
             }
         }.onFailure {
             withContext(Dispatchers.Main.immediate) {
-                message = "No se pudo cargar la revisión"
+                post("No se pudo cargar la revisión")
             }
         }
     }
@@ -164,7 +183,7 @@ class ReconViewModel @Inject constructor(
      *  always released when the operation ends, success or failure. */
     private fun act(block: suspend () -> String?): Boolean {
         if (busy) {
-            message = "Ya hay una operación en curso — espera a que termine"
+            post("Ya hay una operación en curso — espera a que termine")
             return false
         }
         busy = true
@@ -181,7 +200,7 @@ class ReconViewModel @Inject constructor(
                 }
             }.getOrElse { "No se completó (${it.javaClass.simpleName})" }
             withContext(Dispatchers.Main.immediate) {
-                message = msg
+                if (msg != null) post(msg)
                 busy = false
                 if (g == loadGen) loading = false
             }

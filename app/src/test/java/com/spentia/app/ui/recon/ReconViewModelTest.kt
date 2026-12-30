@@ -187,6 +187,7 @@ class ReconViewModelTest {
         // Otra unión consume A primero — la sugerencia A<-C quedó vieja.
         vm.confirmMerge(suggestionFor(a, b), rememberAlias = false)
         settle()
+        vm.consumeMessage() // toast consumido, como haría la UI
         vm.confirmMerge(stale, rememberAlias = false)
         settle()
         assertNotNull(vm.message)
@@ -264,6 +265,7 @@ class ReconViewModelTest {
                 db.expenseDao().getById(a)!!.copy(categoryId = 9)
             )
         }
+        vm.consumeMessage() // toast de la unión, consumido
         vm.unmerge(vm.unions.single().link.id)
         settle()
         assertNotNull(vm.message)
@@ -410,10 +412,12 @@ class ReconViewModelTest {
         settle()
         assertTrue(vm.keepSeparate(suggestionFor(a, b)))
         settle()
+        vm.consumeMessage()
         // Controls are free again after success — a new action runs.
         assertFalse(vm.busy)
         assertTrue(vm.revokeDedupVeto(vm.dedupVetoes.single().veto.id))
         settle()
+        vm.consumeMessage()
         // An engine-level failure also releases the controls.
         assertFalse(vm.busy)
         assertTrue(vm.unmerge(9999L))
@@ -424,5 +428,53 @@ class ReconViewModelTest {
         assertTrue(vm.keepSeparate(suggestionFor(a, b)))
         settle()
         assertEquals(1, vm.dedupVetoes.size)
+    }
+
+    // ---------- message queue (Codex P2) ----------
+
+    @Test
+    fun `a refused notice survives the pending result and drains in order`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        // First op in flight; second refused — the notice is queued.
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        settle()
+        // The first op's result queued BEHIND the rejection — it did
+        // not overwrite the notice the user has not consumed yet.
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        // Both notices drain in order — no duplicates, no loss.
+        vm.consumeMessage()
+        assertEquals("Se mantendrán separados", vm.message)
+        vm.consumeMessage()
+        assertNull(vm.message)
+        // An extra consume is a safe no-op.
+        vm.consumeMessage()
+        assertNull(vm.message)
+    }
+
+    @Test
+    fun `a failing first operation does not drop the rejection`() {
+        settle()
+        // First op will end in NotFound; the second is refused.
+        assertTrue(vm.unmerge(9999L))
+        assertFalse(vm.unmerge(9999L))
+        settle()
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        vm.consumeMessage()
+        assertEquals("La unión ya no existe", vm.message)
+        vm.consumeMessage()
+        assertNull(vm.message)
     }
 }
