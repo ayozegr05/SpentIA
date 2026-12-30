@@ -2,12 +2,14 @@ package com.spentia.app.ui.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.invalidationTrackerFlow
 import android.content.Context
 import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.BudgetAlerts
+import com.spentia.app.core.DedupReview
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
 import com.spentia.app.core.TripLinker
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -140,6 +143,39 @@ class DashboardViewModel @Inject constructor(
 
     fun setTicketScanConsent(granted: Boolean) =
         settings.setTicketScanConsent(granted)
+
+    // ---------- DEDUP-04d: banner de revisión pendiente ----------
+
+    /** Sugerencias de duplicado pendientes: las recalcula el motor
+     *  ante cualquier cambio en gastos, uniones dedup o vetos — nunca
+     *  un contador persistido que pueda quedar obsoleto. Cuando no
+     *  queda nada pendiente el descarte de sesión caduca solo: un
+     *  conjunto posterior es trabajo nuevo y vuelve a avisar. */
+    val reconPendingCount: StateFlow<Int> = combine(
+        expenseRepository.observeAll(),
+        db.invalidationTrackerFlow(
+            "dedup_links", "dedup_vetoes", emitInitialState = true
+        )
+    ) { _, _ -> DedupReview.suggest(db).size }
+        .onEach { if (it == 0) reconDismissedAt.value = -1 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Contador en el que el usuario descartó el banner esta sesión
+     *  (-1 = nunca). Resolver pares baja el contador y lo mantiene
+     *  oculto; sugerencias genuinamente nuevas lo vuelven a mostrar —
+     *  sin avisos repetidos para el mismo conjunto pendiente. */
+    private val reconDismissedAt = MutableStateFlow(-1)
+
+    val showReconBanner: StateFlow<Boolean> = combine(
+        reconPendingCount, reconDismissedAt
+    ) { pending, dismissed -> pending > 0 && pending > dismissed }
+        .stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), false
+        )
+
+    fun dismissReconBanner() {
+        reconDismissedAt.value = reconPendingCount.value
+    }
 
     /**
      * Costuras de test: la ruta local lee con ML Kit + parser
