@@ -158,25 +158,35 @@ class ReconViewModel @Inject constructor(
         }
     }
 
-    private fun act(block: suspend () -> String?) {
-        if (busy) return
+    /** Runs [block] serialized with reloads. Returns false — and
+     *  reports why — when another action is already in flight, so a
+     *  refused tap is never mistaken for an executed one. `busy` is
+     *  always released when the operation ends, success or failure. */
+    private fun act(block: suspend () -> String?): Boolean {
+        if (busy) {
+            message = "Ya hay una operación en curso — espera a que termine"
+            return false
+        }
         busy = true
         val g = ++loadGen
         viewModelScope.launch(Dispatchers.IO) {
-            val msg = gate.withLock {
-                val m = runCatching { block() }
-                    .getOrElse {
-                        "No se escribió nada (${it.javaClass.simpleName})"
-                    }
-                reload()
-                m
-            }
+            val msg = runCatching {
+                gate.withLock {
+                    val m = runCatching { block() }
+                        .getOrElse {
+                            "No se escribió nada (${it.javaClass.simpleName})"
+                        }
+                    reload()
+                    m
+                }
+            }.getOrElse { "No se completó (${it.javaClass.simpleName})" }
             withContext(Dispatchers.Main.immediate) {
                 message = msg
                 busy = false
                 if (g == loadGen) loading = false
             }
         }
+        return true
     }
 
     // ---------- Sugerencias ----------

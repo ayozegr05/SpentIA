@@ -105,7 +105,9 @@ fun ReconScreen(
                     items(viewModel.suggestions, key = {
                         "${it.suggestion.canonicalId}-${it.suggestion.absorbedId}"
                     }) { s ->
-                        SuggestionCard(s) { compare = s }
+                        SuggestionCard(s, enabled = !viewModel.busy) {
+                            compare = s
+                        }
                     }
                 }
 
@@ -114,7 +116,7 @@ fun ReconScreen(
                     item { EmptyText("No hay uniones manuales activas") }
                 } else {
                     items(viewModel.unions, key = { it.link.id }) { u ->
-                        UnionCard(u) { undoLink = u }
+                        UnionCard(u, enabled = !viewModel.busy) { undoLink = u }
                     }
                 }
 
@@ -124,6 +126,7 @@ fun ReconScreen(
                 } else {
                     items(viewModel.reconLinks, key = { it.link.id }) { r ->
                         ReconLinkCard(r,
+                            enabled = !viewModel.busy,
                             onSeparate = { reconAction = r to false },
                             onMaterialize = { reconAction = r to true })
                     }
@@ -138,13 +141,15 @@ fun ReconScreen(
                     items(viewModel.dedupVetoes, key = { "d${it.veto.id}" }) { v ->
                         VetoRow(
                             "${v.labelA} ↔ ${v.labelB}",
-                            "Pareja de movimientos"
+                            "Pareja de movimientos",
+                            enabled = !viewModel.busy
                         ) { revokeDedup = v }
                     }
                     items(viewModel.reconVetoes, key = { "r${it.veto.id}" }) { v ->
                         VetoRow(
                             v.expense?.merchant ?: "movimiento #${v.veto.expenseId}",
-                            "Extracto ${v.veto.transactionId}"
+                            "Extracto ${v.veto.transactionId}",
+                            enabled = !viewModel.busy
                         ) { revokeRecon = v }
                     }
                 }
@@ -155,14 +160,13 @@ fun ReconScreen(
     compare?.let { s ->
         CompareDialog(
             s = s,
+            actionsEnabled = !viewModel.busy,
             onDismiss = { compare = null },
             onMerge = { alias ->
-                viewModel.confirmMerge(s, alias)
-                compare = null
+                if (viewModel.confirmMerge(s, alias)) compare = null
             },
             onKeepSeparate = {
-                viewModel.keepSeparate(s)
-                compare = null
+                if (viewModel.keepSeparate(s)) compare = null
             }
         )
     }
@@ -182,10 +186,12 @@ fun ReconScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.unmerge(u.link.id)
-                    undoLink = null
-                }) { Text("Deshacer") }
+                TextButton(
+                    onClick = {
+                        if (viewModel.unmerge(u.link.id)) undoLink = null
+                    },
+                    enabled = !viewModel.busy
+                ) { Text("Deshacer") }
             },
             dismissButton = {
                 TextButton(onClick = { undoLink = null }) { Text("Cancelar") }
@@ -215,11 +221,15 @@ fun ReconScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (materialize) viewModel.materializeRecon(r.link.id)
-                    else viewModel.separateRecon(r.link.id)
-                    reconAction = null
-                }) { Text(if (materialize) "Materializar" else "Separar") }
+                TextButton(
+                    onClick = {
+                        val accepted = if (materialize)
+                            viewModel.materializeRecon(r.link.id)
+                        else viewModel.separateRecon(r.link.id)
+                        if (accepted) reconAction = null
+                    },
+                    enabled = !viewModel.busy
+                ) { Text(if (materialize) "Materializar" else "Separar") }
             },
             dismissButton = {
                 TextButton(onClick = { reconAction = null }) { Text("Cancelar") }
@@ -232,9 +242,9 @@ fun ReconScreen(
             "Revocar «mantener separados»",
             "La pareja ${v.labelA} ↔ ${v.labelB} volverá a poder " +
                 "sugerirse como duplicado.",
+            confirmEnabled = !viewModel.busy,
             onConfirm = {
-                viewModel.revokeDedupVeto(v.veto.id)
-                revokeDedup = null
+                if (viewModel.revokeDedupVeto(v.veto.id)) revokeDedup = null
             },
             onDismiss = { revokeDedup = null }
         )
@@ -245,9 +255,9 @@ fun ReconScreen(
             "Revocar «mantener separados»",
             "La fila ${v.veto.transactionId} del extracto volverá a " +
                 "poder enlazarse con este movimiento.",
+            confirmEnabled = !viewModel.busy,
             onConfirm = {
-                viewModel.revokeReconVeto(v.veto.id)
-                revokeRecon = null
+                if (viewModel.revokeReconVeto(v.veto.id)) revokeRecon = null
             },
             onDismiss = { revokeRecon = null }
         )
@@ -324,6 +334,7 @@ internal fun sideLabel(pkg: String): String =
 @Composable
 private fun SuggestionCard(
     s: ReconViewModel.SuggestionUi,
+    enabled: Boolean = true,
     onCompare: () -> Unit
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -349,7 +360,9 @@ private fun SuggestionCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(Modifier.align(Alignment.End)) {
-                OutlinedButton(onClick = onCompare) { Text("Comparar") }
+                OutlinedButton(onClick = onCompare, enabled = enabled) {
+                    Text("Comparar")
+                }
             }
         }
     }
@@ -358,6 +371,7 @@ private fun SuggestionCard(
 @Composable
 private fun UnionCard(
     u: ReconViewModel.UnionUi,
+    enabled: Boolean = true,
     onUndo: () -> Unit
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -379,7 +393,9 @@ private fun UnionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            OutlinedButton(onClick = onUndo) { Text("Deshacer") }
+            OutlinedButton(onClick = onUndo, enabled = enabled) {
+                Text("Deshacer")
+            }
         }
     }
 }
@@ -387,6 +403,7 @@ private fun UnionCard(
 @Composable
 private fun ReconLinkCard(
     r: ReconViewModel.ReconLinkUi,
+    enabled: Boolean = true,
     onSeparate: () -> Unit,
     onMaterialize: () -> Unit
 ) {
@@ -408,8 +425,10 @@ private fun ReconLinkCard(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onSeparate) { Text("Separar") }
-                OutlinedButton(onClick = onMaterialize) {
+                TextButton(onClick = onSeparate, enabled = enabled) {
+                    Text("Separar")
+                }
+                OutlinedButton(onClick = onMaterialize, enabled = enabled) {
                     Text("Materializar")
                 }
             }
@@ -418,7 +437,12 @@ private fun ReconLinkCard(
 }
 
 @Composable
-private fun VetoRow(title: String, subtitle: String, onRevoke: () -> Unit) {
+private fun VetoRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onRevoke: () -> Unit
+) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
@@ -432,7 +456,9 @@ private fun VetoRow(title: String, subtitle: String, onRevoke: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = onRevoke) { Text("Revocar") }
+            TextButton(onClick = onRevoke, enabled = enabled) {
+                Text("Revocar")
+            }
         }
     }
 }
@@ -475,6 +501,7 @@ private fun ExpenseColumn(
 @Composable
 private fun CompareDialog(
     s: ReconViewModel.SuggestionUi,
+    actionsEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onMerge: (rememberAlias: Boolean) -> Unit,
     onKeepSeparate: () -> Unit
@@ -509,10 +536,16 @@ private fun CompareDialog(
         },
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { onMerge(rememberAlias) }) {
+                TextButton(
+                    onClick = { onMerge(rememberAlias) },
+                    enabled = actionsEnabled
+                ) {
                     Text("Es la misma operación")
                 }
-                TextButton(onClick = onKeepSeparate) {
+                TextButton(
+                    onClick = onKeepSeparate,
+                    enabled = actionsEnabled
+                ) {
                     Text("Son gastos distintos")
                 }
                 TextButton(onClick = onDismiss) { Text("Decidir después") }
@@ -525,6 +558,7 @@ private fun CompareDialog(
 private fun RevokeDialog(
     title: String,
     body: String,
+    confirmEnabled: Boolean = true,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -533,7 +567,9 @@ private fun RevokeDialog(
         title = { Text(title) },
         text = { Text(body) },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Revocar") }
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+                Text("Revocar")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancelar") }

@@ -18,6 +18,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -362,5 +363,66 @@ class ReconViewModelTest {
         assertEquals("SUPERDINO", u.canonical?.merchant)
         assertEquals("HD GUIMAR II", u.absorbed?.merchant)
         assertEquals(walletPkg, u.absorbed?.sourcePackage)
+    }
+
+    // ---------- busy rejection (Codex P2) ----------
+
+    @Test
+    fun `second action during a pending operation is rejected loudly`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        // First action accepted and still in flight.
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        assertTrue(vm.busy)
+        // The second is refused and says so — never a silent drop.
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        settle()
+        assertFalse(vm.busy)
+    }
+
+    @Test
+    fun `a refused action writes nothing`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        // Refused before reaching the engine — the merge never runs.
+        assertFalse(
+            vm.confirmMerge(suggestionFor(a, b), rememberAlias = true)
+        )
+        settle()
+        // Only the veto exists: no link, both movements intact, no alias.
+        assertEquals(1, vm.dedupVetoes.size)
+        assertTrue(vm.unions.isEmpty())
+        assertNotNull(runBlocking { db.expenseDao().getById(b) })
+        assertTrue(runBlocking { MerchantAliases.list(db) }.isEmpty())
+    }
+
+    @Test
+    fun `controls recover after success and after an engine error`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        settle()
+        // Controls are free again after success — a new action runs.
+        assertFalse(vm.busy)
+        assertTrue(vm.revokeDedupVeto(vm.dedupVetoes.single().veto.id))
+        settle()
+        // An engine-level failure also releases the controls.
+        assertFalse(vm.busy)
+        assertTrue(vm.unmerge(9999L))
+        settle()
+        assertFalse(vm.busy)
+        assertEquals("La unión ya no existe", vm.message)
+        // And real actions still work afterwards.
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        settle()
+        assertEquals(1, vm.dedupVetoes.size)
     }
 }
