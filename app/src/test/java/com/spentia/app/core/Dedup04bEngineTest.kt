@@ -840,6 +840,140 @@ class Dedup04bEngineTest {
             assertNull(db.expenseDao().getById(a)!!.categoryId)
         }
 
+    // ---------- auditoría: procedencia residual en sourcesAdded ----------
+
+    @Test
+    fun `undoing contributor first still removes the shared source`() =
+        runBlocking {
+            // A<-B, A<-C (misma fuente wallet): undo B transfiere la
+            // obligación a C; undo C la elimina — sin residuo.
+            val a = db.expenseDao().insert(trExpense())
+            val a0 = db.expenseDao().getById(a)!!
+            val b = db.expenseDao().insert(walletExpense(cat = 5))
+            val c = db.expenseDao().insert(walletExpense(cat = 5, ts = t0 + 300_000))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-s", expenseId = b))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-s", expenseId = c))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
+
+            DedupMerge.unmerge(db, linkFor(b).id)
+            // La fuente compartida queda registrada como deuda del
+            // enlace superviviente.
+            val linkC = db.dedupDao().linksForCanonical(a).single()
+            assertTrue(linkC.sourcesAdded!!.split(",").contains(walletPkg))
+            assertEquals(
+                setOf(trPkg, walletPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+            assertEquals(5L, db.expenseDao().getById(a)!!.categoryId)
+
+            DedupMerge.unmerge(db, linkC.id)
+            // Estado final idéntico al original: sin fuente residual.
+            assertEquals(a0, db.expenseDao().getById(a)!!)
+            assertEquals(
+                setOf(walletPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(c)!!)
+            )
+            assertNotNull(db.reconDao().vetoForPair("tx-s", b))
+            assertNotNull(db.reconDao().vetoForPair("tx-s", c))
+            assertNull(db.reconDao().vetoForPair("tx-s", a))
+        }
+
+    @Test
+    fun `undoing later union first removes the shared source`() =
+        runBlocking {
+            // Orden inverso A<-B, A<-C → undo C → undo B: mismo estado
+            // final idéntico al original.
+            val a = db.expenseDao().insert(trExpense())
+            val a0 = db.expenseDao().getById(a)!!
+            val b = db.expenseDao().insert(walletExpense(cat = 5))
+            val c = db.expenseDao().insert(walletExpense(cat = 5, ts = t0 + 300_000))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-s", expenseId = b))
+            db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-s", expenseId = c))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
+
+            DedupMerge.unmerge(db, linkFor(c).id)
+            assertEquals(
+                setOf(trPkg, walletPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+            assertEquals(5L, db.expenseDao().getById(a)!!.categoryId)
+
+            DedupMerge.unmerge(db, linkFor(b).id)
+            assertEquals(a0, db.expenseDao().getById(a)!!)
+            assertEquals(
+                setOf(walletPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(b)!!)
+            )
+            assertNotNull(db.reconDao().vetoForPair("tx-s", b))
+            assertNotNull(db.reconDao().vetoForPair("tx-s", c))
+            assertNull(db.reconDao().vetoForPair("tx-s", a))
+        }
+
+    @Test
+    fun `legitimate union after undoing both is not blocked`() =
+        runBlocking {
+            // Sin fuente residual, una nueva pareja wallet posterior
+            // se une limpiamente — la guarda seenSources no la
+            // interpreta como sugerencia obsoleta.
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
+            DedupMerge.unmerge(db, linkFor(b).id)
+            DedupMerge.unmerge(db, db.dedupDao().linksForCanonical(a).single().id)
+            assertEquals(
+                setOf(trPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+
+            val d = db.expenseDao().insert(walletExpense(ts = t0 + 600_000))
+            assertTrue(DedupMerge.merge(db, a, d) is DedupMerge.Result.Merged)
+        }
+
+    @Test
+    fun `canonical original sources survive successive undos`() =
+        runBlocking {
+            // El canónico arrastra una procedencia legítima previa
+            // (un recibo Gmail previo) y el absorbido aporta dos
+            // fuentes no-bancarias: todo se revierte con precisión y
+            // lo original permanece.
+            val ownPkg = PaymentCapture.GMAIL_PKG
+            val extraPkg = PaymentCapture.PAYPAL_PKG
+            val a = db.expenseDao().insert(
+                trExpense().copy(seenSources = "$trPkg,$ownPkg")
+            )
+            val b = db.expenseDao().insert(
+                walletExpense().copy(seenSources = "$walletPkg,$extraPkg")
+            )
+            val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
+            DedupMerge.merge(db, a, b)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
+            assertEquals(
+                setOf(trPkg, ownPkg, walletPkg, extraPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+
+            DedupMerge.unmerge(db, linkFor(b).id)
+            // extraPkg era solo de B y sale ya; wallet sigue viva
+            // porque la unión de C la necesita.
+            assertEquals(
+                setOf(trPkg, ownPkg, walletPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+            DedupMerge.unmerge(db, db.dedupDao().linksForCanonical(a).single().id)
+            assertEquals(
+                setOf(trPkg, ownPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(a)!!)
+            )
+            assertEquals(
+                setOf(walletPkg, extraPkg),
+                PaymentCapture.seenSourcesOf(db.expenseDao().getById(b)!!)
+            )
+        }
+
     // ---------- auditoría: revalidación intra-transacción ----------
 
     @Test

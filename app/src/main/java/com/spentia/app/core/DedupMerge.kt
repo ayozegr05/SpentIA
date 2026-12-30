@@ -518,7 +518,11 @@ object DedupMerge {
      * Revert exactly what THIS union wrote, in place:
      * - `sourcesAdded`: a package only leaves `seenSources` when no
      *   other living union still needs it (its snapshot or its own
-     *   sourcesAdded) and it isn't the canonical's own source.
+     *   sourcesAdded) and it isn't the canonical's own source. A
+     *   retained source transfers its removal duty to the oldest
+     *   living union carrying it — otherwise that union's own
+     *   `sourcesAdded` is empty (its merge added nothing new) and the
+     *   source would stay residual after it is undone.
      * - `fieldsAdded`: revert only while actual == introduced; a
      *   living union whose snapshot provides the field INHERITS the
      *   contribution (the canonical keeps its value, the entry moves
@@ -607,6 +611,24 @@ object DedupMerge {
                     else keep).sorted().joinToString(",")
                 )
             }
+            // Retained-for-others sources transfer the removal duty to
+            // the oldest living union carrying them (its snapshot or
+            // already its sourcesAdded — in the latter case the duty
+            // already exists and nothing is written).
+            addedSources.filter { it in neededElsewhere }.forEach { src ->
+                val dutyHeld = otherLive.any { l ->
+                    l.sourcesAdded?.split(",")?.contains(src) == true
+                }
+                if (!dutyHeld) {
+                    otherLive.sortedBy { it.linkedAt }
+                        .firstOrNull { l ->
+                            snapshotOf(l)?.let {
+                                src in PaymentCapture.seenSourcesOf(it)
+                            } == true
+                        }
+                        ?.let { transferSourceEntry(db, it.id, src) }
+                }
+            }
         }
         return e to conflicts
     }
@@ -636,6 +658,25 @@ object DedupMerge {
             .toMutableMap()
         lf[field] = PaymentCapture.FieldAdded(prev, introduced)
         db.dedupDao().updateLink(fresh.copy(fieldsAdded = gson.toJson(lf)))
+    }
+
+    /** Same discipline as [transferFieldEntry]: the row is re-read so
+     *  several sources transferred to the same union in one pass never
+     *  clobber each other. */
+    private suspend fun transferSourceEntry(
+        db: SpentIADatabase,
+        linkId: Long,
+        source: String
+    ) {
+        val fresh = db.dedupDao().linkById(linkId) ?: return
+        val cur = fresh.sourcesAdded?.split(",")
+            ?.filter { it.isNotBlank() }?.toMutableList()
+            ?: mutableListOf()
+        if (source in cur) return
+        cur += source
+        db.dedupDao().updateLink(
+            fresh.copy(sourcesAdded = cur.sorted().joinToString(","))
+        )
     }
 
     // ---------- capture_events (replay identity) ----------
