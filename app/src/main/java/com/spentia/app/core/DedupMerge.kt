@@ -81,11 +81,22 @@ object DedupMerge {
      * of live unions. A canonical WITH recon_links is allowed — the
      * link keeps pointing at it.
      */
+    /**
+     * @param confirmAlias persist the observed endpoint pair as a
+     *  merchant alias (§8.3).
+     * @param allowSuccessive express authorization for a SUCCESSIVE
+     *  union (§8.2b): the absorbed's source is already represented
+     *  in the canonical. Suggestion confirmations must NOT pass it —
+     *  a stale suggestion could otherwise absorb a second purchase
+     *  from the same source. No automatic exceptions: the caller
+     *  states the intent explicitly.
+     */
     suspend fun merge(
         db: SpentIADatabase,
         canonicalId: Long,
         absorbedId: Long,
-        confirmAlias: Boolean = false
+        confirmAlias: Boolean = false,
+        allowSuccessive: Boolean = false
     ): Result = runCatching {
         PaymentCapture.captureMutex.withLock {
             db.withTransaction {
@@ -134,7 +145,7 @@ object DedupMerge {
                 // confirmación del usuario — TODAS las puertas del
                 // matcher se recomprueban sobre el estado persistido
                 // actual; nada se escribe si alguna falla.
-                revalidatePair(canon, absorbed)?.let {
+                revalidatePair(canon, absorbed, allowSuccessive)?.let {
                     return@withTransaction Result.Conflicted(it)
                 }
 
@@ -157,7 +168,8 @@ object DedupMerge {
      */
     private fun revalidatePair(
         canon: ExpenseEntity,
-        absorbed: ExpenseEntity
+        absorbed: ExpenseEntity,
+        allowSuccessive: Boolean
     ): String? {
         if (canon.amountCents != absorbed.amountCents) {
             return "importes distintos"
@@ -180,12 +192,21 @@ object DedupMerge {
         if (!PaymentCapture.mergeEligible(rc, ra)) {
             return "roles de fuente no emparejables (solo banco↔Wallet)"
         }
-        // seenSources (auditoría): el absorbido no puede representar
-        // ya la fuente del canónico — eso arrastraría una segunda
-        // compra de esa fuente (p. ej. un movimiento Wallet que ya
-        // fusionó un cargo TR previo). La dirección contraria — la
-        // fuente del absorbido presente en el canónico — es la forma
-        // de las uniones sucesivas legítimas de §8.2b y se permite.
+        // seenSources (auditoría), ambas direcciones:
+        // - La fuente del absorbido ya representada en el canónico
+        //   → sugerencia obsoleta: absorbería una segunda compra de
+        //   la misma fuente. Solo la autorización expresa de unión
+        //   sucesiva (§8.2b, allowSuccessive) la permite — nunca una
+        //   excepción automática.
+        // - La fuente del canónico presente en el absorbido → la fila
+        //   ya arrastra una compra de esa fuente (p. ej. un Wallet que
+        //   fusionó un cargo TR previo): rechazo incondicional.
+        if (!allowSuccessive &&
+            absorbed.sourcePackage in PaymentCapture.seenSourcesOf(canon)
+        ) {
+            return "la fuente del absorbido ya está representada " +
+                "en el canónico"
+        }
         if (canon.sourcePackage in PaymentCapture.seenSourcesOf(absorbed)) {
             return "el absorbido ya representa la fuente del canónico"
         }

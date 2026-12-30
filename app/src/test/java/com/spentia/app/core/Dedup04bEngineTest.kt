@@ -238,7 +238,7 @@ class Dedup04bEngineTest {
             val b = db.expenseDao().insert(walletExpense(cat = 5))
             val c = db.expenseDao().insert(walletExpense(cat = 5, ts = t0 + 300_000))
             assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Merged)
-            assertTrue(DedupMerge.merge(db, a, c) is DedupMerge.Result.Merged)
+            assertTrue(DedupMerge.merge(db, a, c, allowSuccessive = true) is DedupMerge.Result.Merged)
             assertEquals(5L, db.expenseDao().getById(a)!!.categoryId)
 
             // Deshacer B: la contribución pasa a la unión viva de C.
@@ -261,7 +261,7 @@ class Dedup04bEngineTest {
             val b = db.expenseDao().insert(walletExpense(cat = 5))
             val c = db.expenseDao().insert(walletExpense(cat = 7, ts = t0 + 300_000))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
             DedupMerge.unmerge(db, linkFor(b).id)
             // C aportaba otro valor distinto — el campo pasa a él.
             assertEquals(7L, db.expenseDao().getById(a)!!.categoryId)
@@ -338,7 +338,7 @@ class Dedup04bEngineTest {
             val b = db.expenseDao().insert(walletExpense())
             val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
             DedupMerge.unmerge(db, linkFor(b).id)
             // wallet sigue siendo procedencia viva de la unión de C.
             assertTrue(
@@ -421,7 +421,7 @@ class Dedup04bEngineTest {
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
 
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
             // Una sola fila efectiva (X→A); reclamaciones B:REPOINTED, C:MERGED.
             assertNotNull(db.reconDao().vetoForPair("tx-x", a))
             assertNull(db.reconDao().vetoForPair("tx-x", b))
@@ -453,7 +453,7 @@ class Dedup04bEngineTest {
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
 
             // Orden inverso: C primero (MERGED recrea), luego B.
             DedupMerge.unmerge(db, linkFor(c).id)
@@ -474,7 +474,7 @@ class Dedup04bEngineTest {
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
 
             val vetoRow = db.reconDao().vetoForPair("tx-x", a)!!
             ReconUndo.revokeVeto(db, vetoRow.id)
@@ -515,7 +515,7 @@ class Dedup04bEngineTest {
             val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
 
             ExpenseRepository(db.expenseDao(), db).deleteById(a)
             assertNull(db.expenseDao().getById(a))
@@ -786,7 +786,7 @@ class Dedup04bEngineTest {
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-y", expenseId = c))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
 
             DedupMerge.unmerge(db, linkFor(b).id)
             val linkC = db.dedupDao().linksForCanonical(a).single()
@@ -825,7 +825,7 @@ class Dedup04bEngineTest {
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = b))
             db.reconDao().insertVeto(ReconVetoEntity(transactionId = "tx-x", expenseId = c))
             DedupMerge.merge(db, a, b)
-            DedupMerge.merge(db, a, c)
+            DedupMerge.merge(db, a, c, allowSuccessive = true)
 
             // Deshacer C primero (su reclamación era MERGED):
             // recrea (tx-x→C); la fila (tx-x→A) sigue sirviendo a B.
@@ -977,18 +977,44 @@ class Dedup04bEngineTest {
         }
 
     @Test
-    fun `successive same-source unions stay legitimate`() =
+    fun `successive same-source unions need express authorization`() =
         runBlocking {
-            // La dirección permitida: el canónico ya contiene la
-            // fuente del nuevo absorbido (unión sucesiva §8.2b).
+            // TR A + Wallet B + Wallet C: tras A←B, la fuente wallet
+            // ya está representada en A. Sin autorización expresa la
+            // unión se rechaza — podría ser una segunda compra real.
             val a = db.expenseDao().insert(trExpense())
             val b = db.expenseDao().insert(walletExpense())
             val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
             assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Merged)
-            // c.sourcePackage (wallet) ya está en seenSources de A —
-            // sigue siendo una unión válida.
-            assertTrue(DedupMerge.merge(db, a, c) is DedupMerge.Result.Merged)
+            assertTrue(DedupMerge.merge(db, a, c) is DedupMerge.Result.Conflicted)
+            // Con la autorización expresa (§8.2b) la unión es válida.
+            assertTrue(
+                DedupMerge.merge(db, a, c, allowSuccessive = true)
+                    is DedupMerge.Result.Merged
+            )
             assertEquals(2, db.dedupDao().linksForCanonical(a).size)
+        }
+
+    @Test
+    fun `stale suggestion path keeps two legitimate purchases`() =
+        runBlocking {
+            // Recorrido completo: dos compras reales (cargo TR visto
+            // en Wallet dos veces). La sugerencia inicial contempla
+            // ambos pares; tras confirmar A←B, la sugerencia obsoleta
+            // A←C queda rechazada sin escrituras.
+            val a = db.expenseDao().insert(trExpense())
+            val b = db.expenseDao().insert(walletExpense())
+            val c = db.expenseDao().insert(walletExpense(ts = t0 + 300_000))
+            val suggestions = DedupReview.suggest(db)
+            assertTrue(suggestions.any { it.canonicalId == a })
+
+            assertTrue(DedupMerge.merge(db, a, b) is DedupMerge.Result.Merged)
+            val stale = DedupMerge.merge(db, a, c)
+            assertTrue(stale is DedupMerge.Result.Conflicted)
+            // Dos gastos legítimos: la unión A←B y la segunda compra C.
+            assertNotNull(db.expenseDao().getById(c))
+            assertEquals(2, db.expenseDao().getAll().size)
+            assertEquals(1, db.dedupDao().linksForCanonical(a).size)
         }
 
     // ---------- auditoría: cláusula de tarjeta estricta ----------
