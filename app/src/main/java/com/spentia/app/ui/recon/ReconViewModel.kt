@@ -84,24 +84,40 @@ class ReconViewModel @Inject constructor(
         private set
     /** Queued notices, oldest first. A refused action's warning must
      *  survive the in-flight operation's own result — an overwrite
-     *  would silently erase a rejection the user never saw. All
-     *  accesses happen on the main thread (UI calls + Main.immediate
-     *  continuations). */
-    private val pendingMessages = ArrayDeque<String>()
+     *  would silently erase a rejection the user never saw. Each
+     *  notice carries a unique id so the UI can key its effect on it:
+     *  two consecutive identical texts still deliver (same string
+     *  would not restart a keyed LaunchedEffect and the queue would
+     *  stall). All accesses happen on the main thread. */
+    private data class Notice(val id: Long, val text: String)
+
+    private val pendingMessages = ArrayDeque<Notice>()
+    private var nextNoticeId = 0L
 
     var message by mutableStateOf<String?>(null)
         private set
 
+    /** Unique id of the visible notice — changes on every head
+     *  rotation even when consecutive texts are identical. */
+    var messageId by mutableStateOf(0L)
+        private set
+
     /** Enqueues a notice; the visible one is always the queue head. */
     private fun post(msg: String) {
-        pendingMessages.addLast(msg)
-        if (message == null) message = pendingMessages.first()
+        pendingMessages.addLast(Notice(++nextNoticeId, msg))
+        if (message == null) {
+            val n = pendingMessages.first()
+            message = n.text
+            messageId = n.id
+        }
     }
 
     /** Consume the visible notice — the next queued one surfaces. */
     fun consumeMessage() {
         if (pendingMessages.isNotEmpty()) pendingMessages.removeFirst()
-        message = pendingMessages.firstOrNull()
+        val n = pendingMessages.firstOrNull()
+        message = n?.text
+        if (n != null) messageId = n.id
     }
 
     /** Serializes engine writes and reloads: a refresh issued while an

@@ -477,4 +477,58 @@ class ReconViewModelTest {
         vm.consumeMessage()
         assertNull(vm.message)
     }
+
+    @Test
+    fun `identical refused notices each surface with a fresh id`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        // In-flight op + TWO refused taps producing identical texts.
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        settle()
+        // First identical notice is the head…
+        val firstId = vm.messageId
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        vm.consumeMessage()
+        // …the second has the SAME text but a NEW id — a UI effect
+        // keyed on messageId re-fires instead of stalling the queue.
+        assertEquals(
+            "Ya hay una operación en curso — espera a que termine",
+            vm.message
+        )
+        assertFalse(firstId == vm.messageId)
+        vm.consumeMessage()
+        // …and the pending operation's result surfaces last, in order.
+        assertEquals("Se mantendrán separados", vm.message)
+        vm.consumeMessage()
+        assertNull(vm.message)
+    }
+
+    @Test
+    fun `ui-style consumption delivers every notice exactly once`() {
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        settle()
+        assertTrue(vm.keepSeparate(suggestionFor(a, b)))
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        assertFalse(vm.keepSeparate(suggestionFor(a, b)))
+        settle()
+        // What ReconScreen's LaunchedEffect does: react to each new
+        // messageId, show the head and consume it until empty.
+        var delivered = 0
+        var lastSeenId = 0L
+        while (vm.message != null) {
+            if (vm.messageId != lastSeenId) {
+                delivered++
+                lastSeenId = vm.messageId
+            }
+            vm.consumeMessage()
+        }
+        assertEquals(3, delivered)
+    }
 }

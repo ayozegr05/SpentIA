@@ -54,7 +54,10 @@ fun ReconScreen(
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { viewModel.refresh() }
-    LaunchedEffect(viewModel.message) {
+    // Keyed on the notice id: consecutive identical texts still
+    // deliver — an equal string would never restart the effect and
+    // the queue would stall on its head.
+    LaunchedEffect(viewModel.messageId) {
         viewModel.message?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
             viewModel.consumeMessage()
