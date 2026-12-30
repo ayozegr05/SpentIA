@@ -156,3 +156,54 @@ fun DedupLinkEntity.eventRefs(): List<DedupEventRef> {
         }
     }.getOrDefault(emptyList())
 }
+
+/**
+ * DEDUP-04b: one veto claim inside [DedupLinkEntity.reassignedVetoIds]
+ * (design §8.2a) — the provenance of a `recon_vetoes` row the union
+ * re-assigned from the absorbed expense to the canonical one.
+ *
+ * - `REPOINTED`: no `(txid → canonical)` row existed — this union's
+ *   row moved; `vetoId` tracks the physical row it owns.
+ * - `MERGED`: a `(txid → canonical)` row already existed — this
+ *   union's row was deleted; `vetoId` stays NULL and the surviving
+ *   row serves every live claim of the pair.
+ *
+ * `active=false` means the user revoked the shared row — a revoked
+ * claim is never resurrected on unmerge.
+ */
+data class DedupVetoClaim(
+    val txid: String,
+    val origExpenseId: Long,
+    val createdAt: Long,
+    val vetoId: Long?,
+    val mode: String,
+    val active: Boolean = true
+) {
+    companion object {
+        const val REPOINTED = "REPOINTED"
+        const val MERGED = "MERGED"
+    }
+}
+
+/** Parses [DedupLinkEntity.reassignedVetoIds] into typed claims.
+ *  Malformed JSON yields an empty list — an unmerge over such a row
+ *  skips veto restoration without failing. */
+fun DedupLinkEntity.vetoClaims(): List<DedupVetoClaim> {
+    val raw = reassignedVetoIds ?: return emptyList()
+    return runCatching {
+        val arr = com.google.gson.JsonParser.parseString(raw).asJsonArray
+        arr.mapNotNull { el ->
+            val o = el.asJsonObject
+            DedupVetoClaim(
+                txid = o.get("txid").asString,
+                origExpenseId = o.get("origExpenseId").asLong,
+                createdAt = o.get("createdAt").asLong,
+                vetoId = o.get("vetoId")?.takeIf { it.isJsonPrimitive }
+                    ?.asLong,
+                mode = o.get("mode").asString,
+                active = o.get("active")?.takeIf { it.isJsonPrimitive }
+                    ?.asBoolean ?: true
+            )
+        }
+    }.getOrDefault(emptyList())
+}

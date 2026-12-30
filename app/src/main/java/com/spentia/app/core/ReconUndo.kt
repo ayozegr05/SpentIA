@@ -122,9 +122,18 @@ object ReconUndo {
         }
     }.getOrElse { Result.Failed(it.message ?: it.javaClass.simpleName) }
 
-    /** Explicit veto revocation — the pair becomes evaluable again. */
+    /** Explicit veto revocation — the pair becomes evaluable again.
+     *  DEDUP-04b: if the row served dedup veto claims (§8.2a), every
+     *  live claim for the pair is deactivated — a revoked claim is
+     *  never resurrected by a later unmerge. */
     suspend fun revokeVeto(db: SpentIADatabase, vetoId: Long) {
-        db.withTransaction { db.reconDao().deleteVetoById(vetoId) }
+        db.withTransaction {
+            val veto = db.reconDao().vetoById(vetoId) ?: return@withTransaction
+            DedupMerge.deactivateClaimsFor(
+                db, veto.transactionId, veto.expenseId
+            )
+            db.reconDao().deleteVetoById(vetoId)
+        }
     }
 
     // ---------- Case A: import link — materialise the CSV row ----------

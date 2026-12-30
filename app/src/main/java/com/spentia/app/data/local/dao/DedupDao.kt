@@ -76,6 +76,16 @@ interface DedupDao {
     @Query("SELECT * FROM merchant_aliases WHERE id = :id")
     suspend fun aliasById(id: Long): MerchantAliasEntity?
 
+    /** Exact normalized endpoint pair — dedup before insert so a
+     *  repeated confirmation can never hit the UNIQUE index. */
+    @Query(
+        "SELECT * FROM merchant_aliases WHERE identityA = :identityA " +
+            "AND pkgA = :pkgA AND identityB = :identityB AND pkgB = :pkgB"
+    )
+    suspend fun aliasForEndpoints(
+        identityA: String, pkgA: String, identityB: String, pkgB: String
+    ): MerchantAliasEntity?
+
     @Query("SELECT * FROM merchant_aliases")
     suspend fun allAliases(): List<MerchantAliasEntity>
 

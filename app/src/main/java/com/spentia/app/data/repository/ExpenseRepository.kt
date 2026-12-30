@@ -146,6 +146,11 @@ class ExpenseRepository @Inject constructor(
     }
 
     suspend fun deleteById(id: Long) = database.withTransaction {
+        // DEDUP-04b (§8.2c): si el gasto es canónico de uniones
+        // manuales vivas, sus absorbidos se restauran PRIMERO en la
+        // misma transacción — si alguna restauración falla (id
+        // ocupado) lanza y el borrado entero aborta, sin pérdidas.
+        com.spentia.app.core.DedupMerge.restoreAbsorbedForDelete(database, id)
         dao.deleteById(id)
         // RECON-01a: links/vetoes die with their expense — the txid is
         // freed (case A) or the CSV canonical row is gone (case B).
