@@ -2,6 +2,7 @@ package com.spentia.app.ui.dashboard
 
 import android.os.Looper
 import androidx.room.Room
+import androidx.room.withTransaction
 import com.spentia.app.core.DedupMerge
 import com.spentia.app.core.DedupReview
 import com.spentia.app.core.PaymentCapture
@@ -256,6 +257,36 @@ class DashboardReconBannerTest {
                     merchant = "QUIVER INN", ts = t0 + 172_920_000
                 )
             )
+        }
+        await { vm.reconPendingCount.value == 1 && bannerVisible == true }
+    }
+
+    @Test
+    fun `an atomic veto-plus-insert swap revives the banner`() {
+        // Under the old count comparison this fails: the total stays
+        // 1 through the whole swap, so pending == dismissed forever.
+        // Pair identity sees a suggestion the user never dismissed.
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        await { vm.reconPendingCount.value == 1 && bannerVisible == true }
+        vm.dismissReconBanner()
+        await { bannerVisible == false }
+        // Single Room transaction: veto A-B AND insert C-D atomically
+        // — the observer can only ever see the final total (1).
+        runBlocking {
+            db.withTransaction {
+                DedupReview.keepSeparate(db, a, b)
+                db.expenseDao().insert(
+                    trExpense(
+                        merchant = "ZENDRA MALL", ts = t0 + 172_800_000
+                    )
+                )
+                db.expenseDao().insert(
+                    walletExpense(
+                        merchant = "QUIVER INN", ts = t0 + 172_920_000
+                    )
+                )
+            }
         }
         await { vm.reconPendingCount.value == 1 && bannerVisible == true }
     }
