@@ -47,4 +47,14 @@ interface CaptureEventDao {
             "AND (sbnKey = :sbnKey OR (sbnKey IS NULL AND :sbnKey IS NULL))"
     )
     suspend fun candidatesFor(pkg: String, sbnKey: String?): List<CaptureEventEntity>
+
+    /** DEDUP-04b: every event currently correlated with an expense —
+     *  a manual union re-points them to the canonical row. */
+    @Query("SELECT * FROM capture_events WHERE expenseId = :expenseId")
+    suspend fun eventsForExpense(expenseId: Long): List<CaptureEventEntity>
+
+    /** DEDUP-04b: re-point one event's informational correlation to a
+     *  different expense (union/unmerge bookkeeping). */
+    @Query("UPDATE capture_events SET expenseId = :expenseId WHERE id = :id")
+    suspend fun repointTo(id: Long, expenseId: Long?)
 }

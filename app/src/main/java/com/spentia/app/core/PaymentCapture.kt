@@ -9,6 +9,7 @@ import com.spentia.app.data.local.entity.CaptureOutcome
 import com.spentia.app.data.local.entity.ChargeState
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.parser.NotificationParser
 import kotlinx.coroutines.sync.Mutex
@@ -68,8 +69,8 @@ import java.time.ZoneId
  */
 object PaymentCapture {
 
-    private const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
-    private const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
+    internal const val DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000L
+    internal const val PAYPAL_PKG = "com.paypal.android.p2pmobile"
     const val GMAIL_PKG = "com.google.android.gm"
     internal const val WALLET_PKG = "com.google.android.apps.walletnfcrel"
     private const val DAY_MS = 86_400_000L
@@ -408,8 +409,13 @@ object PaymentCapture {
                 // preautorización independiente, no la cuota.
                 !(probableHold && it.installmentPlanId != null)
         }
+        // DEDUP-04b: alias comerciales confirmados por el usuario —
+        // pueden corroborar una pareja que el léxico no alcanza.
+        val merchantAliases = db.dedupDao().allAliases()
         val corroborated = plausible.filter {
-            corroboratedFor(packageName, content, expense.merchant, it)
+            corroboratedFor(
+                packageName, content, expense.merchant, it, merchantAliases
+            )
         }
         // Elegibilidad por comercio (auditorías #1/#2): la corroboración
         // parcial admite candidatos con tokens comunes, pero dos nombres
@@ -422,9 +428,16 @@ object PaymentCapture {
         // así un comercio editado a mano por el usuario no contradice la
         // evidencia de su propia notificación.
         val newIds = identityTokens(expense.merchant, content)
+        // DEDUP-04b: un alias confirmado hace la pareja identitariamente
+        // compatible — la corroboración de comercio queda acreditada
+        // por la correspondencia explícita del usuario, no por léxico.
+        fun aliasBacked(cand: ExpenseEntity) = aliasCorroborated(
+            merchantAliases, packageName, expense.merchant, cand
+        )
         val eligible = corroborated.filter { cand ->
             val old = identityTokens(cand.merchant, cand.rawText)
-            (newIds - old).isEmpty() || (old - newIds).isEmpty()
+            (newIds - old).isEmpty() || (old - newIds).isEmpty() ||
+                aliasBacked(cand)
         }
         // Sin coincidencia exacta, la abreviatura solo fusiona si los
         // elegibles son equivalentes ENTRE SÍ: "MERCADONA" es compatible
@@ -432,17 +445,21 @@ object PaymentCapture {
         // mutuamente — emparejar sería arbitrario, así que el movimiento
         // se conserva y la ambigüedad queda registrada (auditoría #3).
         // Con coincidencia exacta basta la preferencia de identidad.
+        // Los candidatos por alias no entran en la contradicción
+        // léxica: su identidad ya está autorizada por el usuario.
         val exactPool = if (newIds.isEmpty()) emptyList() else
             eligible.filter {
                 identityTokens(it.merchant, it.rawText) == newIds
             }
-        val candidateIds = eligible.map { identityTokens(it.merchant, it.rawText) }
+        val aliasBackedSet = eligible.filter { aliasBacked(it) }.toSet()
+        val candidateIds = (eligible - aliasBackedSet)
+            .map { identityTokens(it.merchant, it.rawText) }
         val mutuallyContradictory = candidateIds.any { a ->
             candidateIds.any { b -> (a - b).isNotEmpty() && (b - a).isNotEmpty() }
         }
         val pool = when {
             exactPool.isNotEmpty() -> exactPool
-            mutuallyContradictory -> emptyList()
+            mutuallyContradictory -> eligible.filter { it in aliasBackedSet }
             else -> eligible
         }
         val note = when {
@@ -875,9 +892,9 @@ object PaymentCapture {
     // ---------- Política source-aware ----------
 
     /** Rol de la fuente: institución financiera vs intermediario/canal. */
-    private enum class Role { BANK, WALLET, PAYPAL, GMAIL }
+    internal enum class Role { BANK, WALLET, PAYPAL, GMAIL }
 
-    private fun roleOf(pkg: String): Role = when (pkg) {
+    internal fun roleOf(pkg: String): Role = when (pkg) {
         GMAIL_PKG -> Role.GMAIL
         PAYPAL_PKG -> Role.PAYPAL
         WALLET_PKG -> Role.WALLET
@@ -897,7 +914,7 @@ object PaymentCapture {
      * activa (cada notificación genera su movimiento) y los recordatorios
      * / totales de plan ambiguos se siguen rechazando.
      */
-    private fun mergeEligible(newRole: Role, oldRole: Role): Boolean =
+    internal fun mergeEligible(newRole: Role, oldRole: Role): Boolean =
         newRole != oldRole &&
             setOf(newRole, oldRole) == setOf(Role.BANK, Role.WALLET)
 
@@ -907,19 +924,79 @@ object PaymentCapture {
      * BANCO evidencie PayPal en su propio texto (el provisional nunca
      * corrobora un cargo ajeno).
      */
-    private fun corroboratedFor(
+    internal fun corroboratedFor(
         packageName: String,
         content: String,
         newMerchant: String?,
-        existing: ExpenseEntity
+        existing: ExpenseEntity,
+        aliases: List<MerchantAliasEntity> = emptyList()
     ): Boolean {
         // La única pareja elegible es banco↔Wallet: Wallet solo prueba
         // identidad cuando la tarjeta subyacente es identificable y
         // coincide con el banco del cargo ("con Trade Republic Visa
         // Card"); sin emisor no hay fusión. Las parejas PayPal/Gmail no
         // llegan aquí (mergeEligible las excluye hasta DEDUP-01c).
-        return merchantCorroborated(content, newMerchant, existing) &&
+        // DEDUP-04b: un alias confirmado puede corroborar la puerta de
+        // comercio — TODAS las demás puertas (emisor, roles, vetos)
+        // siguen aplicando íntegras.
+        return (merchantCorroborated(content, newMerchant, existing) ||
+            aliasCorroborated(aliases, packageName, newMerchant, existing)) &&
             issuerMatch(packageName, content, existing)
+    }
+
+    /**
+     * Identidad comercial completa normalizada de un nombre de
+     * comercio (DEDUP-04 §8.3): minúsculas, sin acentos, espacios
+     * compactados. `null`/blanco no forma extremo de alias.
+     */
+    internal fun merchantIdentity(merchant: String?): String? =
+        merchant?.let { normalize(it).replace(Regex("\\s+"), " ").trim() }
+            ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Puerta de comercio vía alias (§8.3): los extremos son tuplas
+     * completas (merchantIdentity, packageName). Solo se acepta la
+     * pareja original (lado nuevo = E1, lado existente = E2) o la
+     * inversión completa de ambos extremos. Paquetes intercambiados,
+     * fuentes distintas o coincidencias parciales se rechazan. El
+     * alias NUNCA es transitivo — cada par es una correspondencia
+     * exacta entre dos extremos observados.
+     */
+    internal fun aliasCorroborated(
+        aliases: List<MerchantAliasEntity>,
+        packageName: String,
+        newMerchant: String?,
+        existing: ExpenseEntity
+    ): Boolean {
+        if (aliases.isEmpty()) return false
+        val newId = merchantIdentity(newMerchant) ?: return false
+        val oldId = merchantIdentity(existing.merchant) ?: return false
+        return aliases.any { a ->
+            (a.identityA == newId && a.pkgA == packageName &&
+                a.identityB == oldId && a.pkgB == existing.sourcePackage) ||
+                (a.identityB == newId && a.pkgB == packageName &&
+                    a.identityA == oldId && a.pkgA == existing.sourcePackage)
+        }
+    }
+
+    /**
+     * Comprobación por pareja (sugerencias 04b): la misma evidencia
+     * léxica de [merchantCorroborated] aplicada entre dos gastos
+     * persistidos — cada lado aporta su comercio + texto.
+     */
+    internal fun merchantCorroboratedPair(
+        a: ExpenseEntity,
+        b: ExpenseEntity
+    ): Boolean {
+        val aIds = identityTokens(a.merchant, a.rawText)
+        val bIds = identityTokens(b.merchant, b.rawText)
+        val aPool = significantTokens(
+            listOfNotNull(a.merchant, a.rawText).joinToString(" ")
+        ) + aIds
+        val bPool = significantTokens(
+            listOfNotNull(b.merchant, b.rawText).joinToString(" ")
+        ) + bIds
+        return aIds.any { it in bPool } || bIds.any { it in aPool }
     }
 
     /**
@@ -927,13 +1004,30 @@ object PaymentCapture {
      * Republic Visa Card" (Wallet) vs cargo de Trade Republic. Sin
      * evidencia en alguna parte no hay match — el movimiento se conserva.
      */
-    private fun issuerMatch(
+    /**
+     * Procedencia institucional del emisor (DEDUP-04b, auditoría):
+     * el paquete bancario ES la institución; Wallet solo acredita
+     * mediante la evidencia válida de su cláusula de tarjeta
+     * ("con <emisor> <marca> Card" al cierre — la misma que se
+     * persiste en `issuerEvidence`). Un nombre de comercio que
+     * menciona un banco ("TRADE REPUBLIC STORE … con BBVA Visa
+     * Card" → BBVA) NUNCA acredita ese emisor, y una fila histórica
+     * sin `issuerEvidence` persistido permanece desconocida — su
+     * texto puede haber sido editado manualmente.
+     */
+    internal fun institutionalIssuer(pkg: String, content: String?): String? =
+        issuerOfPackage(pkg) ?: cardIssuerEvidence(pkg, content)
+
+    internal fun institutionalIssuer(e: ExpenseEntity): String? =
+        issuerOfPackage(e.sourcePackage) ?: e.issuerEvidence
+
+    internal fun issuerMatch(
         packageName: String,
         content: String,
         existing: ExpenseEntity
     ): Boolean {
-        val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
-        val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
+        val newIssuer = institutionalIssuer(packageName, content)
+        val oldIssuer = institutionalIssuer(existing)
         return newIssuer != null && newIssuer == oldIssuer
     }
 
@@ -960,7 +1054,7 @@ object PaymentCapture {
         Regex("""\b${Regex.escape(alias)}\b""", RegexOption.IGNORE_CASE) to canonical
     }
 
-    private fun issuerOf(content: String?): String? =
+    internal fun issuerOf(content: String?): String? =
         content?.let { c ->
             issuerAliases.firstOrNull { (re, _) -> re.containsMatchIn(c) }?.second
         }
@@ -1033,27 +1127,27 @@ object PaymentCapture {
      * Sin evidencia no hay conflicto — pero la corroboración sigue
      * siendo necesaria aparte.
      */
-    private fun issuerConflict(
+    internal fun issuerConflict(
         packageName: String,
         content: String,
         existing: ExpenseEntity
     ): Boolean {
-        val newIssuer = issuerOf(content) ?: issuerOfPackage(packageName)
-        val oldIssuer = issuerOf(existing.rawText) ?: issuerOfPackage(existing.sourcePackage)
+        val newIssuer = institutionalIssuer(packageName, content)
+        val oldIssuer = institutionalIssuer(existing)
         return newIssuer != null && oldIssuer != null && newIssuer != oldIssuer
     }
 
     // ---------- Procedencia de fuentes ----------
 
     /** Fuentes ya representadas por el movimiento (csv; NULL = sourcePackage). */
-    private fun seenSourcesOf(e: ExpenseEntity): Set<String> =
+    internal fun seenSourcesOf(e: ExpenseEntity): Set<String> =
         (e.seenSources ?: e.sourcePackage).split(",").toSet()
 
     /**
      * Añade la fuente entrante preservando la procedencia efectiva: en
      * filas legacy (seenSources NULL) el sourcePackage original cuenta.
      */
-    private fun appendSource(e: ExpenseEntity, pkg: String): String =
+    internal fun appendSource(e: ExpenseEntity, pkg: String): String =
         seenSourcesOf(e).plus(pkg)
             .filter { it.isNotBlank() }
             .sorted()
@@ -1090,7 +1184,7 @@ object PaymentCapture {
         "transaction", "you", "your", "the", "and", "for", "with"
     )
 
-    private fun normalize(s: String): String =
+    internal fun normalize(s: String): String =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
             .replace(Regex("\\p{M}"), "")
 
@@ -1098,7 +1192,7 @@ object PaymentCapture {
      * Tokens significativos: letra, 3+ caracteres, fuera de la lista
      * genérica. Los números ("240" de "2,40 €") no corroboran.
      */
-    private fun significantTokens(s: String?): Set<String> =
+    internal fun significantTokens(s: String?): Set<String> =
         s?.let { normalize(it) }
             ?.split(Regex("[^\\p{L}0-9]+"))
             ?.filter { t -> t.length >= 3 && t.any(Char::isLetter) && t !in genericTokens }
@@ -1159,7 +1253,7 @@ object PaymentCapture {
      * reconocidos — nunca vocabulario de plantilla de notificación ni
      * palabras de estado. Las rutas PayPal usan [paypalEvidenceTokens].
      */
-    private fun identityTokens(merchant: String?, text: String?): Set<String> =
+    internal fun identityTokens(merchant: String?, text: String?): Set<String> =
         significantTokens(merchant) + merchantishTokens(text) +
             formatMerchantTokens(text)
 
@@ -1168,7 +1262,7 @@ object PaymentCapture {
      * el material del otro. Palabras del cuerpo ("has", "paid", "eur")
      * nunca corroboran — el comercio es la única evidencia comparable.
      */
-    private fun merchantCorroborated(
+    internal fun merchantCorroborated(
         content: String,
         newMerchant: String?,
         existing: ExpenseEntity
@@ -1183,7 +1277,7 @@ object PaymentCapture {
     }
 
     /** type puede ser NULL en filas antiguas: equivale a EXPENSE. */
-    private fun directionOf(e: ExpenseEntity): String =
+    internal fun directionOf(e: ExpenseEntity): String =
         e.type ?: ExpenseType.EXPENSE
 
     /**
@@ -1193,7 +1287,7 @@ object PaymentCapture {
      * AliExpress" vs "en PayPal").
      * A mayor rango, mejor fuente para fusionar.
      */
-    private fun sourceRank(pkg: String): Int = when (pkg) {
+    internal fun sourceRank(pkg: String): Int = when (pkg) {
         GMAIL_PKG -> 0
         WALLET_PKG -> 1
         PAYPAL_PKG -> 3

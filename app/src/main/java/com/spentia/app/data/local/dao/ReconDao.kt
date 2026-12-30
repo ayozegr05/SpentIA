@@ -72,6 +72,22 @@ interface ReconDao {
     @Query("SELECT * FROM recon_vetoes")
     suspend fun allVetoes(): List<ReconVetoEntity>
 
+    @Query("SELECT * FROM recon_vetoes WHERE id = :id")
+    suspend fun vetoById(id: Long): ReconVetoEntity?
+
+    /** DEDUP-04b: the single effective veto row of a (txid, expense)
+     *  pair (UNIQUE) — the shared resource veto claims track. */
+    @Query(
+        "SELECT * FROM recon_vetoes WHERE transactionId = :txId " +
+            "AND expenseId = :expenseId"
+    )
+    suspend fun vetoForPair(txId: String, expenseId: Long): ReconVetoEntity?
+
+    /** DEDUP-04b: every veto row owned by an expense — a union
+     *  re-assigns them to the canonical row as claims (§8.2a). */
+    @Query("SELECT * FROM recon_vetoes WHERE expenseId = :expenseId")
+    suspend fun vetoesForExpense(expenseId: Long): List<ReconVetoEntity>
+
     @Insert
     suspend fun insertAllLinks(links: List<ReconLinkEntity>)
 
