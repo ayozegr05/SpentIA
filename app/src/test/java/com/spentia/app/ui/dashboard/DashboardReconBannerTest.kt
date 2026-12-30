@@ -65,11 +65,12 @@ class DashboardReconBannerTest {
             SettingsRepository(context),
             FxRateRepository(db.fxRateDao())
         )
-        // Collecting showReconBanner subscribes reconPendingCount
-        // upstream (stateIn WhileSubscribed) — like the real screen.
+        // The screen collects both StateFlows; each stateIn is
+        // WhileSubscribed, so both need an active collector here.
         collectJob = collectScope.launch {
             vm.showReconBanner.collect { bannerVisible = it }
         }
+        collectScope.launch { vm.reconPendingCount.collect { } }
     }
 
     @After
@@ -114,11 +115,20 @@ class DashboardReconBannerTest {
             if (pred()) return
             Thread.sleep(20)
         }
+        val engine = runBlocking {
+            DedupReview.suggest(db).map {
+                it.canonicalId to it.absorbedId
+            }
+        }
+        val vetoIds = runBlocking {
+            db.dedupDao().allVetoes().map { it.expenseIdA to it.expenseIdB }
+        }
         org.junit.Assert.fail(
             "banner state did not reach expectation " +
                 "(pending=${vm.reconPendingCount.value}, " +
                 "visible=${vm.showReconBanner.value}, " +
-                "collected=$bannerVisible)"
+                "collected=$bannerVisible, enginePairs=$engine, " +
+                "vetoes=$vetoIds)"
         )
     }
 
@@ -185,7 +195,7 @@ class DashboardReconBannerTest {
     // ---------- session dismissal ----------
 
     @Test
-    fun `dismissal hides the banner until new suggestions arrive`() {
+    fun `dismissal hides the current pending set`() {
         runBlocking {
             db.expenseDao().insert(trExpense())
             db.expenseDao().insert(walletExpense())
@@ -193,24 +203,60 @@ class DashboardReconBannerTest {
         await { vm.reconPendingCount.value == 1 && bannerVisible == true }
         vm.dismissReconBanner()
         await { bannerVisible == false }
-        // Same pending set stays dismissed — no repeated notice.
+        // The same pending set stays dismissed — no repeated notice.
         assertFalse(vm.showReconBanner.value)
-        // Genuinely new pending work pushes the count past the
-        // dismissed mark — the banner resurfaces. (Each new pair can
-        // produce several candidate suggestions — every matching
-        // bank↔wallet combination counts.)
+    }
+
+    @Test
+    fun `resolving a dismissed pair does not reactivate the banner`() {
+        // Two pairs >24h apart — each yields exactly one suggestion.
+        val a1 = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b1 = runBlocking { db.expenseDao().insert(walletExpense()) }
         runBlocking {
             db.expenseDao().insert(
-                trExpense(merchant = "OTRO COMERCIO", ts = t0 + 3_600_000)
+                trExpense(
+                    merchant = "ZENDRA MALL", ts = t0 + 172_800_000
+                )
             )
             db.expenseDao().insert(
                 walletExpense(
-                    merchant = "OTRO NOMBRE", ts = t0 + 3_700_000
+                    merchant = "QUIVER INN", ts = t0 + 172_920_000
                 )
             )
         }
-        await {
-            vm.reconPendingCount.value > 1 && bannerVisible == true
+        await { vm.reconPendingCount.value == 2 && bannerVisible == true }
+        vm.dismissReconBanner()
+        await { bannerVisible == false }
+        // Resolving one pair shrinks the count but the remaining
+        // pair is still the dismissed one — the banner stays hidden.
+        runBlocking { DedupReview.keepSeparate(db, a1, b1) }
+        await { vm.reconPendingCount.value == 1 && bannerVisible == false }
+    }
+
+    @Test
+    fun `a new pair revives the banner at the same pending count`() {
+        // The count-comparison bug: dismiss 1, resolve it, see 1 new
+        // — the total is unchanged but the PAIR is different.
+        val a = runBlocking { db.expenseDao().insert(trExpense()) }
+        val b = runBlocking { db.expenseDao().insert(walletExpense()) }
+        await { vm.reconPendingCount.value == 1 && bannerVisible == true }
+        vm.dismissReconBanner()
+        await { bannerVisible == false }
+        runBlocking { DedupReview.keepSeparate(db, a, b) }
+        await { vm.reconPendingCount.value == 0 && bannerVisible == false }
+        // A different pair at the SAME total count revives the banner.
+        runBlocking {
+            db.expenseDao().insert(
+                trExpense(
+                    merchant = "ZENDRA MALL", ts = t0 + 172_800_000
+                )
+            )
+            db.expenseDao().insert(
+                walletExpense(
+                    merchant = "QUIVER INN", ts = t0 + 172_920_000
+                )
+            )
         }
+        await { vm.reconPendingCount.value == 1 && bannerVisible == true }
     }
 }

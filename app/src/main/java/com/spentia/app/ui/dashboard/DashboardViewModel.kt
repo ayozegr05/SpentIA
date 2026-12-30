@@ -43,7 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -146,35 +146,44 @@ class DashboardViewModel @Inject constructor(
 
     // ---------- DEDUP-04d: banner de revisión pendiente ----------
 
-    /** Sugerencias de duplicado pendientes: las recalcula el motor
-     *  ante cualquier cambio en gastos, uniones dedup o vetos — nunca
-     *  un contador persistido que pueda quedar obsoleto. Cuando no
-     *  queda nada pendiente el descarte de sesión caduca solo: un
-     *  conjunto posterior es trabajo nuevo y vuelve a avisar. */
-    val reconPendingCount: StateFlow<Int> = combine(
+    /** Sugerencias de duplicado pendientes como IDENTIDAD de parejas
+     *  (ids de gasto normalizados menor..mayor): las recalcula el
+     *  motor ante cualquier cambio en gastos, uniones dedup o vetos —
+     *  nunca un estado persistido que pueda quedar obsoleto. */
+    private val reconPairs: StateFlow<Set<Pair<Long, Long>>> = combine(
         expenseRepository.observeAll(),
         db.invalidationTrackerFlow(
             "dedup_links", "dedup_vetoes", emitInitialState = true
         )
-    ) { _, _ -> DedupReview.suggest(db).size }
-        .onEach { if (it == 0) reconDismissedAt.value = -1 }
+    ) { _, _ ->
+        DedupReview.suggest(db).map {
+            minOf(it.canonicalId, it.absorbedId) to
+                maxOf(it.canonicalId, it.absorbedId)
+        }.toSet()
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet()
+    )
+
+    val reconPendingCount: StateFlow<Int> = reconPairs
+        .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    /** Contador en el que el usuario descartó el banner esta sesión
-     *  (-1 = nunca). Resolver pares baja el contador y lo mantiene
-     *  oculto; sugerencias genuinamente nuevas lo vuelven a mostrar —
-     *  sin avisos repetidos para el mismo conjunto pendiente. */
-    private val reconDismissedAt = MutableStateFlow(-1)
+    /** Parejas descartadas por el usuario esta sesión (en memoria —
+     *  jamás persistidas ni tocan las decisiones del usuario).
+     *  Resolver una pareja NO reactiva el banner; una pareja nueva
+     *  sí lo reactiva aunque el total coincida con el descartado. */
+    private val reconDismissed =
+        MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
 
     val showReconBanner: StateFlow<Boolean> = combine(
-        reconPendingCount, reconDismissedAt
-    ) { pending, dismissed -> pending > 0 && pending > dismissed }
+        reconPairs, reconDismissed
+    ) { pairs, dismissed -> pairs.any { it !in dismissed } }
         .stateIn(
             viewModelScope, SharingStarted.WhileSubscribed(5_000), false
         )
 
     fun dismissReconBanner() {
-        reconDismissedAt.value = reconPendingCount.value
+        reconDismissed.value = reconPairs.value
     }
 
     /**
