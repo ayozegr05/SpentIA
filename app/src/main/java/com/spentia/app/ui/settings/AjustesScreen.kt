@@ -59,6 +59,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.spentia.app.BuildConfig
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupCrypto
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.NotificationLogger
@@ -76,12 +77,16 @@ import java.util.Locale
 fun AjustesScreen(
     onBack: () -> Unit,
     onCsvImport: () -> Unit = {},
+    onRecon: () -> Unit = {},
     viewModel: AjustesViewModel = hiltViewModel()
 ) {
     val packages by viewModel.packages.collectAsState()
     val ignoreKeywords by viewModel.ignoreKeywords.collectAsState()
     val ticketScanConsent by viewModel.ticketScanConsent.collectAsState()
+    // DEDUP-04c: alias comerciales — listado + revocación en Ajustes.
+    LaunchedEffect(Unit) { viewModel.loadAliases() }
     var showTicketConsent by remember { mutableStateOf(false) }
+    var aliasToRevoke by remember { mutableStateOf<MerchantAliasEntity?>(null) }
     var customPackage by remember { mutableStateOf("") }
     var newIgnoreKeyword by remember { mutableStateOf("") }
 
@@ -587,6 +592,77 @@ fun AjustesScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Importar CSV de Trade Republic")
+                }
+                // DEDUP-04c: revisión de duplicados y reconciliaciones —
+                // sugerencias, uniones manuales, enlaces CSV y vetos.
+                OutlinedButton(
+                    onClick = onRecon,
+                    enabled = !opInFlight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Conciliaciones")
+                }
+                // Alias comerciales confirmados al unir: se consultan y
+                // se revocan aquí; revocar no deshace uniones pasadas.
+                if (viewModel.merchantAliases.isNotEmpty()) {
+                    Text(
+                        "Alias comerciales",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    viewModel.merchantAliases.forEach { alias ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${alias.labelA ?: alias.identityA} ↔ " +
+                                        (alias.labelB ?: alias.identityB),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    "${alias.pkgA.substringAfterLast('.')} ↔ " +
+                                        alias.pkgB.substringAfterLast('.'),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = {
+                                aliasToRevoke = alias
+                            }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Revocar alias"
+                                )
+                            }
+                        }
+                    }
+                }
+                aliasToRevoke?.let { alias ->
+                    AlertDialog(
+                        onDismissRequest = { aliasToRevoke = null },
+                        title = { Text("Revocar alias") },
+                        text = {
+                            Text(
+                                "«${alias.labelA ?: alias.identityA} ↔ " +
+                                    (alias.labelB ?: alias.identityB) +
+                                    "» dejará de corroborar parejas " +
+                                    "futuras. Las uniones ya hechas " +
+                                    "no se deshacen."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                viewModel.revokeAlias(alias.id)
+                                aliasToRevoke = null
+                            }) { Text("Revocar") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { aliasToRevoke = null }) {
+                                Text("Cancelar")
+                            }
+                        }
+                    )
                 }
                 if (pickerGate.busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
