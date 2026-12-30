@@ -1,13 +1,16 @@
 package com.spentia.app.ui.settings
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import android.content.Context
 import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
+import com.spentia.app.core.MerchantAliases
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
 import com.spentia.app.data.repository.SettingsRepository
@@ -16,8 +19,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 @HiltViewModel
 class AjustesViewModel @Inject constructor(
@@ -76,6 +81,23 @@ class AjustesViewModel @Inject constructor(
      *  caller was refused, not queued. */
     suspend fun exportBackup(): BackupManager.ExportResult? =
         BackupManager.exclusiveOp { BackupManager.export(db) }
+
+    // ---------- DEDUP-04c: alias comerciales confirmados ----------
+
+    var merchantAliases by mutableStateOf<List<MerchantAliasEntity>>(emptyList())
+        private set
+
+    fun loadAliases() = viewModelScope.launch(Dispatchers.IO) {
+        merchantAliases = MerchantAliases.list(db)
+    }
+
+    /** Revocación explícita — borra la correspondencia; las uniones
+     *  anteriores no se deshacen (se deshacen una a una en
+     *  Conciliaciones). */
+    fun revokeAlias(aliasId: Long) = viewModelScope.launch(Dispatchers.IO) {
+        MerchantAliases.revoke(db, aliasId)
+        merchantAliases = MerchantAliases.list(db)
+    }
 
     fun recoveryStatus(): RestoreRecovery.Status = RestoreRecovery.status(context)
 

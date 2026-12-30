@@ -45,6 +45,7 @@ import com.spentia.app.ui.chat.ChatScreen
 import com.spentia.app.ui.dashboard.DashboardScreen
 import com.spentia.app.ui.navigation.Screen
 import com.spentia.app.ui.onboarding.OnboardingScreen
+import com.spentia.app.ui.recon.ReconScreen
 import com.spentia.app.ui.rules.RulesScreen
 import com.spentia.app.ui.settings.AjustesScreen
 import com.spentia.app.ui.trips.TripsScreen
@@ -328,11 +329,17 @@ fun SpentIARoot(
             composable(Screen.Ajustes.route) {
                 AjustesScreen(
                     onBack = { navController.popBackStack() },
-                    onCsvImport = { navController.navigate(Screen.CsvImport.route) }
+                    onCsvImport = { navController.navigate(Screen.CsvImport.route) },
+                    onRecon = { navController.navigate(Screen.Recon.route) }
                 )
             }
             composable(Screen.CsvImport.route) {
                 com.spentia.app.ui.csvimport.CsvImportScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.Recon.route) {
+                ReconScreen(
                     onBack = { navController.popBackStack() }
                 )
             }
