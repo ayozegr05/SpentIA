@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.google.gson.JsonParser
 import com.spentia.app.data.local.entity.CategoryEntity
 import com.spentia.app.data.local.entity.DedupLinkEntity
+import com.spentia.app.data.local.entity.eventRefs
 import com.spentia.app.data.local.entity.DedupVetoEntity
 import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.MerchantAliasEntity
@@ -301,7 +302,8 @@ class Dedup04aSchemaTest {
                 fieldsAdded = "{\"categoryId\":{\"prev\":null,\"new\":1}}",
                 sourcesAdded = "com.wallet", absorbedEventRefs =
                         "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
-                            "\"postTime\":1700000120000}]"
+                            "\"postTime\":1700000120000," +
+                            "\"contentHash\":12345}]"
             ).withVetoClaims()
             db.dedupDao().insertLink(link)
             db.dedupDao().insertVeto(
@@ -586,6 +588,28 @@ class Dedup04aSchemaTest {
             BackupManager.restore(db, obj.toString()) is
                 BackupManager.RestoreResult.Invalid
         )
+        // A ref missing contentHash is equally invalid — identity is
+        // the full four-field replay tuple.
+        val obj2 = JsonParser.parseString(json).asJsonObject
+        obj2.getAsJsonArray("dedupLinks").add(
+            com.google.gson.JsonObject().apply {
+                addProperty("id", 1L)
+                addProperty("canonicalExpenseId", 1L)
+                addProperty("absorbedExpenseId", 50L)
+                addProperty("absorbedSnapshot", "{}")
+                addProperty(
+                    "absorbedEventRefs",
+                    "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
+                        "\"postTime\":1700000120000}]"
+                )
+                addProperty("matchTier", "MANUAL")
+                addProperty("linkedAt", 1L)
+            }
+        )
+        assertTrue(
+            BackupManager.restore(db, obj2.toString()) is
+                BackupManager.RestoreResult.Invalid
+        )
     }
 
     @Test
@@ -601,9 +625,11 @@ class Dedup04aSchemaTest {
                     absorbedSnapshot = "{}", matchTier = "MANUAL",
                     absorbedEventRefs =
                         "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
-                            "\"postTime\":1700000120000}," +
+                            "\"postTime\":1700000120000," +
+                            "\"contentHash\":12345}," +
                             "{\"pkg\":\"com.traderepublic\",\"sbnKey\":null," +
-                            "\"postTime\":1700000180000}]"
+                            "\"postTime\":1700000180000," +
+                            "\"contentHash\":67890}]"
                 )
             )
             val json = (BackupManager.export(db) as
@@ -628,4 +654,98 @@ class Dedup04aSchemaTest {
                 db2.close()
             }
         }
+
+    // ---------- event identity (04b contract) ----------
+
+    private fun ref(
+        pkg: String = "com.wallet", sbnKey: String? = "0|w|7",
+        postTime: Long = 1_700_000_120_000L, contentHash: Long = 12345L
+    ) = com.spentia.app.data.local.entity.DedupEventRef(
+        pkg, sbnKey, postTime, contentHash
+    )
+
+    private fun event(
+        pkg: String = "com.wallet", sbnKey: String? = "0|w|7",
+        postTime: Long = 1_700_000_120_000L, contentHash: Long = 12345L
+    ) = com.spentia.app.data.local.entity.CaptureEventEntity(
+        sourcePackage = pkg, sbnKey = sbnKey,
+        postTime = postTime, contentHash = contentHash,
+        outcome = "inserted"
+    )
+
+    @Test
+    fun `ref match requires the full identity including contentHash`() {
+        val r = ref()
+        assertTrue(r.matches(event()))
+        // Same package, key and postTime but a DIFFERENT contentHash
+        // is a different notification — never the same delivery.
+        assertTrue(!r.matches(event(contentHash = 99999L)))
+        assertTrue(!r.matches(event(pkg = "com.traderepublic")))
+        assertTrue(!r.matches(event(sbnKey = "0|w|8")))
+        assertTrue(!r.matches(event(postTime = 1_700_000_121_000L)))
+    }
+
+    @Test
+    fun `null sbnKey ref only matches null-key events`() {
+        val r = ref(sbnKey = null)
+        // A null-key ref resolves only events whose key is also NULL —
+        // an absent key never bridges to a keyed notification.
+        assertTrue(r.matches(event(sbnKey = null)))
+        assertTrue(!r.matches(event(sbnKey = "0|w|7")))
+    }
+
+    @Test
+    fun `candidatesFor narrows by package and null-safe key`() = runBlocking {
+        db.captureEventDao().insert(event())
+        db.captureEventDao().insert(event(contentHash = 99999L))
+        db.captureEventDao().insert(event(pkg = "com.traderepublic"))
+        db.captureEventDao().insert(event(sbnKey = null))
+        // Keyed ref: same key events only (two hashes — the engine's
+        // uniqueness guard sees both and skips the ambiguous re-point).
+        assertEquals(
+            2, db.captureEventDao().candidatesFor("com.wallet", "0|w|7").size
+        )
+        // Null-key ref: only the null-key event, never keyed ones.
+        assertEquals(
+            1, db.captureEventDao().candidatesFor("com.wallet", null).size
+        )
+    }
+
+    @Test
+    fun `eventRefs parses the persisted identity for 04b`() = runBlocking {
+        db.dedupDao().insertLink(
+            DedupLinkEntity(
+                canonicalExpenseId = 1, absorbedExpenseId = 50,
+                absorbedSnapshot = "{}", matchTier = "MANUAL",
+                absorbedEventRefs =
+                    "[{\"pkg\":\"com.wallet\",\"sbnKey\":\"0|w|7\"," +
+                        "\"postTime\":1700000120000,\"contentHash\":12345}," +
+                        "{\"pkg\":\"com.traderepublic\",\"sbnKey\":null," +
+                        "\"postTime\":1700000180000,\"contentHash\":67890}]"
+            )
+        )
+        val refs = db.dedupDao().allLinks().single().eventRefs()
+        assertEquals(2, refs.size)
+        assertEquals(
+            ref(), refs[0]
+        )
+        assertEquals(
+            ref(
+                pkg = "com.traderepublic", sbnKey = null,
+                postTime = 1_700_000_180_000L, contentHash = 67890L
+            ), refs[1]
+        )
+        // Malformed JSON degrades to empty — never a wrong re-point.
+        db.dedupDao().insertLink(
+            DedupLinkEntity(
+                canonicalExpenseId = 1, absorbedExpenseId = 51,
+                absorbedSnapshot = "{}", matchTier = "MANUAL",
+                absorbedEventRefs = "not json"
+            )
+        )
+        assertTrue(
+            db.dedupDao().allLinks()
+                .first { it.absorbedExpenseId == 51L }.eventRefs().isEmpty()
+        )
+    }
 }

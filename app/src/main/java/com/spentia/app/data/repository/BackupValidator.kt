@@ -429,6 +429,11 @@ object BackupValidator {
             if (!postTime.isJsonPrimitive || !postTime.asJsonPrimitive.isNumber) {
                 fail("dedup link $linkId event ref postTime is not a number")
             }
+            val hash = o.get("contentHash")
+                ?: fail("dedup link $linkId event ref lacks contentHash")
+            if (!hash.isJsonPrimitive || !hash.asJsonPrimitive.isNumber) {
+                fail("dedup link $linkId event ref contentHash is not a number")
+            }
         }
     }
 

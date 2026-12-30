@@ -41,14 +41,16 @@ data class DedupLinkEntity(
     val fieldsAdded: String? = null,
     /** CSV list of source packages this union added to seenSources. */
     val sourcesAdded: String? = null,
-    /** JSON list of captured-event IDENTITIES {pkg, sbnKey, postTime}
-     *  re-pointed absorbed→canonical; unmerge re-points them back to
-     *  the restored expense. Identity triples — never row ids: local
-     *  capture_event ids are meaningless after a backup restore on
-     *  this or another device (events are not exported) and reusing
-     *  them could corrupt an unrelated local event. If no event with
-     *  the recorded identity exists at unmerge time (pruned, or a
-     *  fresh install), the re-point is skipped — never fabricated. */
+    /** JSON list of captured-event IDENTITIES re-pointed
+     *  absorbed→canonical; unmerge re-points them back to the
+     *  restored expense. Each ref is the SAME identity PaymentCapture
+     *  uses for replay — {pkg, sbnKey, postTime, contentHash} —
+     *  never a row id: local capture_event ids are meaningless after
+     *  a backup restore on this or another device (events are not
+     *  exported) and reusing them could corrupt an unrelated local
+     *  event. If no event, or MORE than one, matches a ref at
+     *  unmerge time (pruned, fresh install, or ambiguous null-key
+     *  events), the re-point is skipped — never fabricated. */
     val absorbedEventRefs: String? = null,
     /** JSON list of veto claims {txid, origExpenseId, createdAt,
      *  vetoId, mode, active} — the full provenance of recon_vetoes
@@ -114,3 +116,43 @@ data class MerchantAliasEntity(
     val labelB: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+/**
+ * DEDUP-04a: one persisted event reference inside
+ * [DedupLinkEntity.absorbedEventRefs] — the same four-field
+ * identity [PaymentCapture] records for replay detection.
+ * [matches] is the exact comparison the unmerge engine (04b)
+ * applies: every field must equal and, for `sbnKey=null` refs,
+ * only events whose sbnKey is also NULL can match — an absent key
+ * never bridges to a keyed notification.
+ */
+data class DedupEventRef(
+    val pkg: String,
+    val sbnKey: String?,
+    val postTime: Long,
+    val contentHash: Long
+) {
+    fun matches(e: CaptureEventEntity): Boolean =
+        e.sourcePackage == pkg && e.sbnKey == sbnKey &&
+            e.postTime == postTime && e.contentHash == contentHash
+}
+
+/** Parses [DedupLinkEntity.absorbedEventRefs] into typed refs.
+ *  Malformed JSON yields an empty list — the validator already
+ *  rejects malformed files at backup boundaries. */
+fun DedupLinkEntity.eventRefs(): List<DedupEventRef> {
+    val raw = absorbedEventRefs ?: return emptyList()
+    return runCatching {
+        val arr = com.google.gson.JsonParser.parseString(raw).asJsonArray
+        arr.mapNotNull { el ->
+            val o = el.asJsonObject
+            DedupEventRef(
+                pkg = o.get("pkg").asString,
+                sbnKey = o.get("sbnKey")?.takeIf { it.isJsonPrimitive }
+                    ?.asString,
+                postTime = o.get("postTime").asLong,
+                contentHash = o.get("contentHash").asLong
+            )
+        }
+    }.getOrDefault(emptyList())
+}

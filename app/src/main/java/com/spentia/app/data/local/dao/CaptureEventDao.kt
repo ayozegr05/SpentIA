@@ -37,4 +37,14 @@ interface CaptureEventDao {
 
     @Query("SELECT * FROM capture_events ORDER BY id DESC")
     suspend fun getAll(): List<CaptureEventEntity>
+
+    /** DEDUP-04a: identity candidates for a persisted event ref —
+     *  narrows to (package, sbnKey) so the engine can apply the exact
+     *  four-field match and the uniqueness guard. `sbnKey=null`
+     *  resolves only events whose key is also NULL. */
+    @Query(
+        "SELECT * FROM capture_events WHERE sourcePackage = :pkg " +
+            "AND (sbnKey = :sbnKey OR (sbnKey IS NULL AND :sbnKey IS NULL))"
+    )
+    suspend fun candidatesFor(pkg: String, sbnKey: String?): List<CaptureEventEntity>
 }
