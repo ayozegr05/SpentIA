@@ -1,5 +1,7 @@
 package com.spentia.app.data.gmail
 
+import android.content.IntentSender
+
 /**
  * GMAIL-01a: connection state machine for the Gmail API channel.
  *
@@ -31,18 +33,38 @@ data class GmailConnectionState(
     val account: String? = null,
     /** Short machine code for the last failure — no messages, no
      *  payloads (GMAIL-01 §5.2 logging rule). */
-    val errorCode: String? = null
+    val errorCode: String? = null,
+    /** Disconnect succeeded locally but the remote revocation is still
+     *  pending — reported honestly, retried on the next disconnect. */
+    val revocationPending: Boolean = false
 ) {
     companion object {
         val Disconnected = GmailConnectionState(GmailStatus.DISCONNECTED)
     }
 }
 
-/** Result of the interactive connect flow (sign-in + scope consent). */
+/** Terminal outcome of the interactive connect flow. */
 sealed interface GmailConnectResult {
     data class Connected(val account: String) : GmailConnectResult
     data object Cancelled : GmailConnectResult
     data class Failed(val code: String) : GmailConnectResult
+}
+
+/** What tapping "Connect Gmail" produces: either a consent UI must be
+ *  launched, or the flow already finished. */
+sealed interface GmailConnectStep {
+    data class LaunchConsent(val intentSender: IntentSender?) : GmailConnectStep
+    data class Done(val result: GmailConnectResult) : GmailConnectStep
+}
+
+/** Outcome of a single `AuthorizationClient` call. */
+sealed interface GmailAuthorizeResult {
+    /** A fresh access token plus the scopes actually granted — the
+     *  token itself is consumed by the caller, never persisted. */
+    data class Granted(val scopes: Set<String>) : GmailAuthorizeResult
+    data class NeedsConsent(val intentSender: IntentSender?) : GmailAuthorizeResult
+    data object Cancelled : GmailAuthorizeResult
+    data class Failed(val code: String) : GmailAuthorizeResult
 }
 
 /**
@@ -53,7 +75,9 @@ sealed interface GmailConnectResult {
  */
 enum class GmailAuthFailure {
     /** Cached access token rejected (401 / invalid_token): clear the
-     *  Play Services cache and retry once — transparent to the user. */
+     *  Play Services cache and retry once — transparent to the user.
+     *  Inside `authorize()` Play Services renews silently; this class
+     *  exists for the REST layer in GMAIL-01b (HTTP 401 handling). */
     TOKEN_EXPIRED,
 
     /** Grant revoked (`invalid_grant`): go DISCONNECTED, interactive
@@ -76,4 +100,14 @@ enum class GmailAuthFailure {
 sealed interface GmailTokenResult {
     data class Ok(val token: String) : GmailTokenResult
     data class Failure(val kind: GmailAuthFailure) : GmailTokenResult
+}
+
+/** Outcome of a disconnect attempt: local state is always cleared,
+ *  but remote revocation may still be pending. */
+enum class GmailDisconnectOutcome {
+    /** Grant revoked remotely + local state cleared. */
+    DONE,
+    /** Local state cleared; the remote grant could not be revoked —
+     *  `revocation_pending` stays set until a later attempt succeeds. */
+    REVOCATION_PENDING
 }

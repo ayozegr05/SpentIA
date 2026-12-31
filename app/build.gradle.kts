@@ -29,6 +29,7 @@ android {
         // Defaults are empty; the debug build type injects real keys from
         // local.properties, so `dist`/`release` artifacts never embed them.
         buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+        buildConfigField("String", "GOOGLE_SERVER_CLIENT_ID", "\"\"")
     }
 
     buildTypes {
@@ -37,6 +38,11 @@ android {
                 "String",
                 "GEMINI_API_KEY",
                 "\"${localProperties.getProperty("GEMINI_API_KEY", "")}\""
+            )
+            buildConfigField(
+                "String",
+                "GOOGLE_SERVER_CLIENT_ID",
+                "\"${localProperties.getProperty("GOOGLE_SERVER_CLIENT_ID", "")}\""
             )
         }
         release {
@@ -54,6 +60,7 @@ android {
             initWith(getByName("debug"))
             isDebuggable = false
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            buildConfigField("String", "GOOGLE_SERVER_CLIENT_ID", "\"\"")
         }
     }
     compileOptions {
@@ -114,9 +121,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
-    // GMAIL-01a: OAuth identity + incremental gmail.readonly consent
-    // and token lifecycle, all handled inside Google Play Services.
+    // GMAIL-01a: OAuth identity + incremental gmail.readonly consent,
+    // all handled inside Google Play Services (no deprecated APIs).
     implementation("com.google.android.gms:play-services-auth:21.6.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // On-device OCR for the local ticket scanner (S1+S2).
     implementation("com.google.mlkit:text-recognition:16.0.1")

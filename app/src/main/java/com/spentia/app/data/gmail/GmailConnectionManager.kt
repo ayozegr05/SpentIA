@@ -1,5 +1,6 @@
 package com.spentia.app.data.gmail
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -18,15 +19,21 @@ import kotlinx.coroutines.flow.asStateFlow
  * capture or the `payment_packages` preference.
  *
  * Persisted keys (SharedPreferences `gmail_connection`):
- *  - `account`         the authorized account identifier (email)
- *  - `connected`       consent flag — true only after a real grant
- *  - `last_error`      last machine error code (diagnostics)
- *  - `history_cursor`  reserved for GMAIL-01b `historyId` — cleared on
- *                      disconnect, never read by 01a
- *  - `notif_resume`    reserved for §4.5.1: the user's explicit consent
- *                      to resume automatic Gmail-notification capture
- *                      after disconnect. Survives disconnect (it is a
- *                      standing decision, not a credential).
+ *  - `account`          the authorized account identifier (email)
+ *  - `connected`        consent flag — true only after a verified
+ *                       `gmail.readonly` grant
+ *  - `last_error`       last machine error code (diagnostics); carries
+ *                       the `auth_required`/`revoked` markers that let
+ *                       AUTH_REQUIRED and revocation survive restarts
+ *  - `revocation_pending`  a disconnect cleared local state but the
+ *                       remote `revokeAccess` failed — retried on the
+ *                       next disconnect, reported to the user
+ *  - `history_cursor`   reserved for GMAIL-01b `historyId` — cleared on
+ *                       disconnect, never read by 01a
+ *  - `notif_resume`     reserved for §4.5.1: the user's explicit consent
+ *                       to resume automatic Gmail-notification capture
+ *                       after disconnect. Survives disconnect (it is a
+ *                       standing decision, not a credential).
  *
  * Tokens are NEVER stored here — Play Services owns them.
  */
@@ -43,137 +50,199 @@ class GmailConnectionManager @Inject constructor(
 
     val account: String? get() = prefs.getString(KEY_ACCOUNT, null)
 
+    /** Account chosen in the identity step and awaiting the consent
+     *  PendingIntent's result. Memory only — a dead process simply
+     *  loses an incomplete flow, never grants anything. */
+    private var pendingAccount: String? = null
+
     // ---------- Connect ----------
 
-    /** Intent for the interactive account picker + gmail.readonly
-     *  consent. Launched from Settings only — incremental consent,
-     *  never onboarding (GMAIL-01 §3.1). */
-    fun newConnectIntent(): Intent = gateway.newConnectIntent(context)
-
-    /** Handles the connect intent result: persists account+flag on a
-     *  real grant, returns to DISCONNECTED on cancel, records an error
-     *  code on failure. Never fabricates a connection. */
-    fun onConnectResult(data: Intent?) {
-        when (val result = gateway.resolveConnectIntent(data)) {
-            is GmailConnectResult.Connected -> {
-                prefs.edit()
-                    .putString(KEY_ACCOUNT, result.account)
-                    .putBoolean(KEY_CONNECTED, true)
-                    .remove(KEY_LAST_ERROR)
-                    .apply()
-                _state.value = GmailConnectionState(
-                    GmailStatus.CONNECTED, account = result.account
-                )
-            }
-            GmailConnectResult.Cancelled -> {
-                // Cancel is not an error: keep whatever state existed.
-                _state.value = loadState()
-            }
-            is GmailConnectResult.Failed -> {
-                prefs.edit().putString(KEY_LAST_ERROR, result.code).apply()
-                _state.value = GmailConnectionState(
-                    GmailStatus.ERROR,
-                    account = account,
-                    errorCode = result.code
-                )
-            }
+    /**
+     * Runs identity + `gmail.readonly` authorization:
+     * Credential Manager account picker → `AuthorizationClient.authorize()`.
+     * Returns [GmailConnectStep.LaunchConsent] when a consent UI must
+     * be shown, or a terminal [GmailConnectStep.Done]. CONNECTED is
+     * only ever set after the `gmail.readonly` scope is verified in
+     * the granted scopes — a sign-in without the scope is not a grant.
+     */
+    suspend fun startConnect(activity: Activity): GmailConnectStep {
+        if (!gateway.configured) {
+            setError("not_configured")
+            return GmailConnectStep.Done(GmailConnectResult.Failed("not_configured"))
         }
+        val email = try {
+            gateway.pickAccount(activity)
+        } catch (e: Exception) {
+            setError("pick_account_failed")
+            return GmailConnectStep.Done(GmailConnectResult.Failed("pick_account_failed"))
+        } ?: return GmailConnectStep.Done(GmailConnectResult.Cancelled)
+
+        val result = try {
+            gateway.authorize(activity, email)
+        } catch (e: Exception) {
+            setError("authorize_failed")
+            return GmailConnectStep.Done(GmailConnectResult.Failed("authorize_failed"))
+        }
+        return when (result) {
+            is GmailAuthorizeResult.NeedsConsent -> {
+                pendingAccount = email
+                GmailConnectStep.LaunchConsent(result.intentSender)
+            }
+            else -> GmailConnectStep.Done(applyGrantResult(email, result))
+        }
+    }
+
+    /** Handles the consent PendingIntent's result using the account
+     *  captured before it was launched. */
+    suspend fun onConsentResult(activity: Activity, data: Intent?) {
+        val email = pendingAccount
+        pendingAccount = null
+        if (email == null) {
+            _state.value = loadState()
+            return
+        }
+        applyGrantResult(email, gateway.consentResult(activity, data))
+    }
+
+    private fun applyGrantResult(
+        email: String,
+        result: GmailAuthorizeResult
+    ): GmailConnectResult = when (result) {
+        is GmailAuthorizeResult.Granted ->
+            if (GmailGateway.GMAIL_SCOPE in result.scopes) {
+                persistConnected(email)
+                GmailConnectResult.Connected(email)
+            } else {
+                setError("scope_missing")
+                GmailConnectResult.Failed("scope_missing")
+            }
+        is GmailAuthorizeResult.NeedsConsent ->
+            // Authorize said "needs consent" twice — treat as failure,
+            // never loop the flow.
+            GmailConnectResult.Failed("consent_loop").also { setError("consent_loop") }
+        GmailAuthorizeResult.Cancelled -> {
+            _state.value = loadState()
+            GmailConnectResult.Cancelled
+        }
+        is GmailAuthorizeResult.Failed -> {
+            setError(result.code)
+            GmailConnectResult.Failed(result.code)
+        }
+    }
+
+    private fun persistConnected(email: String) {
+        prefs.edit()
+            .putString(KEY_ACCOUNT, email)
+            .putBoolean(KEY_CONNECTED, true)
+            .remove(KEY_LAST_ERROR)
+            .apply()
+        _state.value = GmailConnectionState(GmailStatus.CONNECTED, account = email)
     }
 
     // ---------- Disconnect ----------
 
-    /** Clears connection state and best-effort invalidates the cached
-     *  token. NEVER deletes expenses, decisions, mail identities or
-     *  notification settings — only this prefs file's connection keys
-     *  (GMAIL-01 §5.2). */
-    fun disconnect() {
-        val acc = account
-        if (acc != null) gateway.invalidateToken(context, acc)
-        prefs.edit()
-            .remove(KEY_ACCOUNT)
+    /**
+     * Revokes the OAuth grant remotely (real `revokeAccess`, not a
+     * cache clear) and clears local connection state. Local state is
+     * ALWAYS cleared — a failed revocation leaves `revocation_pending`
+     * set and reports [GmailDisconnectOutcome.REVOCATION_PENDING] so
+     * the UI can say the remote grant may still be alive. NEVER
+     * deletes expenses, decisions, mail identities or notification
+     * settings (GMAIL-01 §5.2).
+     */
+    suspend fun disconnect(activity: Activity): GmailDisconnectOutcome {
+        val acc = account ?: run {
+            _state.value = GmailConnectionState.Disconnected
+            return GmailDisconnectOutcome.DONE
+        }
+        val remoteOk = runCatching {
+            gateway.revokeAccess(activity, acc)
+        }.isSuccess
+        // When the remote revocation fails the account stays persisted
+        // so a later disconnect can retry it — clearing it would make
+        // the pending grant unrecoverable.
+        val edit = prefs.edit()
             .remove(KEY_CONNECTED)
             .remove(KEY_LAST_ERROR)
             .remove(KEY_HISTORY_CURSOR)
-            .apply()
-        _state.value = GmailConnectionState.Disconnected
+        if (remoteOk) {
+            edit.remove(KEY_ACCOUNT).remove(KEY_REVOCATION_PENDING)
+        } else {
+            edit.putString(KEY_ACCOUNT, acc).putBoolean(KEY_REVOCATION_PENDING, true)
+        }
+        edit.apply()
+        _state.value = GmailConnectionState(
+            GmailStatus.DISCONNECTED, revocationPending = !remoteOk
+        )
+        return if (remoteOk) {
+            GmailDisconnectOutcome.DONE
+        } else {
+            GmailDisconnectOutcome.REVOCATION_PENDING
+        }
     }
 
     // ---------- Token ops (validation today, worker gate in 01b) ----------
 
     /**
-     * Probes an access token for the stored account, applying the
-     * §5.2 recovery taxonomy:
-     *  - TOKEN_EXPIRED      → invalidate cache, retry once transparently
-     *  - REVOKED            → go DISCONNECTED (keeps data; interactive
-     *                         re-consent is the only way back)
-     *  - NEEDS_INTERACTION  → AUTH_REQUIRED (banner in Settings)
-     *  - TRANSIENT          → state untouched — caller retries later
-     * The returned token is handed to the caller and never stored.
+     * Probes authorization for the stored account — `authorize()`
+     * renews tokens transparently inside Play Services. Applies the
+     * §5.2 taxonomy: needs-consent → AUTH_REQUIRED; classified failures
+     * move state only when they are REVOKED.
      */
-    fun ensureToken(): GmailTokenResult {
-        val acc = account ?: return GmailTokenResult.Failure(
-            GmailAuthFailure.NEEDS_INTERACTION
-        )
-        return try {
-            GmailTokenResult.Ok(gateway.obtainToken(context, acc))
+    suspend fun ensureToken(activity: Activity): GmailTokenResult {
+        val acc = account
+            ?: return GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
+        val r = try {
+            gateway.authorize(activity, acc)
         } catch (e: Exception) {
-            when (val kind = gateway.classifyFailure(e)) {
-                GmailAuthFailure.TOKEN_EXPIRED -> retryOnceAfterExpiry(acc)
-                GmailAuthFailure.REVOKED -> {
-                    markRevoked()
-                    GmailTokenResult.Failure(kind)
-                }
-                GmailAuthFailure.NEEDS_INTERACTION -> {
-                    markAuthRequired()
-                    GmailTokenResult.Failure(kind)
-                }
-                else -> GmailTokenResult.Failure(kind)
+            val kind = gateway.classifyFailure(e)
+            when (kind) {
+                GmailAuthFailure.NEEDS_INTERACTION -> markAuthRequired()
+                GmailAuthFailure.REVOKED -> markRevoked()
+                else -> Unit
             }
+            return GmailTokenResult.Failure(kind)
+        }
+        return when (r) {
+            is GmailAuthorizeResult.Granted ->
+                if (GmailGateway.GMAIL_SCOPE in r.scopes) {
+                    // A real token exists only inside the authorized
+                    // grant — hand nothing persistent back; the caller
+                    // only needs to know access works.
+                    GmailTokenResult.Ok("present")
+                } else {
+                    GmailTokenResult.Failure(GmailAuthFailure.UNKNOWN)
+                }
+            is GmailAuthorizeResult.NeedsConsent -> {
+                markAuthRequired()
+                GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
+            }
+            GmailAuthorizeResult.Cancelled ->
+                GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
+            is GmailAuthorizeResult.Failed ->
+                GmailTokenResult.Failure(GmailAuthFailure.UNKNOWN)
         }
     }
 
     /**
      * Restart/panel-open recovery: re-checks a CONNECTED session
-     * against Play Services. Transparent on success; REVOKED and
-     * NEEDS_INTERACTION move the state; TRANSIENT leaves CONNECTED —
-     * a flaky network must not disconnect the account.
+     * against Play Services. TRANSIENT leaves CONNECTED — a flaky
+     * network must not disconnect the account.
      */
-    fun revalidate() {
+    suspend fun revalidate(activity: Activity) {
         if (_state.value.status != GmailStatus.CONNECTED) return
-        when (val r = ensureToken()) {
+        when (val r = ensureToken(activity)) {
             is GmailTokenResult.Ok -> _state.value = loadState()
-            is GmailTokenResult.Failure -> when (r.kind) {
-                GmailAuthFailure.REVOKED -> Unit // markRevoked ran
-                GmailAuthFailure.NEEDS_INTERACTION -> Unit // markAuthRequired ran
-                else -> Unit // TRANSIENT/UNKNOWN: keep CONNECTED
-            }
-        }
-    }
-
-    /** One transparent renewal after a rejected cached token:
-     *  invalidate → single retry. If the retry also fails the failure
-     *  is classified again (e.g. an invalid_grant hiding behind a
-     *  stale cache) and the state moves accordingly. */
-    private fun retryOnceAfterExpiry(account: String): GmailTokenResult {
-        gateway.invalidateToken(context, account)
-        return try {
-            GmailTokenResult.Ok(gateway.obtainToken(context, account))
-        } catch (e: Exception) {
-            val kind = gateway.classifyFailure(e)
-            when (kind) {
-                GmailAuthFailure.REVOKED -> markRevoked()
-                GmailAuthFailure.NEEDS_INTERACTION -> markAuthRequired()
-                else -> Unit
-            }
-            GmailTokenResult.Failure(kind)
+            is GmailTokenResult.Failure -> Unit // state already moved
         }
     }
 
     private fun markRevoked() {
         // Revocation is durable: clear the grant locally so the worker
-        // cannot retry, but keep mail identities and decisions intact.
+        // cannot retry, but keep the account + identities and decisions
+        // intact — re-consent is always possible from Settings.
         prefs.edit()
-            .remove(KEY_CONNECTED)
+            .putBoolean(KEY_CONNECTED, false)
             .remove(KEY_HISTORY_CURSOR)
             .putString(KEY_LAST_ERROR, "revoked")
             .apply()
@@ -183,7 +252,13 @@ class GmailConnectionManager @Inject constructor(
     }
 
     private fun markAuthRequired() {
-        prefs.edit().putString(KEY_LAST_ERROR, "auth_required").apply()
+        // AUTH_REQUIRED must survive restarts: clear `connected` so a
+        // rebuilt manager cannot read CONNECTED, and keep `account` +
+        // the marker so Settings can offer "Re-authorize".
+        prefs.edit()
+            .putBoolean(KEY_CONNECTED, false)
+            .putString(KEY_LAST_ERROR, "auth_required")
+            .apply()
         _state.value = GmailConnectionState(
             GmailStatus.AUTH_REQUIRED,
             account = account,
@@ -191,20 +266,30 @@ class GmailConnectionManager @Inject constructor(
         )
     }
 
+    private fun setError(code: String) {
+        prefs.edit().putString(KEY_LAST_ERROR, code).apply()
+        _state.value = GmailConnectionState(
+            GmailStatus.ERROR, account = account, errorCode = code
+        )
+    }
+
     private fun loadState(): GmailConnectionState {
         val acc = prefs.getString(KEY_ACCOUNT, null)
-        val connected = prefs.getBoolean(KEY_CONNECTED, false) && acc != null
         val error = prefs.getString(KEY_LAST_ERROR, null)
+        val connected = prefs.getBoolean(KEY_CONNECTED, false) && acc != null
+        val revocationPending = prefs.getBoolean(KEY_REVOCATION_PENDING, false)
+        // Persisted markers win over the raw `connected` flag so a
+        // restart reconstructs exactly what the UI showed before.
         return when {
-            connected -> GmailConnectionState(GmailStatus.CONNECTED, acc)
             error == "auth_required" && acc != null ->
                 GmailConnectionState(GmailStatus.AUTH_REQUIRED, acc, error)
-            // A revoked grant reads as plain disconnected after a
-            // restart — the neutral text, not an alarm (GMAIL-01 §5.2).
+            connected -> GmailConnectionState(GmailStatus.CONNECTED, acc)
             error == "revoked" ->
                 GmailConnectionState(GmailStatus.DISCONNECTED, errorCode = error)
             error != null -> GmailConnectionState(GmailStatus.ERROR, acc, error)
-            else -> GmailConnectionState.Disconnected
+            else -> GmailConnectionState(
+                GmailStatus.DISCONNECTED, revocationPending = revocationPending
+            )
         }
     }
 
@@ -213,6 +298,7 @@ class GmailConnectionManager @Inject constructor(
         private const val KEY_ACCOUNT = "account"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_LAST_ERROR = "last_error"
+        private const val KEY_REVOCATION_PENDING = "revocation_pending"
         private const val KEY_HISTORY_CURSOR = "history_cursor"
         private const val KEY_NOTIF_RESUME = "notif_resume" // §4.5.1, reserved
     }

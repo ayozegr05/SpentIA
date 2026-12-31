@@ -12,6 +12,7 @@ import com.spentia.app.core.MerchantAliases
 import com.spentia.app.core.RestoreRecovery
 import com.spentia.app.data.gmail.GmailConnectionManager
 import com.spentia.app.data.gmail.GmailConnectionState
+import com.spentia.app.data.gmail.GmailDisconnectOutcome
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
@@ -75,23 +76,33 @@ class AjustesViewModel @Inject constructor(
 
     val gmailState: StateFlow<GmailConnectionState> = gmail.state
 
-    /** Intent del flujo interactivo (selector de cuenta + consentimiento
-     *  gmail.readonly). Solo se construye al pulsar "Conectar Gmail" —
-     *  consentimiento incremental, nunca en onboarding. */
-    fun gmailConnectIntent() = gmail.newConnectIntent()
+    /** Identidad + autorización gmail.readonly: selector de cuenta
+     *  (Credential Manager) → authorize(); puede devolver un consent
+     *  PendingIntent que la UI lanza. Solo al pulsar "Conectar Gmail"
+     *  — consentimiento incremental, nunca en onboarding. */
+    suspend fun startGmailConnect(activity: android.app.Activity) =
+        gmail.startConnect(activity)
 
-    fun onGmailConnectResult(data: android.content.Intent?) =
-        gmail.onConnectResult(data)
+    suspend fun onGmailConsentResult(
+        activity: android.app.Activity,
+        data: android.content.Intent?
+    ) = gmail.onConsentResult(activity, data)
 
-    fun disconnectGmail() = viewModelScope.launch(Dispatchers.IO) {
-        gmail.disconnect()
+    fun disconnectGmail(
+        activity: android.app.Activity,
+        onDone: (GmailDisconnectOutcome) -> Unit
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        val outcome = gmail.disconnect(activity)
+        kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(outcome) }
     }
 
     /** Revalidación al abrir Ajustes: transparente si el token sigue
-     *  vivo; revocación → desconectado; error temporal → sin cambios. */
-    fun revalidateGmail() = viewModelScope.launch(Dispatchers.IO) {
-        gmail.revalidate()
-    }
+     *  vivo; necesidad de consentimiento → AUTH_REQUIRED; error
+     *  temporal → sin cambios. */
+    fun revalidateGmail(activity: android.app.Activity) =
+        viewModelScope.launch(Dispatchers.IO) {
+            gmail.revalidate(activity)
+        }
 
     fun toggle(packageName: String, enabled: Boolean) =
         settings.setPackageEnabled(packageName, enabled)

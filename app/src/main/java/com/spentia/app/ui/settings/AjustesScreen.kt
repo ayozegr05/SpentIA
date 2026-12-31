@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.spentia.app.BuildConfig
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.gmail.GmailConnectStep
+import com.spentia.app.data.gmail.GmailDisconnectOutcome
 import com.spentia.app.data.gmail.GmailStatus
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupCrypto
@@ -91,16 +94,20 @@ fun AjustesScreen(
     var customPackage by remember { mutableStateOf("") }
     var newIgnoreKeyword by remember { mutableStateOf("") }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     // GMAIL-01a: conexión Gmail API (solo estado + OAuth; sin sync).
     val gmailState by viewModel.gmailState.collectAsState()
     var showGmailDisconnect by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { viewModel.revalidateGmail() }
-    val gmailConnectLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result -> viewModel.onGmailConnectResult(result.data) }
-
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { viewModel.revalidateGmail(context as android.app.Activity) }
+    val gmailConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        scope.launch {
+            viewModel.onGmailConsentResult(context as android.app.Activity, result.data)
+        }
+    }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -443,8 +450,14 @@ fun AjustesScreen(
                                 GmailStatus.AUTH_REQUIRED ->
                                     "Autorización requerida — vuelve a conectar"
                                 GmailStatus.ERROR ->
-                                    "Error de conexión (${gmailState.errorCode ?: "?"})"
-                                GmailStatus.DISCONNECTED -> "Desconectado"
+                                    if (gmailState.errorCode == "not_configured")
+                                        "Falta configurar el proyecto de Google Cloud"
+                                    else
+                                        "Error de conexión (${gmailState.errorCode ?: "?"})"
+                                GmailStatus.DISCONNECTED ->
+                                    if (gmailState.revocationPending)
+                                        "Desconectado — revocación remota pendiente"
+                                    else "Desconectado"
                             },
                             style = MaterialTheme.typography.titleSmall
                         )
@@ -460,9 +473,23 @@ fun AjustesScreen(
                                 }
                                 else -> {
                                     TextButton(onClick = {
-                                        gmailConnectLauncher.launch(
-                                            viewModel.gmailConnectIntent()
-                                        )
+                                        scope.launch {
+                                            when (val step = viewModel
+                                                .startGmailConnect(
+                                                    context as android.app.Activity
+                                                )
+                                            ) {
+                                                is GmailConnectStep.LaunchConsent ->
+                                                    step.intentSender?.let {
+                                                        gmailConsentLauncher.launch(
+                                                            IntentSenderRequest
+                                                                .Builder(it)
+                                                                .build()
+                                                        )
+                                                    }
+                                                else -> Unit
+                                            }
+                                        }
                                     }) {
                                         Text(
                                             if (gmailState.status == GmailStatus.AUTH_REQUIRED)
@@ -874,7 +901,14 @@ fun AjustesScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.disconnectGmail()
+                    viewModel.disconnectGmail(context as android.app.Activity) { outcome ->
+                        if (outcome == GmailDisconnectOutcome.REVOCATION_PENDING) {
+                            toast(
+                                "Sesión cerrada en el móvil; la revocación " +
+                                    "en Google sigue pendiente y se reintentará."
+                            )
+                        }
+                    }
                     showGmailDisconnect = false
                 }) { Text("Desconectar") }
             },

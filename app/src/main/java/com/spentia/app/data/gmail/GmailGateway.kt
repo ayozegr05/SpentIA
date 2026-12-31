@@ -1,58 +1,74 @@
 package com.spentia.app.data.gmail
 
-import android.content.Context
+import android.accounts.Account
+import android.app.Activity
 import android.content.Intent
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import com.google.android.gms.auth.GoogleAuthException
-import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.spentia.app.BuildConfig
 import java.io.IOException
+import kotlinx.coroutines.tasks.await
 
 /**
- * GMAIL-01a: boundary over Google Play Services auth calls.
+ * GMAIL-01a: boundary over Google Play Services auth calls — the
+ * officially recommended path:
  *
- * The gateway exists so `GmailConnectionManager` — and its state
- * machine — is unit-testable with a fake. The Play Services
- * implementation performs the real OAuth flow only; it never
- * fabricates a successful authorization.
+ *  - **Identity**: Credential Manager (`GetGoogleIdOption`) returns the
+ *    account the user picked. It requires `GOOGLE_SERVER_CLIENT_ID`
+ *    (a Web OAuth client in the same Personal project — see the PR for
+ *    the exact Cloud Console steps); without it the flow reports
+ *    `not_configured` instead of failing mysteriously.
+ *  - **Authorization**: `AuthorizationClient.authorize()` requests the
+ *    `gmail.readonly` scope for that account (`setAccount`) — the API
+ *    Google recommends for Android authorization. `hasResolution()`
+ *    yields a `PendingIntent` for the consent UI.
+ *  - **Revocation**: `revokeAccess(RevokeAccessRequest)` actually
+ *    revokes the grant server-side and clears cached tokens —
+ *    `clearToken` alone never did that.
  *
- * Identity + incremental scope consent use the GoogleSignIn flow:
- * `requestScopes(gmail.readonly)` produces a single interactive intent
- * that returns the account email AND the granted scope — no web
- * `serverClientId` required, which matches the Personal-mode Cloud
- * setup (Android OAuth client = package name + SHA-1, see GMAIL-01 §6).
- * Token lifecycle stays with `GoogleAuthUtil` (Play Services owns the
- * access token cache; the app never persists one).
+ * Everything is behind this interface so `GmailConnectionManager` and
+ * its state machine are unit-testable with a fake. No deprecated APIs
+ * are used.
  */
 interface GmailGateway {
 
-    /** Intent launching the interactive account picker + consent for
-     *  `gmail.readonly`. Incremental: only ever built when the user
-     *  taps Connect in Settings — never at onboarding. */
-    fun newConnectIntent(context: Context): Intent
+    /** False when `GOOGLE_SERVER_CLIENT_ID` is not configured — the
+     *  interactive flow cannot run honestly without it. */
+    val configured: Boolean
 
-    /** Maps the connect intent's result to a neutral outcome. */
-    fun resolveConnectIntent(data: Intent?): GmailConnectResult
+    /** Credential Manager account picker. Returns the chosen account's
+     *  email, or null when the user cancels. Throws on real failure. */
+    suspend fun pickAccount(activity: Activity): String?
 
-    /** Blocking access-token fetch for `account`. Throws the raw
-     *  Google exception — classification is [classifyFailure]'s job.
-     *  Off the main thread only. */
-    fun obtainToken(context: Context, account: String): String
+    /** `AuthorizationClient.authorize()` for `gmail.readonly` on
+     *  [account]. Non-interactive when already granted. */
+    suspend fun authorize(activity: Activity, account: String): GmailAuthorizeResult
 
-    /** Best-effort invalidation of the cached token for `account`:
-     *  fetch-then-clear so Play Services drops its cache entry. */
-    fun invalidateToken(context: Context, account: String)
+    /** Maps the consent PendingIntent's result intent. */
+    fun consentResult(activity: Activity, data: Intent?): GmailAuthorizeResult
+
+    /** Real OAuth revocation — revokes the app's grants for [account]
+     *  server-side and clears cached tokens. Throws on failure. */
+    suspend fun revokeAccess(activity: Activity, account: String)
 
     /** The GMAIL-01 §5.2 taxonomy applied to a thrown exception. */
     fun classifyFailure(t: Throwable): GmailAuthFailure
 
     companion object {
         const val GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-        const val TOKEN_SCOPE = "oauth2:$GMAIL_SCOPE"
+        const val ACCOUNT_TYPE = "com.google"
     }
 }
 
@@ -60,62 +76,107 @@ class PlayServicesGmailGateway : GmailGateway {
 
     private val gmailScope = Scope(GmailGateway.GMAIL_SCOPE)
 
-    @Suppress("deprecation")
-    override fun newConnectIntent(context: Context): Intent {
-        val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(gmailScope)
+    override val configured: Boolean
+        get() = BuildConfig.GOOGLE_SERVER_CLIENT_ID.isNotBlank()
+
+    override suspend fun pickAccount(activity: Activity): String? {
+        val option = GetGoogleIdOption.Builder()
+            .setServerClientId(BuildConfig.GOOGLE_SERVER_CLIENT_ID)
+            .setFilterByAuthorizedAccounts(false)
+            .setAutoSelectEnabled(false)
             .build()
-        return GoogleSignIn.getClient(context, options).signInIntent
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(option)
+            .build()
+        return try {
+            val response = CredentialManager.create(activity)
+                .getCredential(activity, request)
+            val credential = response.credential
+            if (credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                GoogleIdTokenCredential.createFrom(credential.data).id
+            } else {
+                null
+            }
+        } catch (e: GetCredentialCancellationException) {
+            null
+        }
     }
 
-    @Suppress("deprecation")
-    override fun resolveConnectIntent(data: Intent?): GmailConnectResult =
-        try {
-            val account = GoogleSignIn
-                .getSignedInAccountFromIntent(data)
-                .getResult(ApiException::class.java)
-            val email = account?.email
-            if (email.isNullOrBlank()) {
-                GmailConnectResult.Failed("no_account")
-            } else {
-                GmailConnectResult.Connected(email)
-            }
-        } catch (e: ApiException) {
-            when (e.statusCode) {
-                GoogleSignInStatusCodes.SIGN_IN_CANCELLED -> GmailConnectResult.Cancelled
-                else -> GmailConnectResult.Failed("sign_in_${e.statusCode}")
-            }
+    override suspend fun authorize(
+        activity: Activity,
+        account: String
+    ): GmailAuthorizeResult = try {
+        val request = AuthorizationRequest.Builder()
+            .setRequestedScopes(listOf(gmailScope))
+            .setAccount(Account(account, GmailGateway.ACCOUNT_TYPE))
+            .build()
+        val result = Identity.getAuthorizationClient(activity)
+            .authorize(request)
+            .await()
+        val pending = result.pendingIntent
+        when {
+            result.hasResolution() && pending != null ->
+                GmailAuthorizeResult.NeedsConsent(pending.intentSender)
+            !result.accessToken.isNullOrBlank() ->
+                GmailAuthorizeResult.Granted(
+                    result.grantedScopes.orEmpty().toSet()
+                )
+            else -> GmailAuthorizeResult.Failed("empty_result")
         }
-
-    @Suppress("deprecation")
-    override fun obtainToken(context: Context, account: String): String =
-        GoogleAuthUtil.getToken(context, account, GmailGateway.TOKEN_SCOPE)
-
-    @Suppress("deprecation")
-    override fun invalidateToken(context: Context, account: String) {
-        try {
-            val token = GoogleAuthUtil.getToken(context, account, GmailGateway.TOKEN_SCOPE)
-            GoogleAuthUtil.clearToken(context, token)
-        } catch (ignored: Exception) {
-            // Best effort: the grant may already be gone. Local state is
-            // cleared regardless — a dead token is no reason to keep it.
+    } catch (e: ApiException) {
+        when (e.statusCode) {
+            CommonStatusCodes.CANCELED -> GmailAuthorizeResult.Cancelled
+            else -> GmailAuthorizeResult.Failed("authorize_${e.statusCode}")
         }
+    }
+
+    override fun consentResult(
+        activity: Activity,
+        data: Intent?
+    ): GmailAuthorizeResult = try {
+        val result = Identity.getAuthorizationClient(activity)
+            .getAuthorizationResultFromIntent(data)
+        if (!result.accessToken.isNullOrBlank()) {
+            GmailAuthorizeResult.Granted(
+                result.grantedScopes.orEmpty().toSet()
+            )
+        } else {
+            GmailAuthorizeResult.Failed("empty_result")
+        }
+    } catch (e: ApiException) {
+        when (e.statusCode) {
+            CommonStatusCodes.CANCELED -> GmailAuthorizeResult.Cancelled
+            else -> GmailAuthorizeResult.Failed("consent_${e.statusCode}")
+        }
+    }
+
+    override suspend fun revokeAccess(activity: Activity, account: String) {
+        val request = RevokeAccessRequest.builder()
+            .setAccount(Account(account, GmailGateway.ACCOUNT_TYPE))
+            .setScopes(listOf(gmailScope))
+            .build()
+        Identity.getAuthorizationClient(activity).revokeAccess(request).await()
     }
 
     override fun classifyFailure(t: Throwable): GmailAuthFailure {
         val msg = (t.message ?: "").lowercase()
         return when {
             t is IOException -> GmailAuthFailure.TRANSIENT
-            t is UserRecoverableAuthException -> when {
-                "invalid_grant" in msg -> GmailAuthFailure.REVOKED
-                else -> GmailAuthFailure.NEEDS_INTERACTION
+            "invalid_grant" in msg -> GmailAuthFailure.REVOKED
+            t is UserRecoverableAuthException -> GmailAuthFailure.NEEDS_INTERACTION
+            t is ApiException -> when (t.statusCode) {
+                CommonStatusCodes.NETWORK_ERROR,
+                CommonStatusCodes.TIMEOUT,
+                CommonStatusCodes.INTERRUPTED,
+                CommonStatusCodes.INTERNAL_ERROR -> GmailAuthFailure.TRANSIENT
+                CommonStatusCodes.RESOLUTION_REQUIRED,
+                CommonStatusCodes.SIGN_IN_REQUIRED -> GmailAuthFailure.NEEDS_INTERACTION
+                else -> GmailAuthFailure.UNKNOWN
             }
+            t is GetCredentialException -> GmailAuthFailure.UNKNOWN
             t is GoogleAuthException -> when {
-                "invalid_grant" in msg || "401" in msg ||
-                    "unauthenticated" in msg -> GmailAuthFailure.REVOKED
-                "invalid_token" in msg || "invalid token" in msg ||
-                    "badusername" in msg -> GmailAuthFailure.TOKEN_EXPIRED
+                "invalid_token" in msg || "invalid token" in msg ->
+                    GmailAuthFailure.TOKEN_EXPIRED
                 else -> GmailAuthFailure.UNKNOWN
             }
             else -> GmailAuthFailure.UNKNOWN

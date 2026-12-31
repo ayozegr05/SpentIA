@@ -1,16 +1,20 @@
 package com.spentia.app.data.gmail
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.UserRecoverableAuthException
 import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
@@ -29,6 +33,7 @@ import org.robolectric.RuntimeEnvironment
 class GmailConnectionTest {
 
     private lateinit var context: Context
+    private lateinit var activity: Activity
     private lateinit var gateway: FakeGateway
     private lateinit var manager: GmailConnectionManager
 
@@ -37,24 +42,33 @@ class GmailConnectionTest {
     private class FakeGateway : GmailGateway {
         private val real = PlayServicesGmailGateway()
 
-        var connectOutcome: GmailConnectResult =
-            GmailConnectResult.Connected("user@example.com")
-        var tokenCalls = 0
-        var tokenBehavior: () -> String = { "token-1" }
-        var invalidateCalls = 0
+        override var configured = true
+        var accountToPick: String? = "user@example.com"
+        var authorizeResult: GmailAuthorizeResult =
+            GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
+        var consentOutcome: GmailAuthorizeResult =
+            GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
+        var authorizeError: Exception? = null
+        var revokeCalls = 0
+        var revokeFails = false
 
-        override fun newConnectIntent(context: Context): Intent = Intent()
+        override suspend fun pickAccount(activity: Activity): String? =
+            accountToPick
 
-        override fun resolveConnectIntent(data: Intent?): GmailConnectResult =
-            connectOutcome
+        override suspend fun authorize(
+            activity: Activity,
+            account: String
+        ): GmailAuthorizeResult = authorizeError?.let { throw it }
+            ?: authorizeResult
 
-        override fun obtainToken(context: Context, account: String): String {
-            tokenCalls++
-            return tokenBehavior()
-        }
+        override fun consentResult(
+            activity: Activity,
+            data: Intent?
+        ): GmailAuthorizeResult = consentOutcome
 
-        override fun invalidateToken(context: Context, account: String) {
-            invalidateCalls++
+        override suspend fun revokeAccess(activity: Activity, account: String) {
+            revokeCalls++
+            if (revokeFails) throw IOException("offline")
         }
 
         override fun classifyFailure(t: Throwable): GmailAuthFailure =
@@ -68,210 +82,268 @@ class GmailConnectionTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         prefs().edit().clear().apply()
+        activity = Robolectric.buildActivity(Activity::class.java).get()
         gateway = FakeGateway()
         manager = GmailConnectionManager(context, gateway)
     }
 
+    private suspend fun connect(): GmailConnectResult =
+        (manager.startConnect(activity) as GmailConnectStep.Done).result
+
     // ---------- Connect ----------
 
     @Test
-    fun `initial state is disconnected`() {
+    fun `initial state is disconnected`() = kotlinx.coroutines.runBlocking {
         assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
         assertNull(manager.state.value.account)
     }
 
     @Test
-    fun `successful connect persists account and connected flag`() {
-        manager.onConnectResult(Intent())
-
-        val s = manager.state.value
-        assertEquals(GmailStatus.CONNECTED, s.status)
-        assertEquals("user@example.com", s.account)
-        assertEquals("user@example.com", prefs().getString("account", null))
-        assertTrue(prefs().getBoolean("connected", false))
-    }
-
-    @Test
-    fun `connected state survives process restart`() {
-        manager.onConnectResult(Intent())
-
-        // New instance over the same prefs = app restart.
-        val restarted = GmailConnectionManager(context, gateway)
-        assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
-        assertEquals("user@example.com", restarted.state.value.account)
-    }
+    fun `successful connect persists account and connected flag`() =
+        kotlinx.coroutines.runBlocking {
+            val r = connect()
+            assertEquals(
+                GmailConnectResult.Connected("user@example.com"), r
+            )
+            val s = manager.state.value
+            assertEquals(GmailStatus.CONNECTED, s.status)
+            assertEquals("user@example.com", s.account)
+            assertEquals("user@example.com", prefs().getString("account", null))
+            assertTrue(prefs().getBoolean("connected", false))
+        }
 
     @Test
-    fun `cancelled consent keeps previous state and stores nothing`() {
-        gateway.connectOutcome = GmailConnectResult.Cancelled
-        manager.onConnectResult(Intent())
-
-        assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
-        assertNull(prefs().getString("account", null))
-        assertTrue(!prefs().getBoolean("connected", false))
-    }
+    fun `connected state survives process restart`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            val restarted = GmailConnectionManager(context, gateway)
+            assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
+            assertEquals("user@example.com", restarted.state.value.account)
+        }
 
     @Test
-    fun `failed connect records an error code and no grant`() {
-        gateway.connectOutcome = GmailConnectResult.Failed("sign_in_12500")
-        manager.onConnectResult(Intent())
+    fun `cancelled account picker keeps disconnected`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.accountToPick = null
+            val r = connect()
+            assertEquals(GmailConnectResult.Cancelled, r)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertNull(prefs().getString("account", null))
+        }
 
-        val s = manager.state.value
-        assertEquals(GmailStatus.ERROR, s.status)
-        assertEquals("sign_in_12500", s.errorCode)
-        assertTrue(!prefs().getBoolean("connected", false))
-    }
+    @Test
+    fun `grant without gmail scope is never connected`() =
+        kotlinx.coroutines.runBlocking {
+            // A sign-in that skipped the scope must not mark CONNECTED.
+            gateway.authorizeResult =
+                GmailAuthorizeResult.Granted(setOf("openid"))
+            val r = connect()
+            assertEquals(GmailConnectResult.Failed("scope_missing"), r)
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertFalse(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `needs consent returns a launchable step then connects`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+
+            val step = manager.startConnect(activity)
+            assertTrue(step is GmailConnectStep.LaunchConsent)
+            // Consent granted in the launched UI:
+            manager.onConsentResult(activity, Intent())
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("user@example.com", manager.state.value.account)
+        }
+
+    @Test
+    fun `cancelled consent keeps disconnected without persisting`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult =
+                GmailAuthorizeResult.NeedsConsent(null)
+            gateway.consentOutcome = GmailAuthorizeResult.Cancelled
+
+            manager.startConnect(activity)
+            manager.onConsentResult(activity, Intent())
+
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertFalse(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `consent without gmail scope is rejected`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult =
+                GmailAuthorizeResult.NeedsConsent(null)
+            gateway.consentOutcome =
+                GmailAuthorizeResult.Granted(setOf("openid"))
+
+            manager.startConnect(activity)
+            manager.onConsentResult(activity, Intent())
+
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertFalse(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `not configured gateway reports an error code`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.configured = false
+            val r = connect()
+            assertEquals(GmailConnectResult.Failed("not_configured"), r)
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertEquals("not_configured", manager.state.value.errorCode)
+        }
 
     // ---------- Disconnect ----------
 
     @Test
-    fun `disconnect clears connection keys and invalidates the token`() {
-        manager.onConnectResult(Intent())
-        prefs().edit().putLong("history_cursor", 1234L).apply()
+    fun `disconnect revokes remotely and clears connection keys`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            prefs().edit().putLong("history_cursor", 1234L).apply()
 
-        manager.disconnect()
+            val outcome = manager.disconnect(activity)
 
-        assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
-        assertNull(prefs().getString("account", null))
-        assertTrue(!prefs().getBoolean("connected", false))
-        assertEquals(0L, prefs().getLong("history_cursor", 0L))
-        assertEquals(1, gateway.invalidateCalls)
-    }
+            assertEquals(GmailDisconnectOutcome.DONE, outcome)
+            assertEquals(1, gateway.revokeCalls)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertNull(prefs().getString("account", null))
+            assertFalse(prefs().getBoolean("connected", false))
+            assertEquals(0L, prefs().getLong("history_cursor", 0L))
+        }
 
     @Test
-    fun `disconnect preserves unrelated user data`() {
-        manager.onConnectResult(Intent())
-        // Anything outside gmail_connection must survive — simulate a
-        // settings preference and a captured-movement marker.
-        context.getSharedPreferences("spentia_settings", Context.MODE_PRIVATE)
-            .edit().putStringSet("payment_packages", setOf("x.y.z")).apply()
+    fun `failed revocation still disconnects locally and flags pending`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.revokeFails = true
 
-        manager.disconnect()
+            val outcome = manager.disconnect(activity)
 
-        assertEquals(
-            setOf("x.y.z"),
+            assertEquals(GmailDisconnectOutcome.REVOCATION_PENDING, outcome)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertTrue(manager.state.value.revocationPending)
+            assertFalse(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `pending revocation survives restart and retries`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.revokeFails = true
+            manager.disconnect(activity)
+            gateway.revokeFails = false
+
+            // Restart keeps the pending marker.
+            val restarted = GmailConnectionManager(context, gateway)
+            assertTrue(restarted.state.value.revocationPending)
+            assertEquals(
+                GmailStatus.DISCONNECTED, restarted.state.value.status
+            )
+
+            // A later disconnect retries and clears everything.
+            val outcome = restarted.disconnect(activity)
+            assertEquals(GmailDisconnectOutcome.DONE, outcome)
+            assertNull(prefs().getString("account", null))
+            assertFalse(prefs().getBoolean("revocation_pending", false))
+        }
+
+    @Test
+    fun `disconnect preserves unrelated user data`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
             context.getSharedPreferences("spentia_settings", Context.MODE_PRIVATE)
-                .getStringSet("payment_packages", null)
-        )
-    }
+                .edit().putStringSet("payment_packages", setOf("x.y.z")).apply()
+
+            manager.disconnect(activity)
+
+            assertEquals(
+                setOf("x.y.z"),
+                context.getSharedPreferences("spentia_settings", Context.MODE_PRIVATE)
+                    .getStringSet("payment_packages", null)
+            )
+        }
 
     @Test
-    fun `disconnect keeps the notification-resume standing consent`() {
-        manager.onConnectResult(Intent())
-        prefs().edit().putBoolean("notif_resume", true).apply()
+    fun `disconnect keeps the notification-resume standing consent`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            prefs().edit().putBoolean("notif_resume", true).apply()
 
-        manager.disconnect()
+            manager.disconnect(activity)
 
-        assertTrue(prefs().getBoolean("notif_resume", false))
-    }
+            assertTrue(prefs().getBoolean("notif_resume", false))
+        }
 
     // ---------- Token taxonomy (§5.2) ----------
 
     @Test
-    fun `expired cached token renews transparently once`() {
-        manager.onConnectResult(Intent())
-        var calls = 0
-        gateway.tokenBehavior = {
-            calls++
-            if (calls == 1) throw GoogleAuthException("Invalid token") else "token-2"
+    fun `recoverable auth error moves to auth required keeping account`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeResult =
+                GmailAuthorizeResult.NeedsConsent(null)
+
+            val r = manager.ensureToken(activity)
+
+            assertEquals(
+                GmailAuthFailure.NEEDS_INTERACTION,
+                (r as GmailTokenResult.Failure).kind
+            )
+            val s = manager.state.value
+            assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
+            assertEquals("user@example.com", s.account)
         }
 
-        val r = manager.ensureToken()
-
-        assertTrue(r is GmailTokenResult.Ok)
-        assertEquals("token-2", (r as GmailTokenResult.Ok).token)
-        assertEquals(1, gateway.invalidateCalls)
-        assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
-    }
-
     @Test
-    fun `revoked grant marks disconnected with zero retries`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = { throw GoogleAuthException("invalid_grant") }
+    fun `auth required survives restart`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeResult =
+                GmailAuthorizeResult.NeedsConsent(null)
+            manager.ensureToken(activity)
 
-        val r = manager.ensureToken()
-
-        assertTrue(r is GmailTokenResult.Failure)
-        assertEquals(
-            GmailAuthFailure.REVOKED,
-            (r as GmailTokenResult.Failure).kind
-        )
-        assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
-        assertEquals("revoked", manager.state.value.errorCode)
-        assertEquals(1, gateway.tokenCalls) // no retry loop
-        assertTrue(!prefs().getBoolean("connected", false))
-    }
-
-    @Test
-    fun `revocation state survives restart as plain disconnected`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = { throw GoogleAuthException("invalid_grant") }
-        manager.ensureToken()
-
-        val restarted = GmailConnectionManager(context, gateway)
-        assertEquals(GmailStatus.DISCONNECTED, restarted.state.value.status)
-    }
-
-    @Test
-    fun `recoverable auth error moves to auth required keeping account`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = {
-            throw UserRecoverableAuthException("needs user consent", null)
+            val restarted = GmailConnectionManager(context, gateway)
+            assertEquals(GmailStatus.AUTH_REQUIRED, restarted.state.value.status)
+            assertEquals("user@example.com", restarted.state.value.account)
         }
 
-        val r = manager.ensureToken()
+    @Test
+    fun `transient authorize failure keeps the connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeError = IOException("timeout")
 
-        assertTrue(r is GmailTokenResult.Failure)
-        assertEquals(
-            GmailAuthFailure.NEEDS_INTERACTION,
-            (r as GmailTokenResult.Failure).kind
-        )
-        val s = manager.state.value
-        assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
-        assertEquals("user@example.com", s.account)
-    }
+            val r = manager.ensureToken(activity)
+
+            assertEquals(
+                GmailAuthFailure.TRANSIENT,
+                (r as GmailTokenResult.Failure).kind
+            )
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+        }
 
     @Test
-    fun `transient network error keeps the connection`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = { throw IOException("timeout") }
+    fun `revoked grant maps from invalid_grant`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeError = GoogleAuthException("invalid_grant")
 
-        val r = manager.ensureToken()
+            val r = manager.ensureToken(activity)
 
-        assertTrue(r is GmailTokenResult.Failure)
-        assertEquals(
-            GmailAuthFailure.TRANSIENT,
-            (r as GmailTokenResult.Failure).kind
-        )
-        assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
-    }
-
-    @Test
-    fun `revalidate keeps connected on transient failure`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = { throw IOException("offline") }
-
-        manager.revalidate()
-
-        assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
-    }
+            assertEquals(
+                GmailAuthFailure.REVOKED,
+                (r as GmailTokenResult.Failure).kind
+            )
+        }
 
     @Test
-    fun `revalidate downgrades revoked grant to disconnected`() {
-        manager.onConnectResult(Intent())
-        gateway.tokenBehavior = { throw GoogleAuthException("invalid_grant") }
-
-        manager.revalidate()
-
-        assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
-    }
-
-    @Test
-    fun `revalidate without connection does nothing`() {
-        manager.revalidate()
-        assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
-        assertEquals(0, gateway.tokenCalls)
-    }
+    fun `revalidate without connection does nothing`() =
+        kotlinx.coroutines.runBlocking {
+            manager.revalidate(activity)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+        }
 
     // ---------- Failure classifier ----------
 
@@ -285,10 +357,6 @@ class GmailConnectionTest {
         assertEquals(
             GmailAuthFailure.REVOKED,
             real.classifyFailure(GoogleAuthException("invalid_grant"))
-        )
-        assertEquals(
-            GmailAuthFailure.REVOKED,
-            real.classifyFailure(UserRecoverableAuthException("invalid_grant", null))
         )
         assertEquals(
             GmailAuthFailure.NEEDS_INTERACTION,
