@@ -82,8 +82,11 @@ class GmailConnectionManager @Inject constructor(
         val email = try {
             gateway.pickAccount(activity)
         } catch (e: Exception) {
-            setError("pick_account_failed")
-            return GmailConnectStep.Done(GmailConnectResult.Failed("pick_account_failed"))
+            // Same failure policy as the grant step: a picker failure
+            // must not destroy a valid connection already in place.
+            return GmailConnectStep.Done(
+                connectFailure(account ?: "", "pick_account_failed")
+            )
         } ?: return GmailConnectStep.Done(GmailConnectResult.Cancelled)
 
         val result = try {
@@ -122,43 +125,44 @@ class GmailConnectionManager @Inject constructor(
         applyGrantResult(email, result)
     }
 
+    /** Single failure path for every failed connect attempt. Rules:
+     *  - a FAILED attempt for one account NEVER clobbers a valid
+     *    connection already in place (incl. transient network errors
+     *    and re-auth prompts for the new account);
+     *  - "auth_required" lands on AUTH_REQUIRED so the UI shows the
+     *    re-authorize action, not a dead-end ERROR;
+     *  - anything else is a plain ERROR with the machine code. */
+    private fun connectFailure(email: String, code: String): GmailConnectResult {
+        when {
+            prefs.getBoolean(KEY_CONNECTED, false) ->
+                _state.value = loadState()
+            code == "auth_required" -> markAuthRequired(email)
+            else -> setError(code)
+        }
+        return GmailConnectResult.Failed(code)
+    }
+
     private fun applyGrantResult(
         email: String,
         result: GmailAuthorizeResult
     ): GmailConnectResult {
-        // Single failure path for every non-grant outcome. Rules:
-        //  - a FAILED attempt for one account NEVER clobbers a valid
-        //    connection already in place (incl. transient network
-        //    errors and re-auth prompts for the new account);
-        //  - "auth_required" lands on AUTH_REQUIRED so the UI shows
-        //    the re-authorize action, not a dead-end ERROR;
-        //  - anything else is a plain ERROR with the machine code.
-        fun failure(code: String): GmailConnectResult {
-            when {
-                prefs.getBoolean(KEY_CONNECTED, false) ->
-                    _state.value = loadState()
-                code == "auth_required" -> markAuthRequired(email)
-                else -> setError(code)
-            }
-            return GmailConnectResult.Failed(code)
-        }
         return when (result) {
             is GmailAuthorizeResult.Granted ->
                 if (GmailGateway.GMAIL_SCOPE in result.scopes) {
                     persistConnected(email)
                     GmailConnectResult.Connected(email)
                 } else {
-                    failure("scope_missing")
+                    connectFailure(email, "scope_missing")
                 }
             is GmailAuthorizeResult.NeedsConsent ->
                 // Authorize said "needs consent" twice — treat as
                 // failure, never loop the flow.
-                failure("consent_loop")
+                connectFailure(email, "consent_loop")
             GmailAuthorizeResult.Cancelled -> {
                 _state.value = loadState()
                 GmailConnectResult.Cancelled
             }
-            is GmailAuthorizeResult.Failed -> failure(result.code)
+            is GmailAuthorizeResult.Failed -> connectFailure(email, result.code)
         }
     }
 

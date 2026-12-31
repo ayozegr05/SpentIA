@@ -47,6 +47,7 @@ class GmailConnectionTest {
 
         override var configured = true
         var accountToPick: String? = "user@example.com"
+        var pickError: Exception? = null
         var authorizeResult: GmailAuthorizeResult =
             GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
         var consentOutcome: GmailAuthorizeResult =
@@ -57,7 +58,7 @@ class GmailConnectionTest {
         var revokeFails = false
 
         override suspend fun pickAccount(activity: Activity): String? =
-            accountToPick
+            pickError?.let { throw it } ?: accountToPick
 
         override suspend fun authorize(
             activity: Activity,
@@ -121,6 +122,45 @@ class GmailConnectionTest {
     fun `connected state survives process restart`() =
         kotlinx.coroutines.runBlocking {
             connect()
+            val restarted = GmailConnectionManager(context, gateway)
+            assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
+            assertEquals("user@example.com", restarted.state.value.account)
+        }
+
+    @Test
+    fun `account picker failure without connection reports error`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.pickError =
+                ApiException(Status(CommonStatusCodes.INTERNAL_ERROR))
+
+            val r = connect()
+
+            assertEquals(
+                GmailConnectResult.Failed("pick_account_failed"), r
+            )
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertEquals(
+                "pick_account_failed", manager.state.value.errorCode
+            )
+        }
+
+    @Test
+    fun `account picker failure preserves valid connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.pickError =
+                ApiException(Status(CommonStatusCodes.NETWORK_ERROR))
+
+            val r = connect()
+
+            assertEquals(
+                GmailConnectResult.Failed("pick_account_failed"), r
+            )
+            val s = manager.state.value
+            assertEquals(GmailStatus.CONNECTED, s.status)
+            assertEquals("user@example.com", s.account)
+
+            // Still connected after rebuilding the manager.
             val restarted = GmailConnectionManager(context, gateway)
             assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
