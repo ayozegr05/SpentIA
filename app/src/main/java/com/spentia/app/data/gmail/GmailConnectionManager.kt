@@ -91,14 +91,10 @@ class GmailConnectionManager @Inject constructor(
         } catch (e: Exception) {
             // Classify through the same §5.2 taxonomy the token path
             // uses — an ApiException from Play Services is NOT a generic
-            // "authorize_failed".
-            val kind = gateway.classifyFailure(e)
-            if (kind != GmailAuthFailure.NEEDS_INTERACTION) {
-                setError(failureCode(kind))
-            }
-            return GmailConnectStep.Done(
-                GmailConnectResult.Failed(failureCode(kind))
-            )
+            // "authorize_failed". The classified code then flows through
+            // applyGrantResult so NEEDS_INTERACTION lands on
+            // AUTH_REQUIRED exactly like every other path.
+            GmailAuthorizeResult.Failed(failureCode(gateway.classifyFailure(e)))
         }
         return when (result) {
             is GmailAuthorizeResult.NeedsConsent -> {
@@ -129,26 +125,40 @@ class GmailConnectionManager @Inject constructor(
     private fun applyGrantResult(
         email: String,
         result: GmailAuthorizeResult
-    ): GmailConnectResult = when (result) {
-        is GmailAuthorizeResult.Granted ->
-            if (GmailGateway.GMAIL_SCOPE in result.scopes) {
-                persistConnected(email)
-                GmailConnectResult.Connected(email)
-            } else {
-                setError("scope_missing")
-                GmailConnectResult.Failed("scope_missing")
+    ): GmailConnectResult {
+        // Single failure path for every non-grant outcome. Rules:
+        //  - a FAILED attempt for one account NEVER clobbers a valid
+        //    connection already in place (incl. transient network
+        //    errors and re-auth prompts for the new account);
+        //  - "auth_required" lands on AUTH_REQUIRED so the UI shows
+        //    the re-authorize action, not a dead-end ERROR;
+        //  - anything else is a plain ERROR with the machine code.
+        fun failure(code: String): GmailConnectResult {
+            when {
+                prefs.getBoolean(KEY_CONNECTED, false) ->
+                    _state.value = loadState()
+                code == "auth_required" -> markAuthRequired(email)
+                else -> setError(code)
             }
-        is GmailAuthorizeResult.NeedsConsent ->
-            // Authorize said "needs consent" twice — treat as failure,
-            // never loop the flow.
-            GmailConnectResult.Failed("consent_loop").also { setError("consent_loop") }
-        GmailAuthorizeResult.Cancelled -> {
-            _state.value = loadState()
-            GmailConnectResult.Cancelled
+            return GmailConnectResult.Failed(code)
         }
-        is GmailAuthorizeResult.Failed -> {
-            setError(result.code)
-            GmailConnectResult.Failed(result.code)
+        return when (result) {
+            is GmailAuthorizeResult.Granted ->
+                if (GmailGateway.GMAIL_SCOPE in result.scopes) {
+                    persistConnected(email)
+                    GmailConnectResult.Connected(email)
+                } else {
+                    failure("scope_missing")
+                }
+            is GmailAuthorizeResult.NeedsConsent ->
+                // Authorize said "needs consent" twice — treat as
+                // failure, never loop the flow.
+                failure("consent_loop")
+            GmailAuthorizeResult.Cancelled -> {
+                _state.value = loadState()
+                GmailConnectResult.Cancelled
+            }
+            is GmailAuthorizeResult.Failed -> failure(result.code)
         }
     }
 
@@ -288,17 +298,20 @@ class GmailConnectionManager @Inject constructor(
         )
     }
 
-    private fun markAuthRequired() {
+    private fun markAuthRequired(email: String? = account) {
         // AUTH_REQUIRED must survive restarts: clear `connected` so a
-        // rebuilt manager cannot read CONNECTED, and keep `account` +
-        // the marker so Settings can offer "Re-authorize".
+        // rebuilt manager cannot read CONNECTED, persist the marker
+        // plus WHICH account needs re-authorization — including the
+        // account attempted during a failed connect, so a restart
+        // still offers "Re-authorize" for the right identity.
         prefs.edit()
             .putBoolean(KEY_CONNECTED, false)
             .putString(KEY_LAST_ERROR, "auth_required")
+            .putString(KEY_ACCOUNT, email)
             .apply()
         _state.value = GmailConnectionState(
             GmailStatus.AUTH_REQUIRED,
-            account = account,
+            account = email,
             errorCode = "auth_required"
         )
     }

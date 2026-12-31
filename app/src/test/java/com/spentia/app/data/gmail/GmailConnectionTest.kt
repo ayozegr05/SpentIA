@@ -427,7 +427,23 @@ class GmailConnectionTest {
         }
 
     @Test
-    fun `api exception during consent result is classified`() =
+    fun `api sign-in-required during connect lands on auth required`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+
+            val r = connect()
+
+            assertEquals(GmailConnectResult.Failed("auth_required"), r)
+            val s = manager.state.value
+            // Re-auth action must be offered — not a dead-end ERROR.
+            assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
+            assertEquals("user@example.com", s.account)
+            assertEquals("auth_required", s.errorCode)
+        }
+
+    @Test
+    fun `api sign-in-required after consent lands on auth required`() =
         kotlinx.coroutines.runBlocking {
             gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
             gateway.consentError =
@@ -437,9 +453,60 @@ class GmailConnectionTest {
             manager.onConsentResult(activity, Intent())
 
             val s = manager.state.value
-            assertEquals(GmailStatus.ERROR, s.status)
+            assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
+            assertEquals("user@example.com", s.account)
             assertEquals("auth_required", s.errorCode)
             assertFalse(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `auth required from failed consent survives restart`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            gateway.consentError =
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+            manager.startConnect(activity)
+            manager.onConsentResult(activity, Intent())
+
+            val restarted = GmailConnectionManager(context, gateway)
+            val s = restarted.state.value
+            assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
+            assertEquals("user@example.com", s.account)
+        }
+
+    @Test
+    fun `failed connect for another account preserves valid connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.accountToPick = "other@example.com"
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+
+            val r = connect()
+
+            assertEquals(GmailConnectResult.Failed("auth_required"), r)
+            val s = manager.state.value
+            // The existing grant is untouched — still CONNECTED as A.
+            assertEquals(GmailStatus.CONNECTED, s.status)
+            assertEquals("user@example.com", s.account)
+            assertEquals("user@example.com", prefs().getString("account", null))
+            assertTrue(prefs().getBoolean("connected", false))
+        }
+
+    @Test
+    fun `network error during connect preserves valid connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.accountToPick = "other@example.com"
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.NETWORK_ERROR))
+
+            val r = connect()
+
+            assertEquals(GmailConnectResult.Failed("transient"), r)
+            // A transient error must never disconnect a valid account.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("user@example.com", manager.state.value.account)
         }
 
     @Test
