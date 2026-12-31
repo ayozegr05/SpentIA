@@ -10,6 +10,8 @@ import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.core.MerchantAliases
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.gmail.GmailConnectionManager
+import com.spentia.app.data.gmail.GmailConnectionState
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
@@ -29,7 +31,8 @@ class AjustesViewModel @Inject constructor(
     private val db: SpentIADatabase,
     @ApplicationContext private val context: Context,
     private val settings: SettingsRepository,
-    private val fxRates: FxRateRepository
+    private val fxRates: FxRateRepository,
+    private val gmail: GmailConnectionManager
 ) : ViewModel() {
 
     /** Export payload awaiting the CreateDocument result (plain JSON or
@@ -67,6 +70,28 @@ class AjustesViewModel @Inject constructor(
 
     fun setTicketScanConsent(granted: Boolean) =
         settings.setTicketScanConsent(granted)
+
+    // ---------- GMAIL-01a: conexión Gmail API ----------
+
+    val gmailState: StateFlow<GmailConnectionState> = gmail.state
+
+    /** Intent del flujo interactivo (selector de cuenta + consentimiento
+     *  gmail.readonly). Solo se construye al pulsar "Conectar Gmail" —
+     *  consentimiento incremental, nunca en onboarding. */
+    fun gmailConnectIntent() = gmail.newConnectIntent()
+
+    fun onGmailConnectResult(data: android.content.Intent?) =
+        gmail.onConnectResult(data)
+
+    fun disconnectGmail() = viewModelScope.launch(Dispatchers.IO) {
+        gmail.disconnect()
+    }
+
+    /** Revalidación al abrir Ajustes: transparente si el token sigue
+     *  vivo; revocación → desconectado; error temporal → sin cambios. */
+    fun revalidateGmail() = viewModelScope.launch(Dispatchers.IO) {
+        gmail.revalidate()
+    }
 
     fun toggle(packageName: String, enabled: Boolean) =
         settings.setPackageEnabled(packageName, enabled)

@@ -112,6 +112,11 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+
+    // GMAIL-01a: OAuth identity + incremental gmail.readonly consent
+    // and token lifecycle, all handled inside Google Play Services.
+    implementation("com.google.android.gms:play-services-auth:21.6.0")
 
     // On-device OCR for the local ticket scanner (S1+S2).
     implementation("com.google.mlkit:text-recognition:16.0.1")
