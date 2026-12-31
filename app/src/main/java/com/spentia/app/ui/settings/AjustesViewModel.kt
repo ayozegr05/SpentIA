@@ -96,6 +96,16 @@ class AjustesViewModel @Inject constructor(
         kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(outcome) }
     }
 
+    /** Reintento explícito de una revocación remota pendiente. La
+     *  cuenta queda retenida justamente para poder reintentarla. */
+    fun retryGmailRevocation(
+        activity: android.app.Activity,
+        onDone: (GmailDisconnectOutcome) -> Unit
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        val outcome = gmail.retryRevocation(activity)
+        kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(outcome) }
+    }
+
     /** Revalidación al abrir Ajustes: transparente si el token sigue
      *  vivo; necesidad de consentimiento → AUTH_REQUIRED; error
      *  temporal → sin cambios. */

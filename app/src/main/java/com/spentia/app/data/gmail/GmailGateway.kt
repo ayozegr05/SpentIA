@@ -124,9 +124,15 @@ class PlayServicesGmailGateway : GmailGateway {
             else -> GmailAuthorizeResult.Failed("empty_result")
         }
     } catch (e: ApiException) {
-        when (e.statusCode) {
-            CommonStatusCodes.CANCELED -> GmailAuthorizeResult.Cancelled
-            else -> GmailAuthorizeResult.Failed("authorize_${e.statusCode}")
+        // Only a user cancel maps to a result; every other ApiException
+        // propagates so the caller's classifyFailure() can apply the
+        // §5.2 taxonomy (SIGN_IN_REQUIRED/RESOLUTION_REQUIRED ->
+        // NEEDS_INTERACTION, NETWORK_ERROR -> TRANSIENT, ...). Folding
+        // them into Failed() here would erase that classification.
+        if (e.statusCode == CommonStatusCodes.CANCELED) {
+            GmailAuthorizeResult.Cancelled
+        } else {
+            throw e
         }
     }
 
@@ -144,9 +150,10 @@ class PlayServicesGmailGateway : GmailGateway {
             GmailAuthorizeResult.Failed("empty_result")
         }
     } catch (e: ApiException) {
-        when (e.statusCode) {
-            CommonStatusCodes.CANCELED -> GmailAuthorizeResult.Cancelled
-            else -> GmailAuthorizeResult.Failed("consent_${e.statusCode}")
+        if (e.statusCode == CommonStatusCodes.CANCELED) {
+            GmailAuthorizeResult.Cancelled
+        } else {
+            throw e
         }
     }
 

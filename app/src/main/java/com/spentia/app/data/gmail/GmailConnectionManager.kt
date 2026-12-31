@@ -70,6 +70,15 @@ class GmailConnectionManager @Inject constructor(
             setError("not_configured")
             return GmailConnectStep.Done(GmailConnectResult.Failed("not_configured"))
         }
+        // A remote revocation still pending must not be overwritten:
+        // `account` is retained precisely so it can be retried — letting
+        // a connect persist a NEW account over it would orphan the
+        // pending grant. Retry the revocation (or disconnect) first.
+        if (prefs.getBoolean(KEY_REVOCATION_PENDING, false)) {
+            return GmailConnectStep.Done(
+                GmailConnectResult.Failed("revocation_pending")
+            )
+        }
         val email = try {
             gateway.pickAccount(activity)
         } catch (e: Exception) {
@@ -80,8 +89,16 @@ class GmailConnectionManager @Inject constructor(
         val result = try {
             gateway.authorize(activity, email)
         } catch (e: Exception) {
-            setError("authorize_failed")
-            return GmailConnectStep.Done(GmailConnectResult.Failed("authorize_failed"))
+            // Classify through the same §5.2 taxonomy the token path
+            // uses — an ApiException from Play Services is NOT a generic
+            // "authorize_failed".
+            val kind = gateway.classifyFailure(e)
+            if (kind != GmailAuthFailure.NEEDS_INTERACTION) {
+                setError(failureCode(kind))
+            }
+            return GmailConnectStep.Done(
+                GmailConnectResult.Failed(failureCode(kind))
+            )
         }
         return when (result) {
             is GmailAuthorizeResult.NeedsConsent -> {
@@ -101,7 +118,12 @@ class GmailConnectionManager @Inject constructor(
             _state.value = loadState()
             return
         }
-        applyGrantResult(email, gateway.consentResult(activity, data))
+        val result = try {
+            gateway.consentResult(activity, data)
+        } catch (e: Exception) {
+            GmailAuthorizeResult.Failed(failureCode(gateway.classifyFailure(e)))
+        }
+        applyGrantResult(email, result)
     }
 
     private fun applyGrantResult(
@@ -152,6 +174,12 @@ class GmailConnectionManager @Inject constructor(
      */
     suspend fun disconnect(activity: Activity): GmailDisconnectOutcome {
         val acc = account ?: run {
+            // No retained identity: nothing to revoke remotely. A stale
+            // pending flag without an account is dropped — there is no
+            // grant left to retry.
+            if (prefs.getBoolean(KEY_REVOCATION_PENDING, false)) {
+                prefs.edit().remove(KEY_REVOCATION_PENDING).apply()
+            }
             _state.value = GmailConnectionState.Disconnected
             return GmailDisconnectOutcome.DONE
         }
@@ -180,6 +208,15 @@ class GmailConnectionManager @Inject constructor(
             GmailDisconnectOutcome.REVOCATION_PENDING
         }
     }
+
+    /**
+     * Explicit retry of a pending remote revocation (user action in
+     * Settings). The retained `account` is what makes the retry
+     * possible; success clears it together with `revocation_pending`.
+     * No-op when nothing is pending.
+     */
+    suspend fun retryRevocation(activity: Activity): GmailDisconnectOutcome =
+        disconnect(activity)
 
     // ---------- Token ops (validation today, worker gate in 01b) ----------
 
@@ -266,6 +303,14 @@ class GmailConnectionManager @Inject constructor(
         )
     }
 
+    private fun failureCode(kind: GmailAuthFailure) = when (kind) {
+        GmailAuthFailure.TOKEN_EXPIRED -> "token_expired"
+        GmailAuthFailure.REVOKED -> "revoked"
+        GmailAuthFailure.TRANSIENT -> "transient"
+        GmailAuthFailure.NEEDS_INTERACTION -> "auth_required"
+        GmailAuthFailure.UNKNOWN -> "unknown"
+    }
+
     private fun setError(code: String) {
         prefs.edit().putString(KEY_LAST_ERROR, code).apply()
         _state.value = GmailConnectionState(
@@ -288,7 +333,9 @@ class GmailConnectionManager @Inject constructor(
                 GmailConnectionState(GmailStatus.DISCONNECTED, errorCode = error)
             error != null -> GmailConnectionState(GmailStatus.ERROR, acc, error)
             else -> GmailConnectionState(
-                GmailStatus.DISCONNECTED, revocationPending = revocationPending
+                GmailStatus.DISCONNECTED,
+                account = if (revocationPending) acc else null,
+                revocationPending = revocationPending
             )
         }
     }

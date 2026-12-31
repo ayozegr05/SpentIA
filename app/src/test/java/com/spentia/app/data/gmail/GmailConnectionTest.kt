@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import com.google.android.gms.auth.GoogleAuthException
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.auth.UserRecoverableAuthException
 import java.io.IOException
 import org.junit.Assert.assertEquals
@@ -49,6 +52,7 @@ class GmailConnectionTest {
         var consentOutcome: GmailAuthorizeResult =
             GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
         var authorizeError: Exception? = null
+        var consentError: Exception? = null
         var revokeCalls = 0
         var revokeFails = false
 
@@ -64,7 +68,8 @@ class GmailConnectionTest {
         override fun consentResult(
             activity: Activity,
             data: Intent?
-        ): GmailAuthorizeResult = consentOutcome
+        ): GmailAuthorizeResult = consentError?.let { throw it }
+            ?: consentOutcome
 
         override suspend fun revokeAccess(activity: Activity, account: String) {
             revokeCalls++
@@ -235,18 +240,62 @@ class GmailConnectionTest {
             manager.disconnect(activity)
             gateway.revokeFails = false
 
-            // Restart keeps the pending marker.
+            // Restart keeps the pending marker AND the retained account.
             val restarted = GmailConnectionManager(context, gateway)
             assertTrue(restarted.state.value.revocationPending)
             assertEquals(
                 GmailStatus.DISCONNECTED, restarted.state.value.status
             )
+            assertEquals("user@example.com", restarted.state.value.account)
 
             // A later disconnect retries and clears everything.
             val outcome = restarted.disconnect(activity)
             assertEquals(GmailDisconnectOutcome.DONE, outcome)
             assertNull(prefs().getString("account", null))
             assertFalse(prefs().getBoolean("revocation_pending", false))
+        }
+
+    @Test
+    fun `pending revocation blocks connecting a different account`() =
+        kotlinx.coroutines.runBlocking {
+            // Account A connected; its remote revocation fails.
+            connect()
+            gateway.revokeFails = true
+            manager.disconnect(activity)
+            assertTrue(manager.state.value.revocationPending)
+
+            // Trying to connect account B must NOT overwrite A.
+            gateway.accountToPick = "other@example.com"
+            val step = manager.startConnect(activity)
+            assertEquals(
+                GmailConnectResult.Failed("revocation_pending"),
+                (step as GmailConnectStep.Done).result
+            )
+            assertEquals("user@example.com", prefs().getString("account", null))
+            assertTrue(prefs().getBoolean("revocation_pending", false))
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+        }
+
+    @Test
+    fun `explicit retry revokes the retained account`() =
+        kotlinx.coroutines.runBlocking {
+            // The full audited flow: A fails to revoke -> connecting B is
+            // blocked -> explicit retry on A -> remote revoke succeeds.
+            connect()
+            gateway.revokeFails = true
+            manager.disconnect(activity)
+            gateway.accountToPick = "other@example.com"
+            manager.startConnect(activity) // blocked
+            assertEquals("user@example.com", prefs().getString("account", null))
+
+            gateway.revokeFails = false
+            val outcome = manager.retryRevocation(activity)
+
+            assertEquals(GmailDisconnectOutcome.DONE, outcome)
+            assertEquals(2, gateway.revokeCalls)
+            assertNull(prefs().getString("account", null))
+            assertFalse(prefs().getBoolean("revocation_pending", false))
+            assertFalse(manager.state.value.revocationPending)
         }
 
     @Test
@@ -324,6 +373,75 @@ class GmailConnectionTest {
             assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
         }
 
+    // The tests below throw the same ApiException the real
+    // AuthorizationClient produces; the fake only transports it — the
+    // classification itself runs through the REAL
+    // PlayServicesGmailGateway.classifyFailure inside the fake.
+
+    @Test
+    fun `api sign-in-required moves connected to auth required`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+
+            val r = manager.ensureToken(activity)
+
+            assertEquals(
+                GmailAuthFailure.NEEDS_INTERACTION,
+                (r as GmailTokenResult.Failure).kind
+            )
+            // An authorization required must NOT keep showing CONNECTED.
+            assertEquals(GmailStatus.AUTH_REQUIRED, manager.state.value.status)
+            assertEquals("user@example.com", manager.state.value.account)
+        }
+
+    @Test
+    fun `api resolution-required also moves to auth required`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.RESOLUTION_REQUIRED))
+
+            manager.ensureToken(activity)
+
+            assertEquals(GmailStatus.AUTH_REQUIRED, manager.state.value.status)
+        }
+
+    @Test
+    fun `api network error does not disconnect the user`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeError =
+                ApiException(Status(CommonStatusCodes.NETWORK_ERROR))
+
+            val r = manager.ensureToken(activity)
+
+            assertEquals(
+                GmailAuthFailure.TRANSIENT,
+                (r as GmailTokenResult.Failure).kind
+            )
+            // A network failure must never disconnect the account.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("user@example.com", manager.state.value.account)
+        }
+
+    @Test
+    fun `api exception during consent result is classified`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            gateway.consentError =
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+
+            manager.startConnect(activity)
+            manager.onConsentResult(activity, Intent())
+
+            val s = manager.state.value
+            assertEquals(GmailStatus.ERROR, s.status)
+            assertEquals("auth_required", s.errorCode)
+            assertFalse(prefs().getBoolean("connected", false))
+        }
+
     @Test
     fun `revoked grant maps from invalid_grant`() =
         kotlinx.coroutines.runBlocking {
@@ -369,6 +487,38 @@ class GmailConnectionTest {
         assertEquals(
             GmailAuthFailure.UNKNOWN,
             real.classifyFailure(IllegalStateException("oops"))
+        )
+        // Real ApiException statuses (the exception AuthorizationClient
+        // actually throws — verified against the AAR).
+        assertEquals(
+            GmailAuthFailure.NEEDS_INTERACTION,
+            real.classifyFailure(
+                ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+            )
+        )
+        assertEquals(
+            GmailAuthFailure.NEEDS_INTERACTION,
+            real.classifyFailure(
+                ApiException(Status(CommonStatusCodes.RESOLUTION_REQUIRED))
+            )
+        )
+        assertEquals(
+            GmailAuthFailure.TRANSIENT,
+            real.classifyFailure(
+                ApiException(Status(CommonStatusCodes.NETWORK_ERROR))
+            )
+        )
+        assertEquals(
+            GmailAuthFailure.TRANSIENT,
+            real.classifyFailure(
+                ApiException(Status(CommonStatusCodes.TIMEOUT))
+            )
+        )
+        assertEquals(
+            GmailAuthFailure.UNKNOWN,
+            real.classifyFailure(
+                ApiException(Status(CommonStatusCodes.ERROR))
+            )
         )
     }
 }

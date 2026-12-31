@@ -60,6 +60,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.spentia.app.BuildConfig
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.gmail.GmailConnectResult
 import com.spentia.app.data.gmail.GmailConnectStep
 import com.spentia.app.data.gmail.GmailDisconnectOutcome
 import com.spentia.app.data.gmail.GmailStatus
@@ -456,7 +457,8 @@ fun AjustesScreen(
                                         "Error de conexión (${gmailState.errorCode ?: "?"})"
                                 GmailStatus.DISCONNECTED ->
                                     if (gmailState.revocationPending)
-                                        "Desconectado — revocación remota pendiente"
+                                        "Desconectado — revocación pendiente " +
+                                            "para ${gmailState.account ?: "?"}"
                                     else "Desconectado"
                             },
                             style = MaterialTheme.typography.titleSmall
@@ -465,8 +467,30 @@ fun AjustesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
-                            when (gmailState.status) {
-                                GmailStatus.CONNECTED -> {
+                            when {
+                                gmailState.revocationPending -> {
+                                    // La revocación remota falló: la cuenta
+                                    // queda retenida para reintentarla y la
+                                    // conexión de otra cuenta está bloqueada
+                                    // hasta resolverla.
+                                    TextButton(onClick = {
+                                        viewModel.retryGmailRevocation(
+                                            context as android.app.Activity
+                                        ) { outcome ->
+                                            toast(
+                                                if (outcome ==
+                                                    GmailDisconnectOutcome.DONE
+                                                ) "Revocación completada"
+                                                else "La revocación sigue " +
+                                                    "pendiente — reintenta " +
+                                                    "con conexión"
+                                            )
+                                        }
+                                    }) {
+                                        Text("Reintentar revocación")
+                                    }
+                                }
+                                gmailState.status == GmailStatus.CONNECTED -> {
                                     TextButton(onClick = { showGmailDisconnect = true }) {
                                         Text("Desconectar")
                                     }
@@ -487,7 +511,21 @@ fun AjustesScreen(
                                                                 .build()
                                                         )
                                                     }
-                                                else -> Unit
+                                                is GmailConnectStep.Done ->
+                                                    (step.result as?
+                                                        GmailConnectResult.Failed)
+                                                        ?.let { f ->
+                                                            toast(
+                                                                if (f.code ==
+                                                                    "not_configured"
+                                                                ) "Falta configurar " +
+                                                                    "el proyecto de " +
+                                                                    "Google Cloud"
+                                                                else "Error de " +
+                                                                    "conexión " +
+                                                                    "(${f.code})"
+                                                            )
+                                                        }
                                             }
                                         }
                                     }) {
