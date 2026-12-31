@@ -293,6 +293,7 @@ fun SpentIARoot(
                     onOpenSettings = { navController.navigate(Screen.Ajustes.route) },
                     onOpenTrips = { navController.navigate(Screen.Trips.route) },
                     onOpenAnnual = { navController.navigate(Screen.Annual.route) },
+                    onOpenRecon = { navController.navigate(Screen.Recon.route) },
                     highlightExpenseId = highlightExpenseId,
                     openAddExpense = openAddExpense,
                     onAddExpenseOpened = onAddExpenseOpened,

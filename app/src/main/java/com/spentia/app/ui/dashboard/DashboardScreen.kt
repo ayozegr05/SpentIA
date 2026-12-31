@@ -92,6 +92,7 @@ import com.spentia.app.ui.components.DonutSlice
 import com.spentia.app.ui.components.MonthlyBarChart
 import com.spentia.app.ui.components.PermissionBanner
 import com.spentia.app.ui.components.PublishBanner
+import com.spentia.app.ui.components.ReconBanner
 import com.spentia.app.ui.components.TicketConsentDialog
 import com.spentia.app.ui.components.WeeklyBarChart
 import com.spentia.app.ui.components.isNotificationListenerEnabled
@@ -113,6 +114,7 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
     onOpenTrips: () -> Unit = {},
     onOpenAnnual: () -> Unit = {},
+    onOpenRecon: () -> Unit = {},
     highlightExpenseId: Long = -1L,
     openAddExpense: Boolean = false,
     onAddExpenseOpened: () -> Unit = {},
@@ -123,6 +125,10 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    // DEDUP-04d: banner contextual de Conciliaciones — visible solo
+    // con sugerencias pendientes y no descartado esta sesión.
+    val showReconBanner by viewModel.showReconBanner.collectAsState()
+    val reconPendingCount by viewModel.reconPendingCount.collectAsState()
     val recurringMerchants = remember(state.recurring) {
         state.recurring.mapTo(mutableSetOf()) { it.merchant.trim().lowercase() }
     }
@@ -513,6 +519,7 @@ fun DashboardScreen(
     ) { padding ->
         val filterIndex = run {
             var i = if (!listenerEnabled || publishBlock != null) 3 else 2 // banner? + navegador + resumen
+            if (showReconBanner) i++
             if (state.monthOffset == 0L && state.activeTrip != null) i++
             if (state.monthlyTotals.any { it.totalCents > 0 }) i++
             if (state.weeklyTotals.any { it > 0 }) i++
@@ -553,6 +560,20 @@ fun DashboardScreen(
                 // Avisos propios desactivados: la captura sigue — la
                 // alerta es informativa, nunca bloqueante (NOTIF-01).
                 item { PublishBanner(context, block) }
+            }
+
+            if (showReconBanner) {
+                // DEDUP-04d: acceso contextual a Conciliaciones; el
+                // contador se recalcula con cada cambio (unir,
+                // separar, deshacer, revocar) y el descarte es solo
+                // de sesión.
+                item {
+                    ReconBanner(
+                        pendingCount = reconPendingCount,
+                        onReview = onOpenRecon,
+                        onDismiss = { viewModel.dismissReconBanner() }
+                    )
+                }
             }
 
             item {

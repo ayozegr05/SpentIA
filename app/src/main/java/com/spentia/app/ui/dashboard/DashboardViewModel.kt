@@ -2,12 +2,14 @@ package com.spentia.app.ui.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.invalidationTrackerFlow
 import android.content.Context
 import com.spentia.app.data.local.SpentIADatabase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import com.spentia.app.core.BudgetAlerts
+import com.spentia.app.core.DedupReview
 import com.spentia.app.core.InstallmentPlans
 import com.spentia.app.core.PayMethods
 import com.spentia.app.core.TripLinker
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -140,6 +143,48 @@ class DashboardViewModel @Inject constructor(
 
     fun setTicketScanConsent(granted: Boolean) =
         settings.setTicketScanConsent(granted)
+
+    // ---------- DEDUP-04d: banner de revisión pendiente ----------
+
+    /** Sugerencias de duplicado pendientes como IDENTIDAD de parejas
+     *  (ids de gasto normalizados menor..mayor): las recalcula el
+     *  motor ante cualquier cambio en gastos, uniones dedup o vetos —
+     *  nunca un estado persistido que pueda quedar obsoleto. */
+    private val reconPairs: StateFlow<Set<Pair<Long, Long>>> = combine(
+        expenseRepository.observeAll(),
+        db.invalidationTrackerFlow(
+            "dedup_links", "dedup_vetoes", emitInitialState = true
+        )
+    ) { _, _ ->
+        DedupReview.suggest(db).map {
+            minOf(it.canonicalId, it.absorbedId) to
+                maxOf(it.canonicalId, it.absorbedId)
+        }.toSet()
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet()
+    )
+
+    val reconPendingCount: StateFlow<Int> = reconPairs
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Parejas descartadas por el usuario esta sesión (en memoria —
+     *  jamás persistidas ni tocan las decisiones del usuario).
+     *  Resolver una pareja NO reactiva el banner; una pareja nueva
+     *  sí lo reactiva aunque el total coincida con el descartado. */
+    private val reconDismissed =
+        MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
+
+    val showReconBanner: StateFlow<Boolean> = combine(
+        reconPairs, reconDismissed
+    ) { pairs, dismissed -> pairs.any { it !in dismissed } }
+        .stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), false
+        )
+
+    fun dismissReconBanner() {
+        reconDismissed.value = reconPairs.value
+    }
 
     /**
      * Costuras de test: la ruta local lee con ML Kit + parser
