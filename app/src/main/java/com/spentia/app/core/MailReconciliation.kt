@@ -187,6 +187,17 @@ object MailReconciliation {
                     "upcoming_not_chargeable"
                 )
             }
+            // Audit: a requested/announced refund is money not yet
+            // credited — it NEVER creates a movement through this
+            // path either. The classification is read from the
+            // persisted snapshot evidence, never re-derived.
+            if (snap.movementClass == com.spentia.app.data.gmail
+                    .PaypalMailParser.PENDING_REFUND
+            ) {
+                return@withTransaction OpResult.Rejected(
+                    "pending_refund_not_chargeable"
+                )
+            }
             if (identity.status == MailIdentityEntity.ATTACHED &&
                 identity.expenseId != null
             ) {
@@ -223,7 +234,16 @@ object MailReconciliation {
                 sourcePackage = PaymentCapture.GMAIL_PKG,
                 rawText = null,
                 timestamp = timestamp,
-                type = ExpenseType.EXPENSE,
+                // A credited refund materialises as a REFUND movement
+                // — never an expense. Legacy snapshots without the
+                // classification fall back to EXPENSE (pre-fix
+                // behaviour; v29/unreleased lineage only).
+                type = snap.movementClass
+                    ?.takeIf {
+                        it != com.spentia.app.data.gmail
+                            .PaypalMailParser.PENDING_REFUND
+                    }
+                    ?: ExpenseType.EXPENSE,
                 payMethod = "PayPal",
                 seenSources = PaymentCapture.GMAIL_PKG,
                 fxDate = com.spentia.app.data.money.FxDates.fxDateOf(timestamp),
@@ -394,13 +414,21 @@ object MailReconciliation {
         val pristine = snap != null &&
             snap.amountCents != null && snap.currency != null &&
             snap.internalDate != null
+        // El tipo prístino es el que materialize() creó: la clase
+        // persistida en el snapshot (REFUND para devoluciones
+        // acreditadas), no siempre EXPENSE.
+        val pristineType = snap?.movementClass
+            ?.takeIf {
+                it != com.spentia.app.data.gmail.PaypalMailParser.PENDING_REFUND
+            }
+            ?: ExpenseType.EXPENSE
         val deviatesFromPristine = !pristine || snap == null ||
             expense.amountCents != snap.amountCents ||
             expense.currency != snap.currency ||
             expense.merchant != snap.merchant ||
             expense.timestamp != snap.internalDate ||
             expense.categoryId != null ||
-            expense.type != ExpenseType.EXPENSE ||
+            expense.type != pristineType ||
             expense.payMethod != "PayPal" ||
             expense.rawText != null ||
             expense.installmentNo != null ||

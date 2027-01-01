@@ -18,6 +18,11 @@ import java.util.Base64
  */
 object PaypalMailParser {
 
+    /** movementClass value for a requested/announced refund — money
+     *  not yet credited, never a movement. */
+    const val PENDING_REFUND = "PENDING_REFUND"
+
+
     /** What the mail IS, beyond the notification-era classes. */
     enum class MailKind {
         /** Payment already performed/processed ("has realizado un pago",
@@ -72,7 +77,15 @@ object PaypalMailParser {
         val schedule: List<InstallmentRow> = emptyList(),
         /** internalDate of the message (ms epoch) — the closest thing
          *  to a mail date Gmail attests. */
-        val internalDate: Long? = null
+        val internalDate: Long? = null,
+        /** Financial movement classification of the FULL mail text at
+         *  process time (audit): EXPENSE / REFUND / INCOME /
+         *  REIMBURSEMENT, or PENDING_REFUND for a requested/announced
+         *  refund (money not yet credited — never a movement).
+         *  Persisting it here is what allows materialize() to honour
+         *  it without re-reading Gmail. Null only in legacy snapshots
+         *  written before this field existed. */
+        val movementClass: String? = null
     )
 
     // ---------- Body extraction (memory only) ----------
@@ -302,6 +315,14 @@ object PaypalMailParser {
     fun parse(text: String, internalDate: Long? = null): MailSnapshot {
         val kind = classify(text)
         val hits = amountsIn(text)
+        val movementClass = when (val mc = com.spentia.app.data.parser
+            .NotificationParser.detectMovementClass(text)
+        ) {
+            com.spentia.app.data.parser.NotificationParser
+                .MovementClass.PendingRefund -> PENDING_REFUND
+            is com.spentia.app.data.parser.NotificationParser
+                .MovementClass.Classified -> mc.type
+        }
         val merchant = merchantRegexes.firstNotNullOfOrNull {
             it.find(text)?.groupValues?.get(1)?.trim()?.take(60)
         }
@@ -338,7 +359,8 @@ object PaypalMailParser {
                     references = references,
                     installmentNo = instPair?.first,
                     installmentTotal = instPair?.second,
-                    internalDate = internalDate
+                    internalDate = internalDate,
+                    movementClass = movementClass
                 )
             }
             MailKind.PLAN_TOTAL_AMBIGUOUS -> {
@@ -380,14 +402,16 @@ object PaypalMailParser {
                     installmentsNo = count,
                     installmentCents = perInstallment,
                     schedule = schedule,
-                    internalDate = internalDate
+                    internalDate = internalDate,
+                    movementClass = movementClass
                 )
             }
             else -> MailSnapshot(
                 kind = kind,
                 merchant = merchant,
                 references = references,
-                internalDate = internalDate
+                internalDate = internalDate,
+                movementClass = movementClass
             )
         }
     }
