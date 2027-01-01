@@ -40,15 +40,22 @@ import kotlinx.coroutines.flow.asStateFlow
 @Singleton
 class GmailConnectionManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val gateway: GmailGateway
-) {
+    private val gateway: GmailGateway,
+    private val syncScheduler: GmailSyncScheduler
+) : GmailConnectionSource {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val syncStore = GmailSyncStore(context)
 
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<GmailConnectionState> = _state.asStateFlow()
 
-    val account: String? get() = prefs.getString(KEY_ACCOUNT, null)
+    override val account: String? get() = prefs.getString(KEY_ACCOUNT, null)
+
+    /** Raw grant flag — GMAIL-01b worker gate (`connected` is the
+     *  durable fact; `state` only mirrors it for the UI). */
+    override val connected: Boolean
+        get() = prefs.getBoolean(KEY_CONNECTED, false) && account != null
 
     /** Account chosen in the identity step and awaiting the consent
      *  PendingIntent's result. Memory only — a dead process simply
@@ -173,6 +180,9 @@ class GmailConnectionManager @Inject constructor(
             .remove(KEY_LAST_ERROR)
             .apply()
         _state.value = GmailConnectionState(GmailStatus.CONNECTED, account = email)
+        // GMAIL-01b: a verified grant starts the unique periodic sync
+        // (KEEP — reconnecting never stacks workers).
+        syncScheduler.schedule()
     }
 
     // ---------- Disconnect ----------
@@ -200,6 +210,11 @@ class GmailConnectionManager @Inject constructor(
         val remoteOk = runCatching {
             gateway.revokeAccess(activity, acc)
         }.isSuccess
+        // A disconnect stops the periodic sync immediately — a worker
+        // already running aborts at its next connection check and can
+        // never advance this account's cursor.
+        syncScheduler.cancel()
+        syncStore.clearAccount(GmailSyncStore.accountKey(acc))
         // When the remote revocation fails the account stays persisted
         // so a later disconnect can retry it — clearing it would make
         // the pending grant unrecoverable.
@@ -232,19 +247,24 @@ class GmailConnectionManager @Inject constructor(
     suspend fun retryRevocation(activity: Activity): GmailDisconnectOutcome =
         disconnect(activity)
 
-    // ---------- Token ops (validation today, worker gate in 01b) ----------
+    // ---------- Token ops (validation + GMAIL-01b worker gate) ----------
 
     /**
      * Probes authorization for the stored account — `authorize()`
      * renews tokens transparently inside Play Services. Applies the
      * §5.2 taxonomy: needs-consent → AUTH_REQUIRED; classified failures
      * move state only when they are REVOKED.
+     *
+     * Takes any [Context]: the silent path needs no Activity, so the
+     * sync worker calls this same entry point. The returned token is
+     * the live access token — used in memory for the REST call and
+     * never persisted.
      */
-    suspend fun ensureToken(activity: Activity): GmailTokenResult {
+    suspend fun ensureToken(context: Context): GmailTokenResult {
         val acc = account
             ?: return GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
         val r = try {
-            gateway.authorize(activity, acc)
+            gateway.authorize(context, acc)
         } catch (e: Exception) {
             val kind = gateway.classifyFailure(e)
             when (kind) {
@@ -256,11 +276,10 @@ class GmailConnectionManager @Inject constructor(
         }
         return when (r) {
             is GmailAuthorizeResult.Granted ->
-                if (GmailGateway.GMAIL_SCOPE in r.scopes) {
-                    // A real token exists only inside the authorized
-                    // grant — hand nothing persistent back; the caller
-                    // only needs to know access works.
-                    GmailTokenResult.Ok("present")
+                if (GmailGateway.GMAIL_SCOPE in r.scopes &&
+                    !r.accessToken.isNullOrBlank()
+                ) {
+                    GmailTokenResult.Ok(r.accessToken)
                 } else {
                     GmailTokenResult.Failure(GmailAuthFailure.UNKNOWN)
                 }
@@ -275,14 +294,33 @@ class GmailConnectionManager @Inject constructor(
         }
     }
 
+    /** [GmailConnectionSource] — the sync engine's token entry point. */
+    override suspend fun accessToken(): GmailTokenResult = ensureToken(context)
+
+    /** [GmailConnectionSource] — drops a rejected token from the Play
+     *  Services cache (§5.2 TOKEN_EXPIRED → renew once). Best-effort:
+     *  a failed invalidate just keeps the cache a little longer. */
+    override suspend fun invalidateToken(token: String) {
+        runCatching { gateway.invalidateToken(context, token) }
+    }
+
+    /** [GmailConnectionSource] — the sync engine reports terminal REST
+     *  failures here: a revoked grant goes durable DISCONNECTED (zero
+     *  retries, §5.2), a consent demand goes AUTH_REQUIRED. */
+    override fun reflectAuthFailure(kind: GmailAuthFailure) = when (kind) {
+        GmailAuthFailure.REVOKED -> markRevoked()
+        GmailAuthFailure.NEEDS_INTERACTION -> markAuthRequired()
+        else -> Unit
+    }
+
     /**
      * Restart/panel-open recovery: re-checks a CONNECTED session
      * against Play Services. TRANSIENT leaves CONNECTED — a flaky
      * network must not disconnect the account.
      */
-    suspend fun revalidate(activity: Activity) {
+    suspend fun revalidate(context: Context) {
         if (_state.value.status != GmailStatus.CONNECTED) return
-        when (val r = ensureToken(activity)) {
+        when (val r = ensureToken(context)) {
             is GmailTokenResult.Ok -> _state.value = loadState()
             is GmailTokenResult.Failure -> Unit // state already moved
         }
@@ -292,6 +330,8 @@ class GmailConnectionManager @Inject constructor(
         // Revocation is durable: clear the grant locally so the worker
         // cannot retry, but keep the account + identities and decisions
         // intact — re-consent is always possible from Settings.
+        account?.let { syncStore.clearAccount(GmailSyncStore.accountKey(it)) }
+        syncScheduler.cancel()
         prefs.edit()
             .putBoolean(KEY_CONNECTED, false)
             .remove(KEY_HISTORY_CURSOR)

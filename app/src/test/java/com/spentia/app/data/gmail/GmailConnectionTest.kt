@@ -49,7 +49,9 @@ class GmailConnectionTest {
         var accountToPick: String? = "user@example.com"
         var pickError: Exception? = null
         var authorizeResult: GmailAuthorizeResult =
-            GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
+            GmailAuthorizeResult.Granted(
+                setOf(GmailGateway.GMAIL_SCOPE), "tok"
+            )
         var consentOutcome: GmailAuthorizeResult =
             GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
         var authorizeError: Exception? = null
@@ -61,7 +63,7 @@ class GmailConnectionTest {
             pickError?.let { throw it } ?: accountToPick
 
         override suspend fun authorize(
-            activity: Activity,
+            context: Context,
             account: String
         ): GmailAuthorizeResult = authorizeError?.let { throw it }
             ?: authorizeResult
@@ -77,6 +79,8 @@ class GmailConnectionTest {
             if (revokeFails) throw IOException("offline")
         }
 
+        override suspend fun invalidateToken(context: Context, token: String) = Unit
+
         override fun classifyFailure(t: Throwable): GmailAuthFailure =
             real.classifyFailure(t)
     }
@@ -88,9 +92,18 @@ class GmailConnectionTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         prefs().edit().clear().apply()
+        context.getSharedPreferences("gmail_sync", Context.MODE_PRIVATE)
+            .edit().clear().apply()
         activity = Robolectric.buildActivity(Activity::class.java).get()
         gateway = FakeGateway()
-        manager = GmailConnectionManager(context, gateway)
+        manager = GmailConnectionManager(context, gateway, NoopScheduler)
+    }
+
+    /** Tests never touch WorkManager — scheduling is observable through
+     *  [scheduled]/[cancelled] counters in the sync suite instead. */
+    internal object NoopScheduler : GmailSyncScheduler {
+        override fun schedule() = Unit
+        override fun cancel() = Unit
     }
 
     private suspend fun connect(): GmailConnectResult =
@@ -122,7 +135,7 @@ class GmailConnectionTest {
     fun `connected state survives process restart`() =
         kotlinx.coroutines.runBlocking {
             connect()
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -161,7 +174,7 @@ class GmailConnectionTest {
             assertEquals("user@example.com", s.account)
 
             // Still connected after rebuilding the manager.
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -281,7 +294,7 @@ class GmailConnectionTest {
             gateway.revokeFails = false
 
             // Restart keeps the pending marker AND the retained account.
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertTrue(restarted.state.value.revocationPending)
             assertEquals(
                 GmailStatus.DISCONNECTED, restarted.state.value.status
@@ -393,7 +406,7 @@ class GmailConnectionTest {
                 GmailAuthorizeResult.NeedsConsent(null)
             manager.ensureToken(activity)
 
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.AUTH_REQUIRED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -508,7 +521,7 @@ class GmailConnectionTest {
             manager.startConnect(activity)
             manager.onConsentResult(activity, Intent())
 
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             val s = restarted.state.value
             assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
             assertEquals("user@example.com", s.account)

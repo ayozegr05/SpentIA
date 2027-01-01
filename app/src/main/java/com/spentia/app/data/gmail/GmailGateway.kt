@@ -2,12 +2,14 @@ package com.spentia.app.data.gmail
 
 import android.accounts.Account
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.google.android.gms.auth.GoogleAuthException
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -19,7 +21,9 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.spentia.app.BuildConfig
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 /**
  * GMAIL-01a: boundary over Google Play Services auth calls — the
@@ -53,8 +57,10 @@ interface GmailGateway {
     suspend fun pickAccount(activity: Activity): String?
 
     /** `AuthorizationClient.authorize()` for `gmail.readonly` on
-     *  [account]. Non-interactive when already granted. */
-    suspend fun authorize(activity: Activity, account: String): GmailAuthorizeResult
+     *  [account]. Non-interactive when already granted — a plain
+     *  [Context] is enough for the silent path, so the sync worker
+     *  (no Activity) uses the same entry point. */
+    suspend fun authorize(context: Context, account: String): GmailAuthorizeResult
 
     /** Maps the consent PendingIntent's result intent. */
     fun consentResult(activity: Activity, data: Intent?): GmailAuthorizeResult
@@ -62,6 +68,11 @@ interface GmailGateway {
     /** Real OAuth revocation — revokes the app's grants for [account]
      *  server-side and clears cached tokens. Throws on failure. */
     suspend fun revokeAccess(activity: Activity, account: String)
+
+    /** Drops a rejected access token from the Play Services cache so
+     *  the next `authorize()` mints a fresh one (GMAIL-01b: HTTP 401
+     *  handling, §5.2 TOKEN_EXPIRED). Best-effort: throws on failure. */
+    suspend fun invalidateToken(context: Context, token: String)
 
     /** The GMAIL-01 §5.2 taxonomy applied to a thrown exception. */
     fun classifyFailure(t: Throwable): GmailAuthFailure
@@ -103,14 +114,14 @@ class PlayServicesGmailGateway : GmailGateway {
     }
 
     override suspend fun authorize(
-        activity: Activity,
+        context: Context,
         account: String
     ): GmailAuthorizeResult = try {
         val request = AuthorizationRequest.Builder()
             .setRequestedScopes(listOf(gmailScope))
             .setAccount(Account(account, GmailGateway.ACCOUNT_TYPE))
             .build()
-        val result = Identity.getAuthorizationClient(activity)
+        val result = Identity.getAuthorizationClient(context)
             .authorize(request)
             .await()
         val pending = result.pendingIntent
@@ -119,7 +130,8 @@ class PlayServicesGmailGateway : GmailGateway {
                 GmailAuthorizeResult.NeedsConsent(pending.intentSender)
             !result.accessToken.isNullOrBlank() ->
                 GmailAuthorizeResult.Granted(
-                    result.grantedScopes.orEmpty().toSet()
+                    result.grantedScopes.orEmpty().toSet(),
+                    result.accessToken
                 )
             else -> GmailAuthorizeResult.Failed("empty_result")
         }
@@ -163,6 +175,12 @@ class PlayServicesGmailGateway : GmailGateway {
             .setScopes(listOf(gmailScope))
             .build()
         Identity.getAuthorizationClient(activity).revokeAccess(request).await()
+    }
+
+    override suspend fun invalidateToken(context: Context, token: String) {
+        withContext(Dispatchers.IO) {
+            GoogleAuthUtil.clearToken(context, token)
+        }
     }
 
     override fun classifyFailure(t: Throwable): GmailAuthFailure {

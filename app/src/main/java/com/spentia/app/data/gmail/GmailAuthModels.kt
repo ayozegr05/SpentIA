@@ -60,8 +60,12 @@ sealed interface GmailConnectStep {
 /** Outcome of a single `AuthorizationClient` call. */
 sealed interface GmailAuthorizeResult {
     /** A fresh access token plus the scopes actually granted — the
-     *  token itself is consumed by the caller, never persisted. */
-    data class Granted(val scopes: Set<String>) : GmailAuthorizeResult
+     *  token itself is consumed by the caller, never persisted
+     *  (GMAIL-01b hands it to the REST layer in memory only). */
+    data class Granted(
+        val scopes: Set<String>,
+        val accessToken: String? = null
+    ) : GmailAuthorizeResult
     data class NeedsConsent(val intentSender: IntentSender?) : GmailAuthorizeResult
     data object Cancelled : GmailAuthorizeResult
     data class Failed(val code: String) : GmailAuthorizeResult
