@@ -39,6 +39,14 @@ import kotlinx.coroutines.sync.withLock
  */
 object MailReconciliation {
 
+    /** Financial movement types a materialisation may carry — the
+     *  exact ExpenseType vocabulary; anything else (absent, unknown,
+     *  PENDING_REFUND) never materialises. */
+    internal val VALID_MOVEMENT_TYPES = setOf(
+        ExpenseType.EXPENSE, ExpenseType.INCOME,
+        ExpenseType.REFUND, ExpenseType.REIMBURSEMENT
+    )
+
     private val gson = Gson()
 
     // ---------- snapshots ----------
@@ -198,6 +206,18 @@ object MailReconciliation {
                     "pending_refund_not_chargeable"
                 )
             }
+            // Audit (legacy snapshots): a backup written before the
+            // classification existed can carry a refund or a pending
+            // request with NO movementClass — assuming EXPENSE would
+            // turn it into spending. Absent or unrecognised
+            // classifications refuse explicitly; the snapshot stays
+            // for explicit review. Nothing is re-derived and Gmail
+            // is never re-read.
+            val movementType = snap.movementClass?.takeIf {
+                it in VALID_MOVEMENT_TYPES
+            } ?: return@withTransaction OpResult.Rejected(
+                "unknown_movement_class"
+            )
             if (identity.status == MailIdentityEntity.ATTACHED &&
                 identity.expenseId != null
             ) {
@@ -235,15 +255,9 @@ object MailReconciliation {
                 rawText = null,
                 timestamp = timestamp,
                 // A credited refund materialises as a REFUND movement
-                // — never an expense. Legacy snapshots without the
-                // classification fall back to EXPENSE (pre-fix
-                // behaviour; v29/unreleased lineage only).
-                type = snap.movementClass
-                    ?.takeIf {
-                        it != com.spentia.app.data.gmail
-                            .PaypalMailParser.PENDING_REFUND
-                    }
-                    ?: ExpenseType.EXPENSE,
+                // — never an expense; the type is the validated
+                // persisted classification.
+                type = movementType,
                 payMethod = "PayPal",
                 seenSources = PaymentCapture.GMAIL_PKG,
                 fxDate = com.spentia.app.data.money.FxDates.fxDateOf(timestamp),
@@ -415,12 +429,12 @@ object MailReconciliation {
             snap.amountCents != null && snap.currency != null &&
             snap.internalDate != null
         // El tipo prístino es el que materialize() creó: la clase
-        // persistida en el snapshot (REFUND para devoluciones
-        // acreditadas), no siempre EXPENSE.
+        // persistida y validada del snapshot (REFUND para
+        // devoluciones acreditadas), no siempre EXPENSE. Snapshots
+        // legacy sin clasificación solo pudieron materializarse
+        // antes de la guarda — como EXPENSE.
         val pristineType = snap?.movementClass
-            ?.takeIf {
-                it != com.spentia.app.data.gmail.PaypalMailParser.PENDING_REFUND
-            }
+            ?.takeIf { it in VALID_MOVEMENT_TYPES }
             ?: ExpenseType.EXPENSE
         val deviatesFromPristine = !pristine || snap == null ||
             expense.amountCents != snap.amountCents ||

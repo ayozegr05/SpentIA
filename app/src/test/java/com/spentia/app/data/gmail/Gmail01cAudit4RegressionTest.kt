@@ -138,6 +138,92 @@ class Gmail01cAudit4RegressionTest {
         assertEquals(ExpenseType.EXPENSE, db.expenseDao().getAll().single().type)
     }
 
+    // ---------- legacy snapshots: absent/invalid classification ----------
+
+    /** Minimal well-formed v8 document carrying ONE mail identity
+     *  whose snapshotJson is the literal given JSON — the shape a
+     *  backup written before movementClass existed would have. */
+    private fun legacyV8Doc(msgKey: String, snapshotPlain: String): String {
+        // snapshotJson is a JSON string nested inside the document —
+        // escape programmatically, never by hand.
+        val escaped = snapshotPlain
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        return """{
+            "version":8,"exportedAt":1700000000000,
+            "categories":[{"id":1,"name":"C","icon":"i","colorHex":"#FFF"}],
+            "rules":[],"expenses":[],"trips":[],"installments":[],
+            "fxRates":[],"reconLinks":[],"reconVetoes":[],
+            "dedupLinks":[],"dedupVetoes":[],"merchantAliases":[],
+            "mailIdentities":[{"id":1,"messageKey":"$msgKey",
+                "accountHash":"h","vetoedExpenseIds":"[]","status":"VETOED",
+                "snapshotJson":"$escaped",
+                "createdAt":1700000000000}],
+            "mailPlanProposals":[],"notifReviewItems":[]
+        }"""
+    }
+
+    private val legacyRefundSnapshotNoClass =
+        "{\"kind\":\"PERFORMED\",\"amountCents\":5500," +
+            "\"currency\":\"EUR\",\"merchant\":\"X\"," +
+            "\"internalDate\":1700000000000}"
+
+    @Test
+    fun `legacy v8 snapshot without movementClass never materialises`() =
+        runBlocking {
+            val doc = legacyV8Doc("gmail:h:leg1", legacyRefundSnapshotNoClass)
+            assertEquals(
+                BackupManager.RestoreResult.Success,
+                BackupManager.restore(db, doc)
+            )
+            // The restored evidence is intact — but materialisation
+            // refuses explicitly: assuming EXPENSE could turn a refund
+            // into spending.
+            assertEquals(
+                MailReconciliation.OpResult.Rejected("unknown_movement_class"),
+                MailReconciliation.materialize(db, "gmail:h:leg1")
+            )
+            assertTrue(db.expenseDao().getAll().isEmpty())
+            // Retry — same refusal, the snapshot stays for explicit
+            // review.
+            assertEquals(
+                MailReconciliation.OpResult.Rejected("unknown_movement_class"),
+                MailReconciliation.materialize(db, "gmail:h:leg1")
+            )
+            assertTrue(db.expenseDao().getAll().isEmpty())
+            assertTrue(db.mailDao().identityByKey("gmail:h:leg1") != null)
+        }
+
+    @Test
+    fun `legacy v8 snapshot with invalid movementClass never materialises`() =
+        runBlocking {
+            val invalid = legacyRefundSnapshotNoClass.replace(
+                "}", ",\"movementClass\":\"EXPENSEE\"}"
+            )
+            val doc = legacyV8Doc("gmail:h:leg2", invalid)
+            assertEquals(
+                BackupManager.RestoreResult.Success,
+                BackupManager.restore(db, doc)
+            )
+            assertEquals(
+                MailReconciliation.OpResult.Rejected("unknown_movement_class"),
+                MailReconciliation.materialize(db, "gmail:h:leg2")
+            )
+            assertTrue(db.expenseDao().getAll().isEmpty())
+            assertTrue(db.mailDao().identityByKey("gmail:h:leg2") != null)
+        }
+
+    @Test
+    fun `positive control - new snapshots with valid class still materialise`() =
+        runBlocking {
+            capture.process(acct, fullMail("mc9", normalPaymentMail))
+            assertEquals(
+                MailReconciliation.OpResult.Done,
+                MailReconciliation.materialize(db, key("mc9"))
+            )
+            assertEquals(1, db.expenseDao().getAll().size)
+        }
+
     @Test
     fun `backup restore preserves the persisted classification`() = runBlocking {
         capture.process(acct, fullMail("mc4", creditedRefundMail))
