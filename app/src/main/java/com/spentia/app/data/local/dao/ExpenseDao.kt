@@ -131,4 +131,15 @@ interface ExpenseDao {
             "AND externalId IS NOT NULL"
     )
     suspend fun externalIdsFor(pkg: String): List<String>
+
+    /** GMAIL-01c: durable identity check across every source — a
+     *  materialised mail movement carries `externalId = messageKey`
+     *  regardless of which package the row bears. */
+    @Query("SELECT COUNT(*) FROM expenses WHERE externalId = :externalId")
+    suspend fun countByExternalId(externalId: String): Long
+
+    /** GMAIL-01c: expenses whose externalId is a mail identity —
+     *  the transition-mode overlap search (§4.5.1). */
+    @Query("SELECT * FROM expenses WHERE externalId LIKE 'gmail:%'")
+    suspend fun mailAnchoredExpenses(): List<ExpenseEntity>
 }

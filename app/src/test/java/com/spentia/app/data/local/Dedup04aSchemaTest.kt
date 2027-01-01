@@ -294,7 +294,7 @@ class Dedup04aSchemaTest {
     )
 
     @Test
-    fun `backup v7 round-trips links vetoes aliases and veto claims`() =
+    fun `backup round-trips links vetoes aliases and veto claims`() =
         runBlocking {
             val link = DedupLinkEntity(
                 canonicalExpenseId = 1, absorbedExpenseId = 50,
@@ -318,7 +318,7 @@ class Dedup04aSchemaTest {
             val json = (BackupManager.export(db) as
                 BackupManager.ExportResult.Success).json
             val obj = JsonParser.parseString(json).asJsonObject
-            assertEquals(7, obj.get("version").asInt)
+            assertEquals(8, obj.get("version").asInt)
             assertTrue(obj.has("dedupLinks"))
             assertTrue(obj.has("dedupVetoes"))
             assertTrue(obj.has("merchantAliases"))

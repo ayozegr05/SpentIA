@@ -57,4 +57,9 @@ interface CaptureEventDao {
      *  different expense (union/unmerge bookkeeping). */
     @Query("UPDATE capture_events SET expenseId = :expenseId WHERE id = :id")
     suspend fun repointTo(id: Long, expenseId: Long?)
+
+    /** GMAIL-01c: every event of one source — the OBSERVED-row
+     *  reprocessing scan of the 01b upgrade path. */
+    @Query("SELECT * FROM capture_events WHERE sourcePackage = :pkg")
+    suspend fun findBySource(pkg: String): List<CaptureEventEntity>
 }

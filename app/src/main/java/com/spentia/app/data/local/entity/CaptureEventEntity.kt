@@ -43,4 +43,12 @@ object CaptureOutcome {
     /** GMAIL-01b observation mode: consistent financial sender seen by
      *  the API channel — record only, zero financial effect. */
     const val OBSERVED = "observed"
+
+    /** GMAIL-01c: consistent mail processed into a review item — zero
+     *  financial effect until explicit user confirmation. */
+    const val REVIEW = "review"
+
+    /** GMAIL-01c: consistent mail processed into a plan proposal —
+     *  never an expense nor invented installments (§4.2). */
+    const val PROPOSAL = "proposal"
 }

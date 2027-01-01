@@ -109,6 +109,15 @@ object PaymentCapture {
         data object Replayed : CaptureResult()
     }
 
+    /**
+     * GMAIL-01c coexistence probes (§4.5/§4.5.1) — wired by the app
+     * (PaymentNotificationListener) against the real connection prefs;
+     * unit tests set them per case. Defaults are the never-connected
+     * behaviour: notification capture exactly as before.
+     */
+    internal var gmailApiConnectedProbe: () -> Boolean = { false }
+    internal var gmailAutoCaptureConsentedProbe: () -> Boolean = { false }
+
     suspend fun process(
         db: SpentIADatabase,
         packageName: String,
@@ -199,6 +208,53 @@ object PaymentCapture {
                         .findByKey(packageName, sbnKey)
                         .any { it.postTime == eventTime && it.contentHash == hash }
                     if (replayed) return@withTransaction CaptureResult.Replayed
+                }
+
+                // GMAIL-01c coexistence (§4.5/§4.5.1) — AFTER the event
+                // replay check (a re-delivered notification stays a
+                // replay in every mode) and BEFORE any classification:
+                //  - API ACTIVE: the API channel owns the mail — the
+                //    notification registers as an event but produces
+                //    no movement, no proposal, no review item, in any
+                //    arrival order.
+                //  - TRANSITION (API disconnected, mail_identities
+                //    exist, no explicit consent): EVERY Gmail
+                //    notification falls in mandatory review — with or
+                //    without overlap candidates, and never lifted by
+                //    time. Nothing is inserted; the event is the
+                //    durable record. Bank/PayPal capture is untouched.
+                if (packageName == GMAIL_PKG) {
+                    val policyReason = when {
+                        gmailApiConnectedProbe() -> "gmail_api_active"
+                        !gmailAutoCaptureConsentedProbe() &&
+                            db.mailDao().identityCount() > 0 ->
+                            "transition_review"
+                        else -> null
+                    }
+                    if (policyReason != null) {
+                        val overlapNote = if (policyReason == "transition_review") {
+                            parsed?.let {
+                                val n = MailReconciliation.countOverlapCandidates(
+                                    db, it.cents, it.currency, eventTime
+                                )
+                                if (n > 0) " ($n overlap candidates)" else ""
+                            } ?: ""
+                        } else ""
+                        db.captureEventDao().insert(
+                            CaptureEventEntity(
+                                sourcePackage = packageName,
+                                sbnKey = sbnKey,
+                                postTime = eventTime,
+                                contentHash = hash,
+                                outcome = CaptureOutcome.DISCARDED,
+                                reason = policyReason,
+                                expenseId = null
+                            )
+                        )
+                        return@withTransaction CaptureResult.Discarded(
+                            policyReason + overlapNote
+                        )
+                    }
                 }
 
                 // Descarte temprano (sin gasto): se registra como evento
@@ -530,6 +586,10 @@ object PaymentCapture {
                 linked = linked.copy(tripId = tripId)
                 db.expenseDao().update(linked)
             }
+            // GMAIL-01c §4.2.1: a new movement matching an open plan
+            // proposal's first installment only PROPOSES the anchor
+            // (candidateExpenseId) — never links, never marks PAID.
+            MailReconciliation.detectAnchorCandidates(db, linked)
             return CaptureResult.Inserted(linked) to finalNote
         }
 

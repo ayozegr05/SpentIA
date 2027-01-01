@@ -10,6 +10,8 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.ExpenseType
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
+import com.spentia.app.data.local.entity.MailIdentityEntity
+import com.spentia.app.data.local.entity.MailPlanProposalEntity
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
@@ -51,6 +53,14 @@ import kotlinx.coroutines.CancellationException
  *   `merchantAliases` (user-confirmed merchant correspondences).
  *   Older builds reject v7 via the version bounds instead of
  *   restoring while silently dropping union/veto decisions.
+ * - v8 (GMAIL-01c): adds `mailIdentities` (durable mail-event
+ *   identity, per-pair vetoes and attachment decisions) and
+ *   `mailPlanProposals` (plan proposals and their confirmation/
+ *   anchor state), plus the non-sensitive `gmailNotifAutoCapture`
+ *   mode flag (§4.5.1 — the explicit consent to resume automatic
+ *   notification capture; never a credential). Older builds reject
+ *   v8: restoring while dropping those tables would lose confirmed
+ *   decisions and let a re-sync resurrect separated attachments.
  *
  * Restoring is destructive but safe: the file is fully validated BEFORE
  * any write (BackupValidator), then every table is replaced in a
@@ -61,7 +71,7 @@ import kotlinx.coroutines.CancellationException
  */
 object BackupManager {
 
-    const val VERSION = 7
+    const val VERSION = 8
 
     /** Oldest backup format still accepted. */
     const val MIN_VERSION = 1
@@ -81,7 +91,12 @@ object BackupManager {
         val reconVetoes: List<ReconVetoEntity>? = null,
         val dedupLinks: List<DedupLinkEntity>? = null,
         val dedupVetoes: List<DedupVetoEntity>? = null,
-        val merchantAliases: List<MerchantAliasEntity>? = null
+        val merchantAliases: List<MerchantAliasEntity>? = null,
+        val mailIdentities: List<MailIdentityEntity>? = null,
+        val mailPlanProposals: List<MailPlanProposalEntity>? = null,
+        /** §4.5.1 non-sensitive mode metadata — absent in v1–v7
+         *  files and treated as no-consent on restore. */
+        val gmailNotifAutoCapture: Boolean? = null
     )
 
     sealed interface RestoreResult {
@@ -128,6 +143,14 @@ object BackupManager {
 
     private val opMutex = kotlinx.coroutines.sync.Mutex()
 
+    /** GMAIL-01c §4.5.1: the notification auto-capture consent lives
+     *  in the connection prefs — these seams are wired once by the
+     *  Application class so every export carries the flag and every
+     *  restore applies it, whatever the entry point (manual, auto
+     *  backup, recovery snapshot). Defaults cover unit tests. */
+    var gmailNotifConsentProvider: () -> Boolean = { false }
+    var gmailNotifConsentRestorer: (Boolean?) -> Unit = {}
+
     /**
      * Exports all five tables in one consistent snapshot. The output is
      * revalidated through the SAME contract restore enforces — a file
@@ -148,7 +171,10 @@ object BackupManager {
                 reconVetoes = db.reconDao().allVetoes(),
                 dedupLinks = db.dedupDao().allLinks(),
                 dedupVetoes = db.dedupDao().allVetoes(),
-                merchantAliases = db.dedupDao().allAliases()
+                merchantAliases = db.dedupDao().allAliases(),
+                mailIdentities = db.mailDao().allIdentities(),
+                mailPlanProposals = db.mailDao().allProposals(),
+                gmailNotifAutoCapture = gmailNotifConsentProvider()
             )
         }
         val json = gson.toJson(data)
@@ -275,6 +301,51 @@ object BackupManager {
                         }
                 )
                 db.dedupDao().insertAllAliases(parsed.merchantAliases.orEmpty())
+                // GMAIL-01c (v8): mail identities and plan proposals —
+                // the durable evidence of every mail decision. Rows
+                // referencing expenses that did not survive in the
+                // file are dropped like the recon/dedup ones; vetoed
+                // id lists are pruned to surviving ids (the veto on a
+                // deleted expense is meaningless, the rest stand).
+                db.mailDao().deleteAllIdentities()
+                db.mailDao().deleteAllProposals()
+                db.mailDao().insertIdentities(
+                    // Rows are never dropped: a decision is user data.
+                    // Dangling references are pruned in place - an
+                    // anchor that did not survive leaves the row
+                    // anchorless (VETOED, exactly the no-anchor state
+                    // of design 4.1) with vetoes intact.
+                    parsed.mailIdentities.orEmpty().map { row ->
+                        val vetoed = runCatching {
+                            gson.fromJson(
+                                row.vetoedExpenseIds, Array<Long>::class.java
+                            ).toList()
+                        }.getOrDefault(emptyList())
+                        val pruned = vetoed.filter { it in restoredExpIds }
+                        val anchorGone = row.expenseId != null &&
+                            row.expenseId !in restoredExpIds
+                        row.copy(
+                            expenseId = row.expenseId
+                                ?.takeIf { it in restoredExpIds },
+                            status = if (anchorGone) {
+                                MailIdentityEntity.VETOED
+                            } else row.status,
+                            vetoedExpenseIds = gson.toJson(pruned.sorted())
+                        )
+                    }
+                )
+                db.mailDao().insertProposals(
+                    parsed.mailPlanProposals.orEmpty().map { row ->
+                        row.copy(
+                            candidateExpenseId = row.candidateExpenseId
+                                ?.takeIf { it in restoredExpIds }
+                        )
+                    }
+                )
+                // §4.5.1 mode metadata: applied through the seam AFTER
+                // the tables land — v1–v7 files carry no key and mean
+                // no consent recorded (review mode default).
+                gmailNotifConsentRestorer(parsed.gmailNotifAutoCapture)
                 // Event identity survives the restore so a replayed
                 // notification of an already-captured transaction stays a
                 // replay. Only the expenseId correlation is dropped: ids
@@ -345,6 +416,14 @@ object BackupManager {
         raiseFloor(
             "merchant_aliases",
             data.merchantAliases.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "mail_identities",
+            data.mailIdentities.orEmpty().maxOfOrNull { it.id } ?: 0
+        )
+        raiseFloor(
+            "mail_plan_proposals",
+            data.mailPlanProposals.orEmpty().maxOfOrNull { it.id } ?: 0
         )
     }
 
