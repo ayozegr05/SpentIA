@@ -10,6 +10,9 @@ import javax.inject.Inject
 import com.spentia.app.core.InstallmentReminders
 import com.spentia.app.core.MerchantAliases
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.gmail.GmailConnectionManager
+import com.spentia.app.data.gmail.GmailConnectionState
+import com.spentia.app.data.gmail.GmailDisconnectOutcome
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupManager
 import com.spentia.app.data.repository.FxRateRepository
@@ -29,7 +32,8 @@ class AjustesViewModel @Inject constructor(
     private val db: SpentIADatabase,
     @ApplicationContext private val context: Context,
     private val settings: SettingsRepository,
-    private val fxRates: FxRateRepository
+    private val fxRates: FxRateRepository,
+    private val gmail: GmailConnectionManager
 ) : ViewModel() {
 
     /** Export payload awaiting the CreateDocument result (plain JSON or
@@ -67,6 +71,48 @@ class AjustesViewModel @Inject constructor(
 
     fun setTicketScanConsent(granted: Boolean) =
         settings.setTicketScanConsent(granted)
+
+    // ---------- GMAIL-01a: conexión Gmail API ----------
+
+    val gmailState: StateFlow<GmailConnectionState> = gmail.state
+
+    /** Identidad + autorización gmail.readonly: selector de cuenta
+     *  (Credential Manager) → authorize(); puede devolver un consent
+     *  PendingIntent que la UI lanza. Solo al pulsar "Conectar Gmail"
+     *  — consentimiento incremental, nunca en onboarding. */
+    suspend fun startGmailConnect(activity: android.app.Activity) =
+        gmail.startConnect(activity)
+
+    suspend fun onGmailConsentResult(
+        activity: android.app.Activity,
+        data: android.content.Intent?
+    ) = gmail.onConsentResult(activity, data)
+
+    fun disconnectGmail(
+        activity: android.app.Activity,
+        onDone: (GmailDisconnectOutcome) -> Unit
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        val outcome = gmail.disconnect(activity)
+        kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(outcome) }
+    }
+
+    /** Reintento explícito de una revocación remota pendiente. La
+     *  cuenta queda retenida justamente para poder reintentarla. */
+    fun retryGmailRevocation(
+        activity: android.app.Activity,
+        onDone: (GmailDisconnectOutcome) -> Unit
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        val outcome = gmail.retryRevocation(activity)
+        kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(outcome) }
+    }
+
+    /** Revalidación al abrir Ajustes: transparente si el token sigue
+     *  vivo; necesidad de consentimiento → AUTH_REQUIRED; error
+     *  temporal → sin cambios. */
+    fun revalidateGmail(activity: android.app.Activity) =
+        viewModelScope.launch(Dispatchers.IO) {
+            gmail.revalidate(activity)
+        }
 
     fun toggle(packageName: String, enabled: Boolean) =
         settings.setPackageEnabled(packageName, enabled)

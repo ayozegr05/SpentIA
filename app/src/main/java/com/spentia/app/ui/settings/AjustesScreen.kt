@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,10 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.spentia.app.BuildConfig
 import com.spentia.app.core.RestoreRecovery
+import com.spentia.app.data.gmail.GmailConnectResult
+import com.spentia.app.data.gmail.GmailConnectStep
+import com.spentia.app.data.gmail.GmailDisconnectOutcome
+import com.spentia.app.data.gmail.GmailStatus
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.repository.BackupCrypto
 import com.spentia.app.data.repository.BackupManager
@@ -92,6 +97,18 @@ fun AjustesScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // GMAIL-01a: conexión Gmail API (solo estado + OAuth; sin sync).
+    val gmailState by viewModel.gmailState.collectAsState()
+    var showGmailDisconnect by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { viewModel.revalidateGmail(context as android.app.Activity) }
+    val gmailConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        scope.launch {
+            viewModel.onGmailConsentResult(context as android.app.Activity, result.data)
+        }
+    }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -405,6 +422,121 @@ fun AjustesScreen(
                                 else viewModel.setTicketScanConsent(false)
                             }
                         )
+                    }
+                }
+            }
+
+            item {
+                // GMAIL-01a: conexión OAuth con gmail.readonly. Solo
+                // gestiona la autorización — aún no hay lectura ni
+                // sync de correo (GMAIL-01b+), y la captura por
+                // notificaciones de Gmail sigue siendo el toggle de
+                // "Apps de pago escuchadas", independiente de esto.
+                Text("Gmail (API)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Conecta tu cuenta para que SpentIA pueda leer los " +
+                        "correos de pago (solo lectura). El consentimiento " +
+                        "se pide aquí, nunca al instalar, y puedes " +
+                        "desconectar cuando quieras — tus gastos y " +
+                        "decisiones no se borran.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            when (gmailState.status) {
+                                GmailStatus.CONNECTED ->
+                                    "Conectado como ${gmailState.account ?: "?"}"
+                                GmailStatus.AUTH_REQUIRED ->
+                                    "Autorización requerida — vuelve a conectar"
+                                GmailStatus.ERROR ->
+                                    if (gmailState.errorCode == "not_configured")
+                                        "Falta configurar el proyecto de Google Cloud"
+                                    else
+                                        "Error de conexión (${gmailState.errorCode ?: "?"})"
+                                GmailStatus.DISCONNECTED ->
+                                    if (gmailState.revocationPending)
+                                        "Desconectado — revocación pendiente " +
+                                            "para ${gmailState.account ?: "?"}"
+                                    else "Desconectado"
+                            },
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            when {
+                                gmailState.revocationPending -> {
+                                    // La revocación remota falló: la cuenta
+                                    // queda retenida para reintentarla y la
+                                    // conexión de otra cuenta está bloqueada
+                                    // hasta resolverla.
+                                    TextButton(onClick = {
+                                        viewModel.retryGmailRevocation(
+                                            context as android.app.Activity
+                                        ) { outcome ->
+                                            toast(
+                                                if (outcome ==
+                                                    GmailDisconnectOutcome.DONE
+                                                ) "Revocación completada"
+                                                else "La revocación sigue " +
+                                                    "pendiente — reintenta " +
+                                                    "con conexión"
+                                            )
+                                        }
+                                    }) {
+                                        Text("Reintentar revocación")
+                                    }
+                                }
+                                gmailState.status == GmailStatus.CONNECTED -> {
+                                    TextButton(onClick = { showGmailDisconnect = true }) {
+                                        Text("Desconectar")
+                                    }
+                                }
+                                else -> {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            when (val step = viewModel
+                                                .startGmailConnect(
+                                                    context as android.app.Activity
+                                                )
+                                            ) {
+                                                is GmailConnectStep.LaunchConsent ->
+                                                    step.intentSender?.let {
+                                                        gmailConsentLauncher.launch(
+                                                            IntentSenderRequest
+                                                                .Builder(it)
+                                                                .build()
+                                                        )
+                                                    }
+                                                is GmailConnectStep.Done ->
+                                                    (step.result as?
+                                                        GmailConnectResult.Failed)
+                                                        ?.let { f ->
+                                                            toast(
+                                                                if (f.code ==
+                                                                    "not_configured"
+                                                                ) "Falta configurar " +
+                                                                    "el proyecto de " +
+                                                                    "Google Cloud"
+                                                                else "Error de " +
+                                                                    "conexión " +
+                                                                    "(${f.code})"
+                                                            )
+                                                        }
+                                            }
+                                        }
+                                    }) {
+                                        Text(
+                                            if (gmailState.status == GmailStatus.AUTH_REQUIRED)
+                                                "Volver a autorizar" else "Conectar Gmail"
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -792,6 +924,38 @@ fun AjustesScreen(
                 )
             }
         }
+    }
+
+    if (showGmailDisconnect) {
+        AlertDialog(
+            onDismissRequest = { showGmailDisconnect = false },
+            title = { Text("Desconectar Gmail") },
+            text = {
+                Text(
+                    "Se revoca el acceso de lectura de correo en este " +
+                        "dispositivo. Tus gastos, enlaces y decisiones " +
+                        "anteriores se conservan."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.disconnectGmail(context as android.app.Activity) { outcome ->
+                        if (outcome == GmailDisconnectOutcome.REVOCATION_PENDING) {
+                            toast(
+                                "Sesión cerrada en el móvil; la revocación " +
+                                    "en Google sigue pendiente y se reintentará."
+                            )
+                        }
+                    }
+                    showGmailDisconnect = false
+                }) { Text("Desconectar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGmailDisconnect = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     if (showTicketConsent) {

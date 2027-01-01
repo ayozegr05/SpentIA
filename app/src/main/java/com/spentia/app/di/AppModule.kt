@@ -2,6 +2,8 @@ package com.spentia.app.di
 
 import android.content.Context
 import androidx.room.Room
+import com.spentia.app.data.gmail.GmailGateway
+import com.spentia.app.data.gmail.PlayServicesGmailGateway
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.remote.FrankfurterApi
 import com.spentia.app.data.repository.FxRateRepository
@@ -30,6 +32,10 @@ object AppModule {
     @Provides fun provideInstallmentDao(db: SpentIADatabase) = db.installmentDao()
     @Provides fun provideTripDao(db: SpentIADatabase) = db.tripDao()
     @Provides fun provideFxRateDao(db: SpentIADatabase) = db.fxRateDao()
+
+    @Provides
+    @Singleton
+    fun provideGmailGateway(): GmailGateway = PlayServicesGmailGateway()
 
     @Provides
     @Singleton
