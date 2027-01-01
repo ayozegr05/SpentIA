@@ -260,8 +260,11 @@ object PaymentCapture {
                         // review — the durable inbox carries the
                         // minimal evidence for a later explicit
                         // confirmation (same payment vs distinct).
-                        // Idempotent by (sbnKey, contentHash): a
-                        // republication never duplicates the item.
+                        // Idempotent by (sbnKey, postTime,
+                        // contentHash): an exact redelivery never
+                        // duplicates the item; a NEW postTime is a
+                        // potentially distinct payment and is
+                        // preserved separately.
                         if (policyReason == "transition_review") {
                             db.mailDao().insertReviewItem(
                                 com.spentia.app.data.local.entity
@@ -274,6 +277,9 @@ object PaymentCapture {
                                     merchant = paypalMerchantOf(content),
                                     rawText = content,
                                     overlapCount = overlaps,
+                                    messageClass = com.spentia.app.data.parser
+                                        .NotificationParser
+                                        .classifyPaypalMessage(content).name,
                                     status = com.spentia.app.data.local.entity
                                         .NotifReviewItemEntity.PENDING,
                                     createdAt = System.currentTimeMillis()

@@ -189,10 +189,7 @@ object PaypalMailParser {
             val ctx = text.substring(lineStart, m.range.first)
             val informational =
                 ctx.lastIndexOf('(') > ctx.lastIndexOf(')') ||
-                    Regex(
-                        "\b(saldo|balance|disponible)\b",
-                        RegexOption.IGNORE_CASE
-                    ).containsMatchIn(ctx)
+                    NotificationParser.balanceContextRegex.containsMatchIn(ctx)
             if (informational) continue
             val currency = normalizeCurrency(curr, "")
                 ?: return emptyList()

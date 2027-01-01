@@ -16,15 +16,17 @@ import androidx.room.PrimaryKey
  * financial write: insertion is metadata-only, and both confirmation
  * operations are explicit user decisions.
  *
- * Dedupe identity: (sbnKey, contentHash) — a republication of the
- * same notification content under the same key is the same review
- * item even when Android assigns a new postTime.
+ * Dedupe identity: (sbnKey, postTime, contentHash) — an exact
+ * redelivery of the same notification dedupes, but identical content
+ * under the same key with a NEW postTime is a POTENTIALLY DISTINCT
+ * payment (Android reuses keys): it is preserved as its own review
+ * item, never collapsed. Identical content never implies same payment.
  *
  * Rows are never deleted by the engine: a decision is user data.
  */
 @Entity(
     tableName = "notif_review_items",
-    indices = [Index(value = ["sbnKey", "contentHash"], unique = true)]
+    indices = [Index(value = ["sbnKey", "postTime", "contentHash"], unique = true)]
 )
 data class NotifReviewItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -42,6 +44,12 @@ data class NotifReviewItemEntity(
     /** Overlap candidates counted at capture time — review context,
      *  recomputed live at review time (§4.5.1). */
     val overlapCount: Int = 0,
+    /** PayPal classification of the notification text at capture time
+     *  (PERFORMED/UPCOMING/PLAN_TOTAL_AMBIGUOUS/OTHER) — durable
+     *  evidence so that an UPCOMING reminder or an ambiguous plan
+     *  total can NEVER be materialised into a performed expense by
+     *  the distinct-payment confirmation. */
+    val messageClass: String? = null,
     /** PENDING / CONFIRMED_SAME / CONFIRMED_DISTINCT. */
     val status: String,
     /** CONFIRMED_SAME → the existing movement the user attached the

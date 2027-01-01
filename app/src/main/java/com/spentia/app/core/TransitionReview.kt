@@ -45,6 +45,16 @@ object TransitionReview {
             ) {
                 return@withTransaction OpResult.Done // idempotent re-confirm
             }
+            if (item.status == NotifReviewItemEntity.CONFIRMED_DISTINCT) {
+                // The user already confirmed this notification as a
+                // DISTINCT payment and an expense was materialised
+                // from it. Reversing to "same payment" would leave
+                // that materialised expense behind as a duplicate of
+                // the same payment — explicit conflict, zero writes.
+                return@withTransaction OpResult.Rejected(
+                    "already_confirmed_distinct"
+                )
+            }
             // Moving the decision: drop provenance from the previous
             // anchor first (same rule as mail attachments).
             if (item.status == NotifReviewItemEntity.CONFIRMED_SAME &&
@@ -102,6 +112,19 @@ object TransitionReview {
                 // duplicate the payment. Explicit conflict.
                 return@withTransaction OpResult.Rejected(
                     "already_confirmed_same"
+                )
+            }
+            when (item.messageClass) {
+                // A future reminder is evidence of a plan, never of a
+                // charge — it must NEVER materialise into a performed
+                // expense through this path either (audit).
+                "UPCOMING" -> return@withTransaction OpResult.Rejected(
+                    "upcoming_not_chargeable"
+                )
+                // An ambiguous plan total never proves an installment
+                // amount — no expense from this evidence.
+                "PLAN_TOTAL_AMBIGUOUS" -> return@withTransaction OpResult.Rejected(
+                    "plan_total_not_chargeable"
                 )
             }
             val cents = item.amountCents

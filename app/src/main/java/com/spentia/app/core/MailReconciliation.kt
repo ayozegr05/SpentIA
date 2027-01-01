@@ -358,7 +358,35 @@ object MailReconciliation {
         db: SpentIADatabase,
         expense: ExpenseEntity
     ): Boolean {
+        // Audit (ediciones invisibles): userEdited no cubre todos los
+        // campos — una edicion de categoria o fecha por la UI real no
+        // activa la flag. La unica referencia fiable es el snapshot
+        // prístino de materialización: CUALQUIER desviacion de un
+        // campo editable respecto a lo que materialize() creo es un
+        // dato de usuario que no puede conservarse con seguridad.
+        val identity = expense.externalId?.let {
+            db.mailDao().identityByKey(it)
+        }
+        val snap = identity?.let { snapshotOf(it) }
+        // internalDate null significa que materialize uso el reloj —
+        // no reconstruible: conservadoramente no verificable, conflicto.
+        val pristine = snap != null &&
+            snap.amountCents != null && snap.currency != null &&
+            snap.internalDate != null
+        val deviatesFromPristine = !pristine || snap == null ||
+            expense.amountCents != snap.amountCents ||
+            expense.currency != snap.currency ||
+            expense.merchant != snap.merchant ||
+            expense.timestamp != snap.internalDate ||
+            expense.categoryId != null ||
+            expense.type != ExpenseType.EXPENSE ||
+            expense.payMethod != "PayPal" ||
+            expense.rawText != null ||
+            expense.installmentNo != null ||
+            expense.installmentTotal != null ||
+            expense.seenSources != PaymentCapture.GMAIL_PKG
         val dirty = expense.userEdited ||
+            deviatesFromPristine ||
             expense.tripId != null ||
             expense.installmentPlanId != null ||
             expense.chargeState != null ||

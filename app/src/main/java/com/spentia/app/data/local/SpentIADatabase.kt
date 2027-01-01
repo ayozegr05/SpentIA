@@ -553,14 +553,15 @@ abstract class SpentIADatabase : RoomDatabase() {
                         "sbnKey TEXT, postTime INTEGER NOT NULL, " +
                         "contentHash INTEGER NOT NULL, amountCents INTEGER, " +
                         "currency TEXT, merchant TEXT, rawText TEXT, " +
-                        "overlapCount INTEGER NOT NULL, status TEXT NOT NULL, " +
+                        "overlapCount INTEGER NOT NULL, messageClass TEXT, " +
+                        "status TEXT NOT NULL, " +
                         "expenseId INTEGER, createdAt INTEGER NOT NULL, " +
                         "decidedAt INTEGER)"
                 )
                 db.execSQL(
                     "CREATE UNIQUE INDEX IF NOT EXISTS " +
-                        "index_notif_review_items_sbnKey_contentHash " +
-                        "ON notif_review_items (sbnKey, contentHash)"
+                        "index_notif_review_items_sbnKey_postTime_contentHash " +
+                        "ON notif_review_items (sbnKey, postTime, contentHash)"
                 )
             }
         }

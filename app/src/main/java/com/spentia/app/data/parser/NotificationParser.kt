@@ -58,7 +58,7 @@ object NotificationParser {
      * Contexto informativo, no transaccional: saldos/balances y
      * equivalentes en otra moneda entre paréntesis.
      */
-    private val balanceContextRegex = Regex(
+    internal val balanceContextRegex = Regex(
         """\b(saldo|balance|disponible)\b""", RegexOption.IGNORE_CASE
     )
 

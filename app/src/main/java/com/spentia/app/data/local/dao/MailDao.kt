@@ -76,8 +76,9 @@ interface MailDao {
 
     // ---------- notif_review_items (§4.5.1 transition inbox) ----------
 
-    /** Idempotent insert: UNIQUE(sbnKey, contentHash) — a republication
-     *  of the same notification never duplicates the review item. */
+    /** Idempotent insert: UNIQUE(sbnKey, postTime, contentHash) — an
+     *  exact redelivery never duplicates the review item, while a new
+     *  postTime is a potentially distinct payment and survives. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertReviewItem(item: NotifReviewItemEntity): Long
 

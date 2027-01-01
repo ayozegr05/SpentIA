@@ -168,18 +168,19 @@ class Gmail01cAuditRegressionTest {
     }
 
     @Test
-    fun `republication of same content never duplicates the review item`() =
+    fun `exact redelivery never duplicates the review item`() =
         runBlocking {
             capture.process(acct, fullMail("n2", directPayment))
             transitionNotification(
                 "Has realizado un pago de 55,00 EUR a TIENDA DOS",
                 "sbn-n2", 1700000001000L
             )
-            // Android reposts the same notification with a NEW
-            // postTime — same key, same content: same review item.
+            // Exact redelivery — same key, same postTime, same
+            // content: the same review item, and the event layer
+            // reports a replay.
             transitionNotification(
                 "Has realizado un pago de 55,00 EUR a TIENDA DOS",
-                "sbn-n2", 1700000002000L
+                "sbn-n2", 1700000001000L
             )
             assertEquals(1, db.mailDao().allReviewItems().size)
         }
