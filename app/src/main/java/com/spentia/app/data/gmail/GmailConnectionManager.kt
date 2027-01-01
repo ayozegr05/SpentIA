@@ -92,6 +92,14 @@ class GmailConnectionManager @Inject constructor(
      *  never be overwritten by a stale answer. */
     private var pendingBaseline: String? = null
 
+    /** Identity of the pending consent request, minted per launch and
+     *  carried through the Android flow as the activity-result request
+     *  code. A response is only consumed when its request id matches —
+     *  a late answer to a superseded request is discarded WITHOUT
+     *  touching the newer pending one. -1 = nothing pending. */
+    private var pendingRequestId: Int = -1
+    private var consentRequestCounter = 0
+
     /** Drops any pending interactive consent — called whenever the
      *  session is disconnected, revoked or replaced, so a late
      *  response cannot resurrect or overwrite it. Caller holds the
@@ -99,6 +107,7 @@ class GmailConnectionManager @Inject constructor(
     private fun dropPendingConsentLocked() {
         pendingAccount = null
         pendingBaseline = null
+        pendingRequestId = -1
     }
 
     // ---------- Connect ----------
@@ -167,7 +176,11 @@ class GmailConnectionManager @Inject constructor(
                 is GmailAuthorizeResult.NeedsConsent -> {
                     pendingAccount = email
                     pendingBaseline = session
-                    GmailConnectStep.LaunchConsent(result.intentSender)
+                    val requestId = allocateConsentRequestId()
+                    pendingRequestId = requestId
+                    GmailConnectStep.LaunchConsent(
+                        result.intentSender, requestId
+                    )
                 }
                 else -> GmailConnectStep.Done(
                     applyGrantResultLocked(email, result)
@@ -176,22 +189,30 @@ class GmailConnectionManager @Inject constructor(
         }
     }
 
-    /** Handles the consent PendingIntent's result using the account
-     *  captured before it was launched. consentResult() finalizes the
-     *  grant — same lock discipline as authorize(). A late answer is
-     *  discarded when the pending consent was dropped (disconnect) or
-     *  the session moved on since it was launched — it must never
-     *  reconnect an account nor overwrite a newer session. */
-    suspend fun onConsentResult(activity: Activity, data: Intent?) =
+    /** Handles the consent PendingIntent's result. [requestId] is the
+     *  activity-result request code the response arrived with — it
+     *  identifies WHICH launch is being answered. A response whose id
+     *  does not match the pending request is a stale answer to a
+     *  superseded flow: it is discarded WITHOUT consuming or modifying
+     *  the newer pending request. Responses are consumed only on an
+     *  exact match, and additionally verified against the session
+     *  baseline captured at launch. consentResult() finalizes the
+     *  grant — same lock discipline as authorize(). */
+    suspend fun onConsentResult(activity: Activity, data: Intent?, requestId: Int) =
         GmailSessionLock.mutex.withLock {
             val email = pendingAccount
             val baseline = pendingBaseline
-            pendingAccount = null
-            pendingBaseline = null
-            if (email == null || session != baseline) {
+            if (email == null || requestId != pendingRequestId ||
+                session != baseline
+            ) {
                 _state.value = loadState()
                 return@withLock
             }
+            // Exact match: this response answers the pending request —
+            // consume it before finalizing the grant.
+            pendingAccount = null
+            pendingBaseline = null
+            pendingRequestId = -1
             val result = try {
                 gateway.consentResult(activity, data)
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -203,6 +224,19 @@ class GmailConnectionManager @Inject constructor(
             }
             applyGrantResultLocked(email, result)
         }
+
+    /** True when [requestCode] belongs to the Gmail consent band —
+     *  lets the activity pre-filter before forwarding results here. */
+    fun isConsentRequestCode(requestCode: Int): Boolean =
+        requestCode in CONSENT_REQUEST_BASE until
+            CONSENT_REQUEST_BASE + CONSENT_REQUEST_BAND
+
+    /** Sequential ids inside a dedicated high band ([0x5000, 0x5FFF])
+     *  so they never collide with the low incrementing request codes
+     *  the Activity Result registry allocates for other launchers. */
+    private fun allocateConsentRequestId(): Int =
+        CONSENT_REQUEST_BASE +
+            (consentRequestCounter++ % CONSENT_REQUEST_BAND)
 
     /** Single failure path for every failed connect attempt. Rules:
      *  - a FAILED attempt for one account NEVER clobbers a valid
@@ -615,6 +649,10 @@ class GmailConnectionManager @Inject constructor(
         private const val KEY_REVOCATION_PENDING = "revocation_pending"
         private const val KEY_HISTORY_CURSOR = "history_cursor"
         private const val KEY_NOTIF_RESUME = "notif_resume" // §4.5.1, reserved
+
+        /** Request-code band reserved for Gmail consent launches. */
+        private const val CONSENT_REQUEST_BASE = 0x5000
+        private const val CONSENT_REQUEST_BAND = 0x1000
 
         /** Opaque, unique per connect — never derived from the email,
          *  so reconnecting the same account yields a fresh identity. */

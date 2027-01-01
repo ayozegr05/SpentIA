@@ -738,14 +738,17 @@ class GmailSyncTest {
             connect()
             // A re-auth consent is pending (baseline = live session).
             gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
-            assertTrue(
-                manager.startConnect(activity) is GmailConnectStep.LaunchConsent
-            )
+            val step = manager.startConnect(activity)
+            assertTrue(step is GmailConnectStep.LaunchConsent)
+            val requestId = (step as GmailConnectStep.LaunchConsent).requestId
             // The user disconnects before the consent answer arrives.
             manager.disconnect(activity)
 
-            // Late positive answer — must be discarded, not persisted.
-            manager.onConsentResult(activity, android.content.Intent())
+            // Late positive answer — even carrying its original
+            // request id, the dropped consent must discard it.
+            manager.onConsentResult(
+                activity, android.content.Intent(), requestId
+            )
 
             assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
             assertNull(manager.session)
@@ -758,16 +761,18 @@ class GmailSyncTest {
         runBlocking {
             connect()
             gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
-            assertTrue(
-                manager.startConnect(activity) is GmailConnectStep.LaunchConsent
-            )
+            val step = manager.startConnect(activity)
+            assertTrue(step is GmailConnectStep.LaunchConsent)
+            val requestId = (step as GmailConnectStep.LaunchConsent).requestId
             // The session is replaced while the consent UI is in flight
             // (a newer connection of the same account).
             context.getSharedPreferences("gmail_connection", Context.MODE_PRIVATE)
                 .edit().putString("session_id", "sessX").apply()
             val scheduledBefore = scheduler.scheduled
 
-            manager.onConsentResult(activity, android.content.Intent())
+            manager.onConsentResult(
+                activity, android.content.Intent(), requestId
+            )
 
             // Discarded: the replacing session is never overwritten —
             // no new session minted, no extra schedule, account intact.

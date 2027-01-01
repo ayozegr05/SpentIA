@@ -53,7 +53,13 @@ sealed interface GmailConnectResult {
 /** What tapping "Connect Gmail" produces: either a consent UI must be
  *  launched, or the flow already finished. */
 sealed interface GmailConnectStep {
-    data class LaunchConsent(val intentSender: IntentSender?) : GmailConnectStep
+    /** [requestId] binds the launch to its future response: the UI must
+     *  use it as the activity-result request code so a late or foreign
+     *  answer can never be attributed to a newer pending request. */
+    data class LaunchConsent(
+        val intentSender: IntentSender?,
+        val requestId: Int
+    ) : GmailConnectStep
     data class Done(val result: GmailConnectResult) : GmailConnectStep
 }
 
