@@ -756,6 +756,97 @@ class GmailConnectionTest {
         }
 
     @Test
+    fun `process death never recycles a consent request code`() =
+        kotlinx.coroutines.runBlocking {
+            // Consent A launched before the process dies.
+            connect()
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            val idA = startConsent()
+
+            // PROCESS DEATH: every in-memory consent field is lost —
+            // simulated by a fresh manager on the same persisted prefs.
+            val reborn = GmailConnectionManager(context, gateway, NoopScheduler)
+
+            // A new connect after the restart must NOT reuse A's code:
+            // a zombie result for it can still arrive (the framework
+            // redelivers activity results across process death).
+            val stepB = reborn.startConnect(activity)
+            assertTrue(stepB is GmailConnectStep.LaunchConsent)
+            val idB = (stepB as GmailConnectStep.LaunchConsent).requestId
+            assertTrue(
+                "post-death request must differ from the zombie one",
+                idA != idB
+            )
+
+            // The zombie response for A: discarded without consuming B
+            // and without touching the live session bit-for-bit.
+            val sessLive = reborn.session
+            reborn.onConsentResult(activity, Intent(), idA)
+            assertEquals(GmailStatus.CONNECTED, reborn.state.value.status)
+            assertEquals(sessLive, reborn.session)
+            // B's own response still finalizes normally.
+            reborn.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, reborn.state.value.status)
+        }
+
+    @Test
+    fun `consent request codes are monotonic across launches`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            val first = startConsent()
+            manager.disconnect(activity)
+            val second = startConsent()
+            manager.disconnect(activity)
+            val third = startConsent()
+            assertTrue(first < second && second < third)
+        }
+
+    @Test
+    fun `exhausted consent band fails safe without reusing codes`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            // Simulate a band fully consumed over the app's lifetime.
+            prefs().edit().putInt("consent_request_seq", 0x1000).apply()
+
+            val step = manager.startConnect(activity)
+
+            // Safe terminal failure — never a reuse of an old code.
+            assertTrue(step is GmailConnectStep.Done)
+            assertEquals(
+                GmailConnectResult.Failed("consent_exhausted"),
+                (step as GmailConnectStep.Done).result
+            )
+            assertEquals(
+                GmailStatus.ERROR, manager.state.value.status
+            )
+            assertEquals(
+                "consent_exhausted", manager.state.value.errorCode
+            )
+            assertTrue(!manager.connected)
+        }
+
+    @Test
+    fun `exhausted consent band preserves a valid connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            val sess = manager.session
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            prefs().edit().putInt("consent_request_seq", 0x1000).apply()
+
+            val step = manager.startConnect(activity)
+
+            assertEquals(
+                GmailConnectStep.Done(
+                    GmailConnectResult.Failed("consent_exhausted")
+                ), step
+            )
+            // Same failure policy as every other connect failure: the
+            // valid connection already in place is never clobbered.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals(sess, manager.session)
+        }
+
+    @Test
     fun `foreign request code never touches a pending consent`() =
         kotlinx.coroutines.runBlocking {
             connect()

@@ -98,7 +98,6 @@ class GmailConnectionManager @Inject constructor(
      *  a late answer to a superseded request is discarded WITHOUT
      *  touching the newer pending one. -1 = nothing pending. */
     private var pendingRequestId: Int = -1
-    private var consentRequestCounter = 0
 
     /** Drops any pending interactive consent — called whenever the
      *  session is disconnected, revoked or replaced, so a late
@@ -174,9 +173,18 @@ class GmailConnectionManager @Inject constructor(
             }
             when (result) {
                 is GmailAuthorizeResult.NeedsConsent -> {
+                    val requestId = allocateConsentRequestIdLocked()
+                    if (requestId == null) {
+                        // Band exhausted: failing safe beats risking a
+                        // stale response being attributed to this new
+                        // request — never reuse a code that may still
+                        // receive late results.
+                        return@withLock GmailConnectStep.Done(
+                            connectFailureLocked(email, "consent_exhausted")
+                        )
+                    }
                     pendingAccount = email
                     pendingBaseline = session
-                    val requestId = allocateConsentRequestId()
                     pendingRequestId = requestId
                     GmailConnectStep.LaunchConsent(
                         result.intentSender, requestId
@@ -231,12 +239,24 @@ class GmailConnectionManager @Inject constructor(
         requestCode in CONSENT_REQUEST_BASE until
             CONSENT_REQUEST_BASE + CONSENT_REQUEST_BAND
 
-    /** Sequential ids inside a dedicated high band ([0x5000, 0x5FFF])
-     *  so they never collide with the low incrementing request codes
-     *  the Activity Result registry allocates for other launchers. */
-    private fun allocateConsentRequestId(): Int =
-        CONSENT_REQUEST_BASE +
-            (consentRequestCounter++ % CONSENT_REQUEST_BAND)
+    /** Allocates the next consent request identity. The sequence is
+     *  PERSISTED and strictly monotonic — incremented before the
+     *  launch, surviving process death. A code is never reused: a
+     *  stale result for an old launch can arrive arbitrarily late
+     *  (the framework redelivers activity results even after the
+     *  process is recreated), and there is no way to guarantee it
+     *  will not — so after the process restarts, a fresh request can
+     *  never collide with a zombie response from before the death.
+     *
+     *  Returns null once the band ([0x5000, 0x5FFF], 4096 interactive
+     *  consents) is exhausted — the caller fails safe instead of
+     *  reusing. Caller holds the session lock. */
+    private fun allocateConsentRequestIdLocked(): Int? {
+        val seq = prefs.getInt(KEY_CONSENT_REQUEST_SEQ, 0)
+        if (seq >= CONSENT_REQUEST_BAND) return null
+        prefs.edit().putInt(KEY_CONSENT_REQUEST_SEQ, seq + 1).apply()
+        return CONSENT_REQUEST_BASE + seq
+    }
 
     /** Single failure path for every failed connect attempt. Rules:
      *  - a FAILED attempt for one account NEVER clobbers a valid
@@ -653,6 +673,11 @@ class GmailConnectionManager @Inject constructor(
         /** Request-code band reserved for Gmail consent launches. */
         private const val CONSENT_REQUEST_BASE = 0x5000
         private const val CONSENT_REQUEST_BAND = 0x1000
+
+        /** Monotonic allocation sequence inside the band — persisted
+         *  so process death can never reset it and recycle codes a
+         *  zombie response may still carry. */
+        private const val KEY_CONSENT_REQUEST_SEQ = "consent_request_seq"
 
         /** Opaque, unique per connect — never derived from the email,
          *  so reconnecting the same account yields a fresh identity. */
