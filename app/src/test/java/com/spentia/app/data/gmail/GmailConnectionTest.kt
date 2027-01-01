@@ -847,6 +847,65 @@ class GmailConnectionTest {
         }
 
     @Test
+    fun `consent persistence failure produces zero launches and preserves the session`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            val sess = manager.session
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            // Disk write fails — commit() reports it, apply() would not.
+            manager.consentSeqCommitter = { _, _ -> false }
+
+            val step = manager.startConnect(activity)
+
+            // Zero launches: the step is terminal, never a consent UI.
+            assertTrue(step is GmailConnectStep.Done)
+            assertEquals(
+                GmailConnectResult.Failed("consent_persist_failed"),
+                (step as GmailConnectStep.Done).result
+            )
+            // The valid connection is preserved bit-for-bit.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals(sess, manager.session)
+            assertTrue(manager.connected)
+        }
+
+    @Test
+    fun `consent persistence failure without connection reports honest error`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            manager.consentSeqCommitter = { _, _ -> false }
+
+            val step = manager.startConnect(activity)
+
+            assertEquals(
+                GmailConnectStep.Done(
+                    GmailConnectResult.Failed("consent_persist_failed")
+                ), step
+            )
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertEquals(
+                "consent_persist_failed", manager.state.value.errorCode
+            )
+            assertTrue(!manager.connected)
+        }
+
+    @Test
+    fun `consent launch still works when persistence succeeds`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            var written = -1
+            manager.consentSeqCommitter = { p, v ->
+                written = v
+                p.edit().putInt("consent_request_seq", v).commit()
+            }
+
+            val step = manager.startConnect(activity)
+
+            assertTrue(step is GmailConnectStep.LaunchConsent)
+            assertTrue(written > 0) // durable reservation happened first
+        }
+
+    @Test
     fun `foreign request code never touches a pending consent`() =
         kotlinx.coroutines.runBlocking {
             connect()

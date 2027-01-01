@@ -8,8 +8,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * GMAIL-01a: owns the Gmail API connection lifecycle.
@@ -173,22 +175,34 @@ class GmailConnectionManager @Inject constructor(
             }
             when (result) {
                 is GmailAuthorizeResult.NeedsConsent -> {
-                    val requestId = allocateConsentRequestIdLocked()
-                    if (requestId == null) {
+                    when (val reservation = reserveConsentRequestLocked()) {
+                        is ConsentReservation.Reserved -> {
+                            pendingAccount = email
+                            pendingBaseline = session
+                            pendingRequestId = reservation.requestId
+                            GmailConnectStep.LaunchConsent(
+                                result.intentSender, reservation.requestId
+                            )
+                        }
                         // Band exhausted: failing safe beats risking a
                         // stale response being attributed to this new
                         // request — never reuse a code that may still
                         // receive late results.
-                        return@withLock GmailConnectStep.Done(
-                            connectFailureLocked(email, "consent_exhausted")
-                        )
+                        ConsentReservation.Exhausted ->
+                            return@withLock GmailConnectStep.Done(
+                                connectFailureLocked(email, "consent_exhausted")
+                            )
+                        // The reservation could not be made durable —
+                        // a launch must NOT happen: a zombie response
+                        // could later arrive for a code the restarted
+                        // process may reissue.
+                        ConsentReservation.PersistFailed ->
+                            return@withLock GmailConnectStep.Done(
+                                connectFailureLocked(
+                                    email, "consent_persist_failed"
+                                )
+                            )
                     }
-                    pendingAccount = email
-                    pendingBaseline = session
-                    pendingRequestId = requestId
-                    GmailConnectStep.LaunchConsent(
-                        result.intentSender, requestId
-                    )
                 }
                 else -> GmailConnectStep.Done(
                     applyGrantResultLocked(email, result)
@@ -239,7 +253,14 @@ class GmailConnectionManager @Inject constructor(
         requestCode in CONSENT_REQUEST_BASE until
             CONSENT_REQUEST_BASE + CONSENT_REQUEST_BAND
 
-    /** Allocates the next consent request identity. The sequence is
+    /** Outcome of reserving a consent request identity. */
+    private sealed interface ConsentReservation {
+        data class Reserved(val requestId: Int) : ConsentReservation
+        data object Exhausted : ConsentReservation
+        data object PersistFailed : ConsentReservation
+    }
+
+    /** Reserves the next consent request identity. The sequence is
      *  PERSISTED and strictly monotonic — incremented before the
      *  launch, surviving process death. A code is never reused: a
      *  stale result for an old launch can arrive arbitrarily late
@@ -248,15 +269,28 @@ class GmailConnectionManager @Inject constructor(
      *  will not — so after the process restarts, a fresh request can
      *  never collide with a zombie response from before the death.
      *
-     *  Returns null once the band ([0x5000, 0x5FFF], 4096 interactive
-     *  consents) is exhausted — the caller fails safe instead of
-     *  reusing. Caller holds the session lock. */
-    private fun allocateConsentRequestIdLocked(): Int? {
+     *  Durability is verified: `commit()` reports disk-write failures
+     *  that `apply()` would silently drop. Even though a failed commit
+     *  still updates the in-memory copy, the launch is REFUSED — the
+     *  reservation is not durable and a restarted process could
+     *  reissue the same code to a different request. The disk write
+     *  runs on [Dispatchers.IO]: callers may be on the main thread.
+     *  Caller holds the session lock. */
+    private suspend fun reserveConsentRequestLocked(): ConsentReservation {
         val seq = prefs.getInt(KEY_CONSENT_REQUEST_SEQ, 0)
-        if (seq >= CONSENT_REQUEST_BAND) return null
-        prefs.edit().putInt(KEY_CONSENT_REQUEST_SEQ, seq + 1).apply()
-        return CONSENT_REQUEST_BASE + seq
+        if (seq >= CONSENT_REQUEST_BAND) return ConsentReservation.Exhausted
+        val persisted = withContext(Dispatchers.IO) {
+            consentSeqCommitter(prefs, seq + 1)
+        }
+        if (!persisted) return ConsentReservation.PersistFailed
+        return ConsentReservation.Reserved(CONSENT_REQUEST_BASE + seq)
     }
+
+    /** Durable-write seam for the consent sequence — production writes
+     *  with `commit()`; tests substitute a failing writer to prove
+     *  the no-launch path. Internal, never UI-facing. */
+    internal var consentSeqCommitter: (android.content.SharedPreferences, Int) -> Boolean =
+        { p, v -> p.edit().putInt(KEY_CONSENT_REQUEST_SEQ, v).commit() }
 
     /** Single failure path for every failed connect attempt. Rules:
      *  - a FAILED attempt for one account NEVER clobbers a valid
