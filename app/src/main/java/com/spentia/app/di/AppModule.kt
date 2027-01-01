@@ -3,7 +3,9 @@ package com.spentia.app.di
 import android.content.Context
 import androidx.room.Room
 import com.spentia.app.data.gmail.GmailGateway
+import com.spentia.app.data.gmail.GmailSyncScheduler
 import com.spentia.app.data.gmail.PlayServicesGmailGateway
+import com.spentia.app.data.gmail.WorkManagerGmailSyncScheduler
 import com.spentia.app.data.local.SpentIADatabase
 import com.spentia.app.data.remote.FrankfurterApi
 import com.spentia.app.data.repository.FxRateRepository
@@ -36,6 +38,12 @@ object AppModule {
     @Provides
     @Singleton
     fun provideGmailGateway(): GmailGateway = PlayServicesGmailGateway()
+
+    @Provides
+    @Singleton
+    fun provideGmailSyncScheduler(
+        @ApplicationContext context: Context
+    ): GmailSyncScheduler = WorkManagerGmailSyncScheduler(context)
 
     @Provides
     @Singleton

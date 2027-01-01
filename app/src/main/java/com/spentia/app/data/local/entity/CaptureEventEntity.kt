@@ -40,4 +40,7 @@ object CaptureOutcome {
     const val DISCARDED = "discarded"
     const val ADJUSTED = "adjusted"
     const val RELEASED = "released"
+    /** GMAIL-01b observation mode: consistent financial sender seen by
+     *  the API channel — record only, zero financial effect. */
+    const val OBSERVED = "observed"
 }

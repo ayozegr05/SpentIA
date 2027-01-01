@@ -83,11 +83,6 @@ class AjustesViewModel @Inject constructor(
     suspend fun startGmailConnect(activity: android.app.Activity) =
         gmail.startConnect(activity)
 
-    suspend fun onGmailConsentResult(
-        activity: android.app.Activity,
-        data: android.content.Intent?
-    ) = gmail.onConsentResult(activity, data)
-
     fun disconnectGmail(
         activity: android.app.Activity,
         onDone: (GmailDisconnectOutcome) -> Unit

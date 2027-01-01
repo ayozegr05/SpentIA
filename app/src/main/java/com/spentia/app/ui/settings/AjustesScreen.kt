@@ -102,13 +102,6 @@ fun AjustesScreen(
     val gmailState by viewModel.gmailState.collectAsState()
     var showGmailDisconnect by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.revalidateGmail(context as android.app.Activity) }
-    val gmailConsentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        scope.launch {
-            viewModel.onGmailConsentResult(context as android.app.Activity, result.data)
-        }
-    }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var pendingEncImport by remember { mutableStateOf<String?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -505,11 +498,19 @@ fun AjustesScreen(
                                             ) {
                                                 is GmailConnectStep.LaunchConsent ->
                                                     step.intentSender?.let {
-                                                        gmailConsentLauncher.launch(
-                                                            IntentSenderRequest
-                                                                .Builder(it)
-                                                                .build()
-                                                        )
+                                                        // Legacy per-launch request code ON PURPOSE:
+                                                        // step.requestId round-trips through the
+                                                        // framework into onActivityResult, binding
+                                                        // the response to THIS launch — a late answer
+                                                        // can never be attributed to a newer request
+                                                        // (the modern Result API allocates one code
+                                                        // per launcher and cannot correlate this).
+                                                        @Suppress("DEPRECATION")
+                                                        (context as android.app.Activity)
+                                                            .startIntentSenderForResult(
+                                                                it, step.requestId,
+                                                                null, 0, 0, 0
+                                                            )
                                                     }
                                                 is GmailConnectStep.Done ->
                                                     (step.result as?

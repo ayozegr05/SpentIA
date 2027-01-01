@@ -62,6 +62,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var gmailConnectionManager: com.spentia.app.data.gmail.GmailConnectionManager
+
     private val highlightExpenseId = mutableLongStateOf(-1L)
     private val openAddExpense = mutableStateOf(false)
 
@@ -108,6 +111,26 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
+    }
+
+    /** GMAIL-01b: routes OAuth consent responses to the connection
+     *  manager. The requestCode IS the consent request identity —
+     *  minted per launch, round-tripped through the framework (it
+     *  survives activity recreation), and validated inside the manager
+     *  against the pending request: a stale answer to a superseded
+     *  consent is discarded without consuming the newer one. Only the
+     *  Gmail consent band is forwarded; everything else keeps its
+     *  normal course. */
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (gmailConnectionManager.isConsentRequestCode(requestCode)) {
+            lifecycleScope.launch {
+                gmailConnectionManager.onConsentResult(
+                    this@MainActivity, data, requestCode
+                )
+            }
+        }
     }
 
     private fun handleIntent(intent: Intent?) {

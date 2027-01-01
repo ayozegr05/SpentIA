@@ -49,7 +49,9 @@ class GmailConnectionTest {
         var accountToPick: String? = "user@example.com"
         var pickError: Exception? = null
         var authorizeResult: GmailAuthorizeResult =
-            GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
+            GmailAuthorizeResult.Granted(
+                setOf(GmailGateway.GMAIL_SCOPE), "tok"
+            )
         var consentOutcome: GmailAuthorizeResult =
             GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE))
         var authorizeError: Exception? = null
@@ -61,7 +63,7 @@ class GmailConnectionTest {
             pickError?.let { throw it } ?: accountToPick
 
         override suspend fun authorize(
-            activity: Activity,
+            context: Context,
             account: String
         ): GmailAuthorizeResult = authorizeError?.let { throw it }
             ?: authorizeResult
@@ -77,6 +79,8 @@ class GmailConnectionTest {
             if (revokeFails) throw IOException("offline")
         }
 
+        override suspend fun invalidateToken(context: Context, token: String) = Unit
+
         override fun classifyFailure(t: Throwable): GmailAuthFailure =
             real.classifyFailure(t)
     }
@@ -88,9 +92,18 @@ class GmailConnectionTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         prefs().edit().clear().apply()
+        context.getSharedPreferences("gmail_sync", Context.MODE_PRIVATE)
+            .edit().clear().apply()
         activity = Robolectric.buildActivity(Activity::class.java).get()
         gateway = FakeGateway()
-        manager = GmailConnectionManager(context, gateway)
+        manager = GmailConnectionManager(context, gateway, NoopScheduler)
+    }
+
+    /** Tests never touch WorkManager — scheduling is observable through
+     *  [scheduled]/[cancelled] counters in the sync suite instead. */
+    internal object NoopScheduler : GmailSyncScheduler {
+        override fun schedule() = Unit
+        override fun cancel() = Unit
     }
 
     private suspend fun connect(): GmailConnectResult =
@@ -122,7 +135,7 @@ class GmailConnectionTest {
     fun `connected state survives process restart`() =
         kotlinx.coroutines.runBlocking {
             connect()
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -161,7 +174,7 @@ class GmailConnectionTest {
             assertEquals("user@example.com", s.account)
 
             // Still connected after rebuilding the manager.
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.CONNECTED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -196,7 +209,10 @@ class GmailConnectionTest {
             val step = manager.startConnect(activity)
             assertTrue(step is GmailConnectStep.LaunchConsent)
             // Consent granted in the launched UI:
-            manager.onConsentResult(activity, Intent())
+            manager.onConsentResult(
+                activity, Intent(),
+                (step as GmailConnectStep.LaunchConsent).requestId
+            )
             assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
             assertEquals("user@example.com", manager.state.value.account)
         }
@@ -208,8 +224,11 @@ class GmailConnectionTest {
                 GmailAuthorizeResult.NeedsConsent(null)
             gateway.consentOutcome = GmailAuthorizeResult.Cancelled
 
-            manager.startConnect(activity)
-            manager.onConsentResult(activity, Intent())
+            val consentStep = manager.startConnect(activity)
+            manager.onConsentResult(
+                activity, Intent(),
+                (consentStep as GmailConnectStep.LaunchConsent).requestId
+            )
 
             assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
             assertFalse(prefs().getBoolean("connected", false))
@@ -223,8 +242,11 @@ class GmailConnectionTest {
             gateway.consentOutcome =
                 GmailAuthorizeResult.Granted(setOf("openid"))
 
-            manager.startConnect(activity)
-            manager.onConsentResult(activity, Intent())
+            val consentStep = manager.startConnect(activity)
+            manager.onConsentResult(
+                activity, Intent(),
+                (consentStep as GmailConnectStep.LaunchConsent).requestId
+            )
 
             assertEquals(GmailStatus.ERROR, manager.state.value.status)
             assertFalse(prefs().getBoolean("connected", false))
@@ -281,7 +303,7 @@ class GmailConnectionTest {
             gateway.revokeFails = false
 
             // Restart keeps the pending marker AND the retained account.
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertTrue(restarted.state.value.revocationPending)
             assertEquals(
                 GmailStatus.DISCONNECTED, restarted.state.value.status
@@ -393,7 +415,7 @@ class GmailConnectionTest {
                 GmailAuthorizeResult.NeedsConsent(null)
             manager.ensureToken(activity)
 
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             assertEquals(GmailStatus.AUTH_REQUIRED, restarted.state.value.status)
             assertEquals("user@example.com", restarted.state.value.account)
         }
@@ -489,8 +511,11 @@ class GmailConnectionTest {
             gateway.consentError =
                 ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
 
-            manager.startConnect(activity)
-            manager.onConsentResult(activity, Intent())
+            val consentStep = manager.startConnect(activity)
+            manager.onConsentResult(
+                activity, Intent(),
+                (consentStep as GmailConnectStep.LaunchConsent).requestId
+            )
 
             val s = manager.state.value
             assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
@@ -505,10 +530,13 @@ class GmailConnectionTest {
             gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
             gateway.consentError =
                 ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
-            manager.startConnect(activity)
-            manager.onConsentResult(activity, Intent())
+            val consentStep = manager.startConnect(activity)
+            manager.onConsentResult(
+                activity, Intent(),
+                (consentStep as GmailConnectStep.LaunchConsent).requestId
+            )
 
-            val restarted = GmailConnectionManager(context, gateway)
+            val restarted = GmailConnectionManager(context, gateway, NoopScheduler)
             val s = restarted.state.value
             assertEquals(GmailStatus.AUTH_REQUIRED, s.status)
             assertEquals("user@example.com", s.account)
@@ -628,4 +656,272 @@ class GmailConnectionTest {
             )
         )
     }
+
+    // ---------- OAuth consent request identity ----------
+
+    /** Launches a consent flow and returns its request identity —
+     *  mirroring what the UI reads from LaunchConsent before it
+     *  launches the Android flow. */
+    private suspend fun startConsent(): Int {
+        val step = manager.startConnect(activity)
+        assertTrue(step is GmailConnectStep.LaunchConsent)
+        return (step as GmailConnectStep.LaunchConsent).requestId
+    }
+
+    /** Full audit script: consent A pending → disconnect → consent B
+     *  pending. Returns the two request identities. */
+    private suspend fun pendingBAfterDroppedA(
+        accountA: String,
+        accountB: String
+    ): Pair<Int, Int> {
+        connect()
+        gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+        gateway.accountToPick = accountA
+        val idA = startConsent()
+        manager.disconnect(activity) // drops consent A, clears session
+        gateway.accountToPick = accountB
+        val idB = startConsent()
+        assertTrue("each launch mints a distinct identity", idA != idB)
+        return idA to idB
+    }
+
+    @Test
+    fun `stale consent response never consumes newer request - different accounts`() =
+        kotlinx.coroutines.runBlocking {
+            val (idA, idB) = pendingBAfterDroppedA("a@example.com", "b@example.com")
+
+            // The LATE answer for A arrives while B is pending:
+            // discarded without consuming or modifying B.
+            manager.onConsentResult(activity, Intent(), idA)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertTrue(!manager.connected)
+
+            // B's request is intact — its own response still finalizes.
+            manager.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("b@example.com", manager.state.value.account)
+        }
+
+    @Test
+    fun `stale consent response never consumes newer request - same account`() =
+        kotlinx.coroutines.runBlocking {
+            val (idA, idB) = pendingBAfterDroppedA(
+                "user@example.com", "user@example.com"
+            )
+            val sessBeforeB = manager.session
+
+            manager.onConsentResult(activity, Intent(), idA)
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertEquals(sessBeforeB, manager.session) // nothing minted
+
+            manager.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+        }
+
+    @Test
+    fun `newer response first finalizes then stale response is inert`() =
+        kotlinx.coroutines.runBlocking {
+            val (idA, idB) = pendingBAfterDroppedA("a@example.com", "b@example.com")
+
+            // Reverse order: B's own answer arrives first — finalizes.
+            manager.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            val sessB = manager.session
+
+            // A's late answer afterwards: no pending request matches —
+            // the established session must remain bit-for-bit intact.
+            manager.onConsentResult(activity, Intent(), idA)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("b@example.com", manager.state.value.account)
+            assertEquals(sessB, manager.session)
+        }
+
+    @Test
+    fun `consent response resolves through a recreated activity`() =
+        kotlinx.coroutines.runBlocking {
+            // Activity recreation: the manager is process-scoped, the
+            // request identity round-trips through the framework — a
+            // response delivered by the NEW activity instance still
+            // resolves against the original launch.
+            connect()
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            gateway.accountToPick = "b@example.com"
+            val idB = startConsent()
+            val recreated = Robolectric.buildActivity(Activity::class.java).get()
+
+            manager.onConsentResult(recreated, Intent(), idB)
+
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals("b@example.com", manager.state.value.account)
+        }
+
+    @Test
+    fun `process death never recycles a consent request code`() =
+        kotlinx.coroutines.runBlocking {
+            // Consent A launched before the process dies.
+            connect()
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            val idA = startConsent()
+
+            // PROCESS DEATH: every in-memory consent field is lost —
+            // simulated by a fresh manager on the same persisted prefs.
+            val reborn = GmailConnectionManager(context, gateway, NoopScheduler)
+
+            // A new connect after the restart must NOT reuse A's code:
+            // a zombie result for it can still arrive (the framework
+            // redelivers activity results across process death).
+            val stepB = reborn.startConnect(activity)
+            assertTrue(stepB is GmailConnectStep.LaunchConsent)
+            val idB = (stepB as GmailConnectStep.LaunchConsent).requestId
+            assertTrue(
+                "post-death request must differ from the zombie one",
+                idA != idB
+            )
+
+            // The zombie response for A: discarded without consuming B
+            // and without touching the live session bit-for-bit.
+            val sessLive = reborn.session
+            reborn.onConsentResult(activity, Intent(), idA)
+            assertEquals(GmailStatus.CONNECTED, reborn.state.value.status)
+            assertEquals(sessLive, reborn.session)
+            // B's own response still finalizes normally.
+            reborn.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, reborn.state.value.status)
+        }
+
+    @Test
+    fun `consent request codes are monotonic across launches`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            val first = startConsent()
+            manager.disconnect(activity)
+            val second = startConsent()
+            manager.disconnect(activity)
+            val third = startConsent()
+            assertTrue(first < second && second < third)
+        }
+
+    @Test
+    fun `exhausted consent band fails safe without reusing codes`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            // Simulate a band fully consumed over the app's lifetime.
+            prefs().edit().putInt("consent_request_seq", 0x1000).apply()
+
+            val step = manager.startConnect(activity)
+
+            // Safe terminal failure — never a reuse of an old code.
+            assertTrue(step is GmailConnectStep.Done)
+            assertEquals(
+                GmailConnectResult.Failed("consent_exhausted"),
+                (step as GmailConnectStep.Done).result
+            )
+            assertEquals(
+                GmailStatus.ERROR, manager.state.value.status
+            )
+            assertEquals(
+                "consent_exhausted", manager.state.value.errorCode
+            )
+            assertTrue(!manager.connected)
+        }
+
+    @Test
+    fun `exhausted consent band preserves a valid connection`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            val sess = manager.session
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            prefs().edit().putInt("consent_request_seq", 0x1000).apply()
+
+            val step = manager.startConnect(activity)
+
+            assertEquals(
+                GmailConnectStep.Done(
+                    GmailConnectResult.Failed("consent_exhausted")
+                ), step
+            )
+            // Same failure policy as every other connect failure: the
+            // valid connection already in place is never clobbered.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals(sess, manager.session)
+        }
+
+    @Test
+    fun `consent persistence failure produces zero launches and preserves the session`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            val sess = manager.session
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            // Disk write fails — commit() reports it, apply() would not.
+            manager.consentSeqCommitter = { _, _ -> false }
+
+            val step = manager.startConnect(activity)
+
+            // Zero launches: the step is terminal, never a consent UI.
+            assertTrue(step is GmailConnectStep.Done)
+            assertEquals(
+                GmailConnectResult.Failed("consent_persist_failed"),
+                (step as GmailConnectStep.Done).result
+            )
+            // The valid connection is preserved bit-for-bit.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals(sess, manager.session)
+            assertTrue(manager.connected)
+        }
+
+    @Test
+    fun `consent persistence failure without connection reports honest error`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            manager.consentSeqCommitter = { _, _ -> false }
+
+            val step = manager.startConnect(activity)
+
+            assertEquals(
+                GmailConnectStep.Done(
+                    GmailConnectResult.Failed("consent_persist_failed")
+                ), step
+            )
+            assertEquals(GmailStatus.ERROR, manager.state.value.status)
+            assertEquals(
+                "consent_persist_failed", manager.state.value.errorCode
+            )
+            assertTrue(!manager.connected)
+        }
+
+    @Test
+    fun `consent launch still works when persistence succeeds`() =
+        kotlinx.coroutines.runBlocking {
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            var written = -1
+            manager.consentSeqCommitter = { p, v ->
+                written = v
+                p.edit().putInt("consent_request_seq", v).commit()
+            }
+
+            val step = manager.startConnect(activity)
+
+            assertTrue(step is GmailConnectStep.LaunchConsent)
+            assertTrue(written > 0) // durable reservation happened first
+        }
+
+    @Test
+    fun `foreign request code never touches a pending consent`() =
+        kotlinx.coroutines.runBlocking {
+            connect()
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            val idB = startConsent()
+
+            // A response carrying a request code that was never minted
+            // (or belongs to another launcher entirely) is inert: the
+            // live session is untouched and the pending consent is
+            // not consumed.
+            val sessBefore = manager.session
+            manager.onConsentResult(activity, Intent(), 7)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertEquals(sessBefore, manager.session)
+
+            manager.onConsentResult(activity, Intent(), idB)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+        }
 }
