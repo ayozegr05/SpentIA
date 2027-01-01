@@ -60,17 +60,14 @@ object TransitionReview {
             if (item.status == NotifReviewItemEntity.CONFIRMED_SAME &&
                 item.expenseId != null && item.expenseId != expenseId
             ) {
-                db.expenseDao().getById(item.expenseId)?.let { prev ->
-                    val sources = PaymentCapture.seenSourcesOf(prev)
-                        .filter { it != PaymentCapture.GMAIL_PKG }
-                    db.expenseDao().update(
-                        prev.copy(
-                            seenSources = sources
-                                .ifEmpty { listOf(prev.sourcePackage) }
-                                .sorted().joinToString(",")
-                        )
-                    )
-                }
+                // Audit (shared provenance): the token only leaves the
+                // previous anchor when NO gmail evidence links to it
+                // any more — other confirmed notifications, attached
+                // mails or its own gmail/notif origin all keep it.
+                MailReconciliation.stripGmailTokenIfOrphaned(
+                    db, item.expenseId,
+                    excludingReviewItemId = item.id
+                )
             }
             val updated = expense.copy(
                 seenSources = PaymentCapture.appendSource(
@@ -131,6 +128,22 @@ object TransitionReview {
                 ?: return@withTransaction OpResult.Rejected("no_amount")
             val currency = item.currency
                 ?: return@withTransaction OpResult.Rejected("no_currency")
+            // Audit: the persisted evidence is classified exactly like
+            // the live capture path — a credited refund is a REFUND
+            // movement, never an expense, and a requested/announced
+            // refund (money not yet credited) never materialises at
+            // all through this path either.
+            val movement = when (val mc = com.spentia.app.data.parser
+                .NotificationParser.detectMovementClass(item.rawText.orEmpty())
+            ) {
+                com.spentia.app.data.parser.NotificationParser
+                    .MovementClass.PendingRefund ->
+                    return@withTransaction OpResult.Rejected(
+                        "pending_refund_not_chargeable"
+                    )
+                is com.spentia.app.data.parser.NotificationParser
+                    .MovementClass.Classified -> mc
+            }
             val extId = "notif:${item.sbnKey}:${item.postTime}:${item.contentHash}"
             db.expenseDao().countByExternalId(extId).let {
                 if (it > 0) {
@@ -155,7 +168,7 @@ object TransitionReview {
                 sourcePackage = PaymentCapture.GMAIL_PKG,
                 rawText = item.rawText,
                 timestamp = item.postTime,
-                type = ExpenseType.EXPENSE,
+                type = movement.type,
                 payMethod = "PayPal",
                 seenSources = PaymentCapture.GMAIL_PKG,
                 fxDate = com.spentia.app.data.money.FxDates.fxDateOf(item.postTime),

@@ -82,15 +82,36 @@ object MailReconciliation {
         }
     }
 
-    /** Gmail provenance of a movement: materialised from a mail
-     *  (`externalId = "gmail:…"`) or currently anchored by one. */
+    /** Gmail provenance of a movement — EVERY pertinent origin:
+     *  materialised from a mail (`externalId = "gmail:…"`),
+     *  materialised from a transition-inbox notification
+     *  (`externalId = "notif:…"`), born from the gmail channel
+     *  itself, carrying the gmail token in `seenSources` (the
+     *  residue of any attach/confirm operation), or currently
+     *  anchored by a mail identity or a confirmed review item.
+     *  The §4.3.2 gate depends on never missing one. */
     internal suspend fun hasGmailProvenance(
         db: SpentIADatabase,
         expense: ExpenseEntity
     ): Boolean {
         if (expense.externalId?.startsWith("gmail:") == true) return true
-        return db.mailDao().identitiesForExpense(expense.id)
-            .any { it.status == MailIdentityEntity.ATTACHED }
+        if (expense.externalId?.startsWith("notif:") == true) return true
+        if (expense.sourcePackage == PaymentCapture.GMAIL_PKG) return true
+        if (PaymentCapture.seenSourcesOf(expense)
+                .contains(PaymentCapture.GMAIL_PKG)
+        ) {
+            return true
+        }
+        if (db.mailDao().identitiesForExpense(expense.id)
+                .any { it.status == MailIdentityEntity.ATTACHED }
+        ) {
+            return true
+        }
+        return db.mailDao().allReviewItems().any {
+            it.expenseId == expense.id &&
+                it.status != com.spentia.app.data.local.entity
+                    .NotifReviewItemEntity.PENDING
+        }
     }
 
     /** A plan BORN from a mail: its anchor expense is the candidate
@@ -417,32 +438,67 @@ object MailReconciliation {
         return true
     }
 
+    /**
+     * Removes the gmail provenance token from an expense ONLY when no
+     * gmail evidence links to it any more (§4.1 — "seenSources solo
+     * pierde gmail cuando ya no queda ningún correo anclado"). Audit
+     * (shared provenance): the check covers EVERY link — other
+     * attached mail identities, other confirmed review items, and the
+     * expense's own gmail/notif origin — so reassigning one
+     * notification or detaching one mail never strips provenance that
+     * still-remaining evidence legitimises.
+     *
+     * @param excludingMessageKey mail being detached right now (its
+     *   own link no longer counts as evidence)
+     * @param excludingReviewItemId review item being moved right now
+     *   (its own link no longer counts as evidence)
+     */
+    internal suspend fun stripGmailTokenIfOrphaned(
+        db: SpentIADatabase,
+        expenseId: Long,
+        excludingMessageKey: String? = null,
+        excludingReviewItemId: Long? = null
+    ) {
+        val expense = db.expenseDao().getById(expenseId) ?: return
+        if (!PaymentCapture.seenSourcesOf(expense)
+                .contains(PaymentCapture.GMAIL_PKG)
+        ) {
+            return
+        }
+        val mailEvidence = db.mailDao().identitiesForExpense(expenseId)
+            .any {
+                it.messageKey != excludingMessageKey &&
+                    it.status == MailIdentityEntity.ATTACHED
+            }
+        val notifEvidence = db.mailDao().allReviewItems().any {
+            it.expenseId == expenseId &&
+                it.id != excludingReviewItemId &&
+                it.status != com.spentia.app.data.local.entity
+                    .NotifReviewItemEntity.PENDING
+        }
+        val intrinsic = expense.externalId?.startsWith("gmail:") == true ||
+            expense.externalId?.startsWith("notif:") == true ||
+            expense.sourcePackage == PaymentCapture.GMAIL_PKG
+        if (mailEvidence || notifEvidence || intrinsic) return
+        val sources = PaymentCapture.seenSourcesOf(expense)
+            .filter { it != PaymentCapture.GMAIL_PKG }
+        db.expenseDao().update(
+            expense.copy(
+                seenSources = sources.ifEmpty { listOf(expense.sourcePackage) }
+                    .sorted().joinToString(",")
+            )
+        )
+    }
+
     /** Removes the gmail provenance token from an expense when no
-     *  other attached mail still anchors it there (§4.1 — "seenSources
-     *  solo pierde gmail cuando ya no queda ningún correo anclado"). */
+     *  other gmail evidence still anchors it there. */
     private suspend fun detachFromExpense(
         db: SpentIADatabase,
         expenseId: Long,
         detachedKey: String
-    ) {
-        val expense = db.expenseDao().getById(expenseId) ?: return
-        val others = db.mailDao().identitiesForExpense(expenseId)
-            .any {
-                it.messageKey != detachedKey &&
-                    it.status == MailIdentityEntity.ATTACHED
-            }
-        if (others) return
-        val sources = PaymentCapture.seenSourcesOf(expense)
-            .filter { it != PaymentCapture.GMAIL_PKG }
-        if (sources.size != PaymentCapture.seenSourcesOf(expense).size) {
-            db.expenseDao().update(
-                expense.copy(
-                    seenSources = sources.ifEmpty { listOf(expense.sourcePackage) }
-                        .sorted().joinToString(",")
-                )
-            )
-        }
-    }
+    ) = stripGmailTokenIfOrphaned(
+        db, expenseId, excludingMessageKey = detachedKey
+    )
 
     // ---------- proposal operations (§4.2.1) ----------
 
