@@ -77,11 +77,16 @@ class GmailSync(
     private var replayed = 0
     private var account: String = ""
     private var accountKey: String = ""
+    private var session: String = ""
 
     suspend fun run(): Outcome {
         val acc = connection.account
-        if (acc == null || !connection.connected) return Outcome.NotConnected
+        val sess = connection.session
+        if (acc == null || sess == null || !connection.connected) {
+            return Outcome.NotConnected
+        }
         account = acc
+        session = sess
         accountKey = GmailSyncStore.accountKey(acc)
         processed = 0
         replayed = 0
@@ -97,9 +102,10 @@ class GmailSync(
             // REST-level failures (e.g. persistent 401 after renewal)
             // never reached ensureToken — move the connection state
             // here (§5.2: revoked → disconnected, zero retries). The
-            // manager only honours it while THIS run's account still
-            // owns the session — a replaced session is never touched.
-            connection.reflectAuthFailure(e.kind, account)
+            // manager only honours it while THIS run's session still
+            // owns the connection — a replaced session is never
+            // touched, even if it belongs to the same account.
+            connection.reflectAuthFailure(e.kind, account, session)
             Outcome.AuthFailed(e.kind)
         }
     }
@@ -251,7 +257,12 @@ class GmailSync(
     // ---------- Auth + race plumbing ----------
 
     private fun ensureStillConnected() {
-        if (!connection.connected || connection.account != account) {
+        // Session identity — not the email — owns the connection:
+        // disconnect → reconnect of the SAME account mints a new
+        // session, and this run must abort exactly like a switch.
+        if (!connection.connected || connection.account != account ||
+            connection.session != session
+        ) {
             throw AbortExit()
         }
     }
@@ -277,7 +288,7 @@ class GmailSync(
     }
 
     private suspend fun tokenResult(): GmailTokenResult = try {
-        connection.accessToken(account)
+        connection.accessToken(account, session)
     } catch (e: Exception) {
         GmailTokenResult.Failure(GmailAuthFailure.TRANSIENT)
     }
@@ -338,18 +349,30 @@ interface GmailConnectionSource {
     val account: String?
     val connected: Boolean
 
-    /** Token for the session owned by [forAccount]. Implementations
-     *  must refuse state moves when the stored account no longer
-     *  matches — a stale run can never mark AUTH_REQUIRED or revoked
-     *  for a session that replaced it. */
-    suspend fun accessToken(forAccount: String): GmailTokenResult
+    /** Durable identity of the current connection session — a fresh
+     *  random id per connect (even for the same account), null while
+     *  disconnected. The session — not the email — is what a sync run
+     *  belongs to. */
+    val session: String?
+
+    /** Token for the session owned by [forAccount]+[forSession].
+     *  Implementations must refuse to authorize and refuse state moves
+     *  when the stored session no longer matches — a stale run can
+     *  never mark AUTH_REQUIRED or revoked for a session that replaced
+     *  it, even if the account is the same. */
+    suspend fun accessToken(forAccount: String, forSession: String): GmailTokenResult
     suspend fun invalidateToken(token: String)
 
     /** Reflects a terminal auth failure detected by the REST layer
      *  (persistent 401 → REVOKED, consent required → NEEDS_INTERACTION)
-     *  into the durable connection state — only while [forAccount]
-     *  still owns the session. Idempotent. */
-    suspend fun reflectAuthFailure(kind: GmailAuthFailure, forAccount: String)
+     *  into the durable connection state — only while the
+     *  [forAccount]+[forSession] pair still owns the session.
+     *  Idempotent. */
+    suspend fun reflectAuthFailure(
+        kind: GmailAuthFailure,
+        forAccount: String,
+        forSession: String
+    )
 }
 
 /**

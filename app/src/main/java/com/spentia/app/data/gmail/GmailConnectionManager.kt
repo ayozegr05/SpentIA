@@ -21,6 +21,12 @@ import kotlinx.coroutines.sync.withLock
  *
  * Persisted keys (SharedPreferences `gmail_connection`):
  *  - `account`          the authorized account identifier (email)
+ *  - `session_id`       durable session identity — a fresh random id
+ *                       minted on every connect, cleared on every
+ *                       disconnect/revoke/auth-required. Reconnecting
+ *                       the SAME account produces a NEW id, so a stale
+ *                       sync run can never be confused with the new
+ *                       session (GMAIL-01b audit).
  *  - `connected`        consent flag — true only after a verified
  *                       `gmail.readonly` grant
  *  - `last_error`       last machine error code (diagnostics); carries
@@ -48,6 +54,18 @@ class GmailConnectionManager @Inject constructor(
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val syncStore = GmailSyncStore(context)
 
+    init {
+        // Heal pre-session-id sessions (created by GMAIL-01a): a live
+        // connection without a durable session identity gets one now —
+        // the sync engine's ownership checks always have a session to
+        // compare against.
+        if (connected && session == null) {
+            prefs.edit()
+                .putString(KEY_SESSION_ID, newSessionId())
+                .apply()
+        }
+    }
+
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<GmailConnectionState> = _state.asStateFlow()
 
@@ -57,6 +75,11 @@ class GmailConnectionManager @Inject constructor(
      *  durable fact; `state` only mirrors it for the UI). */
     override val connected: Boolean
         get() = prefs.getBoolean(KEY_CONNECTED, false) && account != null
+
+    /** [GmailConnectionSource] — durable identity of the current
+     *  session. Changes on EVERY connect (even for the same account);
+     *  null while disconnected. */
+    override val session: String? get() = prefs.getString(KEY_SESSION_ID, null)
 
     /** Account chosen in the identity step and awaiting the consent
      *  PendingIntent's result. Memory only — a dead process simply
@@ -97,41 +120,55 @@ class GmailConnectionManager @Inject constructor(
             )
         } ?: return GmailConnectStep.Done(GmailConnectResult.Cancelled)
 
-        val result = try {
-            gateway.authorize(activity, email)
-        } catch (e: Exception) {
-            // Classify through the same §5.2 taxonomy the token path
-            // uses — an ApiException from Play Services is NOT a generic
-            // "authorize_failed". The classified code then flows through
-            // applyGrantResult so NEEDS_INTERACTION lands on
-            // AUTH_REQUIRED exactly like every other path.
-            GmailAuthorizeResult.Failed(failureCode(gateway.classifyFailure(e)))
-        }
-        return when (result) {
-            is GmailAuthorizeResult.NeedsConsent -> {
-                pendingAccount = email
-                GmailConnectStep.LaunchConsent(result.intentSender)
+        // authorize() + persist under the session lock: this is the
+        // grant-issuing point and it must be strictly ordered against
+        // an in-flight revokeAccess — otherwise a stale revoke could
+        // land AFTER the new grant and silently kill it.
+        return GmailSessionLock.mutex.withLock {
+            val result = try {
+                gateway.authorize(activity, email)
+            } catch (e: Exception) {
+                // Classify through the same §5.2 taxonomy the token path
+                // uses — an ApiException from Play Services is NOT a
+                // generic "authorize_failed". The classified code then
+                // flows through applyGrantResult so NEEDS_INTERACTION
+                // lands on AUTH_REQUIRED exactly like every other path.
+                GmailAuthorizeResult.Failed(
+                    failureCode(gateway.classifyFailure(e))
+                )
             }
-            else -> GmailConnectStep.Done(applyGrantResult(email, result))
+            when (result) {
+                is GmailAuthorizeResult.NeedsConsent -> {
+                    pendingAccount = email
+                    GmailConnectStep.LaunchConsent(result.intentSender)
+                }
+                else -> GmailConnectStep.Done(
+                    applyGrantResultLocked(email, result)
+                )
+            }
         }
     }
 
     /** Handles the consent PendingIntent's result using the account
-     *  captured before it was launched. */
-    suspend fun onConsentResult(activity: Activity, data: Intent?) {
-        val email = pendingAccount
-        pendingAccount = null
-        if (email == null) {
-            _state.value = loadState()
-            return
+     *  captured before it was launched. consentResult() finalizes the
+     *  grant — same lock discipline as authorize(). */
+    suspend fun onConsentResult(activity: Activity, data: Intent?) =
+        GmailSessionLock.mutex.withLock {
+            val email = pendingAccount
+            pendingAccount = null
+            if (email == null) {
+                _state.value = loadState()
+                return@withLock
+            }
+            val result = try {
+                gateway.consentResult(activity, data)
+            } catch (e: Exception) {
+                GmailAuthorizeResult.Failed(
+                    failureCode(gateway.classifyFailure(e))
+                )
+            }
+            applyGrantResultLocked(email, result)
         }
-        val result = try {
-            gateway.consentResult(activity, data)
-        } catch (e: Exception) {
-            GmailAuthorizeResult.Failed(failureCode(gateway.classifyFailure(e)))
-        }
-        applyGrantResult(email, result)
-    }
 
     /** Single failure path for every failed connect attempt. Rules:
      *  - a FAILED attempt for one account NEVER clobbers a valid
@@ -140,58 +177,84 @@ class GmailConnectionManager @Inject constructor(
      *  - "auth_required" lands on AUTH_REQUIRED so the UI shows the
      *    re-authorize action, not a dead-end ERROR;
      *  - anything else is a plain ERROR with the machine code. */
+    /** [connectFailureLocked] acquiring the session lock itself. */
     private suspend fun connectFailure(
+        email: String,
+        code: String
+    ): GmailConnectResult = GmailSessionLock.mutex.withLock {
+        connectFailureLocked(email, code)
+    }
+
+    /** Single failure path for every failed connect attempt — session
+     *  lock held by the caller. Rules:
+     *  - a FAILED attempt for one account NEVER clobbers a valid
+     *    connection already in place (incl. transient network errors
+     *    and re-auth prompts for the new account);
+     *  - "auth_required" lands on AUTH_REQUIRED so the UI shows the
+     *    re-authorize action, not a dead-end ERROR;
+     *  - anything else is a plain ERROR with the machine code. */
+    private fun connectFailureLocked(
         email: String,
         code: String
     ): GmailConnectResult {
         when {
             prefs.getBoolean(KEY_CONNECTED, false) ->
                 _state.value = loadState()
-            code == "auth_required" -> markAuthRequired(email)
+            code == "auth_required" -> markAuthRequiredLocked(email)
             else -> setError(code)
         }
         return GmailConnectResult.Failed(code)
     }
 
+    /** [applyGrantResultLocked] acquiring the session lock itself. */
     private suspend fun applyGrantResult(
+        email: String,
+        result: GmailAuthorizeResult
+    ): GmailConnectResult = GmailSessionLock.mutex.withLock {
+        applyGrantResultLocked(email, result)
+    }
+
+    private fun applyGrantResultLocked(
         email: String,
         result: GmailAuthorizeResult
     ): GmailConnectResult {
         return when (result) {
             is GmailAuthorizeResult.Granted ->
                 if (GmailGateway.GMAIL_SCOPE in result.scopes) {
-                    persistConnected(email)
+                    persistConnectedLocked(email)
                     GmailConnectResult.Connected(email)
                 } else {
-                    connectFailure(email, "scope_missing")
+                    connectFailureLocked(email, "scope_missing")
                 }
             is GmailAuthorizeResult.NeedsConsent ->
                 // Authorize said "needs consent" twice — treat as
                 // failure, never loop the flow.
-                connectFailure(email, "consent_loop")
+                connectFailureLocked(email, "consent_loop")
             GmailAuthorizeResult.Cancelled -> {
                 _state.value = loadState()
                 GmailConnectResult.Cancelled
             }
-            is GmailAuthorizeResult.Failed -> connectFailure(email, result.code)
+            is GmailAuthorizeResult.Failed ->
+                connectFailureLocked(email, result.code)
         }
     }
 
-    private suspend fun persistConnected(email: String) =
-        // Under the session lock so a stale sync run's owned write
-        // (check + write) can never interleave with the session switch.
-        GmailSessionLock.mutex.withLock {
-            prefs.edit()
-                .putString(KEY_ACCOUNT, email)
-                .putBoolean(KEY_CONNECTED, true)
-                .remove(KEY_LAST_ERROR)
-                .apply()
-            _state.value =
-                GmailConnectionState(GmailStatus.CONNECTED, account = email)
-            // GMAIL-01b: a verified grant starts the unique periodic
-            // sync (KEEP — reconnecting never stacks workers).
-            syncScheduler.schedule()
-        }
+    /** Session lock held by the caller — mints a NEW durable session
+     *  identity so a reconnect (even of the same account) can never be
+     *  mistaken for a previous run's session. */
+    private fun persistConnectedLocked(email: String) {
+        prefs.edit()
+            .putString(KEY_ACCOUNT, email)
+            .putString(KEY_SESSION_ID, newSessionId())
+            .putBoolean(KEY_CONNECTED, true)
+            .remove(KEY_LAST_ERROR)
+            .apply()
+        _state.value =
+            GmailConnectionState(GmailStatus.CONNECTED, account = email)
+        // GMAIL-01b: a verified grant starts the unique periodic
+        // sync (KEEP — reconnecting never stacks workers).
+        syncScheduler.schedule()
+    }
 
     // ---------- Disconnect ----------
 
@@ -204,36 +267,42 @@ class GmailConnectionManager @Inject constructor(
      * deletes expenses, decisions, mail identities or notification
      * settings (GMAIL-01 §5.2).
      */
-    suspend fun disconnect(activity: Activity): GmailDisconnectOutcome {
-        val acc = account ?: run {
-            // No retained identity: nothing to revoke remotely. A stale
-            // pending flag without an account is dropped — there is no
-            // grant left to retry. Under the session lock + loadState
-            // so a concurrent connect can never be overwritten.
-            return GmailSessionLock.mutex.withLock {
-                if (account == null &&
-                    prefs.getBoolean(KEY_REVOCATION_PENDING, false)
-                ) {
+    suspend fun disconnect(activity: Activity): GmailDisconnectOutcome =
+        GmailSessionLock.mutex.withLock {
+            val acc = account
+            val sess = session
+            if (acc == null) {
+                // No retained identity: nothing to revoke remotely. A
+                // stale pending flag without an account is dropped —
+                // there is no grant left to retry.
+                if (prefs.getBoolean(KEY_REVOCATION_PENDING, false)) {
                     prefs.edit().remove(KEY_REVOCATION_PENDING).apply()
                 }
                 _state.value = loadState()
-                GmailDisconnectOutcome.DONE
+                return@withLock GmailDisconnectOutcome.DONE
             }
-        }
-        val remoteOk = runCatching {
-            gateway.revokeAccess(activity, acc)
-        }.isSuccess
-        // The local mutation runs under the session lock, atomically
-        // against any in-flight sync write for this account: an event
-        // or cursor is either fully durable before the disconnect or
-        // aborted — never written after it.
-        return GmailSessionLock.mutex.withLock {
+            // The remote revoke runs INSIDE the session lock on purpose:
+            // it must be strictly ordered against every grant-issuing
+            // call (authorize/consentResult also hold this lock). A
+            // revoke that lands AFTER a newer grant would silently kill
+            // it — Google revokes by (account, scopes), not by grant —
+            // so serialization is the only deterministic guarantee.
+            val remoteOk = runCatching {
+                gateway.revokeAccess(activity, acc)
+            }.isSuccess
+            // Session ownership is checked by the captured (account,
+            // session) pair — never by email alone: disconnect →
+            // reconnect of the SAME account mints a new session_id, so
+            // a stale disconnect sees a different pair and must not
+            // touch the new session. A null `sess` (AUTH_REQUIRED /
+            // pending state) still matches when nothing newer was
+            // persisted.
+            val stillOwnsSession = account == acc && session == sess
             // This account's sync state is always cleaned up. But if a
-            // NEW session was connected while the remote revoke was in
-            // flight, its account/connected flags and its scheduled
+            // NEW session was connected while this disconnect was
+            // queued, its account/connected flags and its scheduled
             // work belong to it — a stale disconnect must not touch
             // them.
-            val stillOwnsSession = account == acc
             syncStore.clearAccount(GmailSyncStore.accountKey(acc))
             if (stillOwnsSession) {
                 // A disconnect stops the periodic sync immediately — a
@@ -246,7 +315,9 @@ class GmailConnectionManager @Inject constructor(
             // it would make the pending grant unrecoverable.
             val edit = prefs.edit().remove(KEY_HISTORY_CURSOR)
             if (stillOwnsSession) {
-                edit.remove(KEY_CONNECTED).remove(KEY_LAST_ERROR)
+                edit.remove(KEY_CONNECTED)
+                    .remove(KEY_SESSION_ID)
+                    .remove(KEY_LAST_ERROR)
                 if (remoteOk) {
                     edit.remove(KEY_ACCOUNT).remove(KEY_REVOCATION_PENDING)
                 } else {
@@ -270,7 +341,6 @@ class GmailConnectionManager @Inject constructor(
                 GmailDisconnectOutcome.REVOCATION_PENDING
             }
         }
-    }
 
     /**
      * Explicit retry of a pending remote revocation (user action in
@@ -296,21 +366,30 @@ class GmailConnectionManager @Inject constructor(
      */
     suspend fun ensureToken(
         context: Context,
-        forAccount: String? = null
+        forAccount: String? = null,
+        forSession: String? = null
     ): GmailTokenResult {
         val acc = account
             ?: return GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
-        // Stale-session guard: a sync run holding an account that was
-        // since replaced must neither authorize for nor mark the new
-        // session — it just fails its own run.
+        // Stale-session guard: a sync run holding a (account, session)
+        // pair that was since replaced must neither authorize for nor
+        // mark the new session — it just fails its own run. The session
+        // check catches disconnect → reconnect of the SAME account.
         if (forAccount != null && acc != forAccount) {
             return GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
         }
+        if (forSession != null && session != forSession) {
+            return GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
+        }
+        // A caller without an explicit session (revalidate) owns the
+        // CURRENT one — capture it so a switch mid-authorize is still
+        // detected at reflection time.
+        val ownerSession = forSession ?: session
         val r = try {
             gateway.authorize(context, acc)
         } catch (e: Exception) {
             val kind = gateway.classifyFailure(e)
-            reflectFor(acc, kind)
+            reflectFor(acc, ownerSession, kind)
             return GmailTokenResult.Failure(kind)
         }
         return when (r) {
@@ -323,7 +402,7 @@ class GmailConnectionManager @Inject constructor(
                     GmailTokenResult.Failure(GmailAuthFailure.UNKNOWN)
                 }
             is GmailAuthorizeResult.NeedsConsent -> {
-                reflectFor(acc, GmailAuthFailure.NEEDS_INTERACTION)
+                reflectFor(acc, ownerSession, GmailAuthFailure.NEEDS_INTERACTION)
                 GmailTokenResult.Failure(GmailAuthFailure.NEEDS_INTERACTION)
             }
             GmailAuthorizeResult.Cancelled ->
@@ -334,19 +413,27 @@ class GmailConnectionManager @Inject constructor(
     }
 
     /** [GmailConnectionSource] — the sync engine's token entry point,
-     *  scoped to the account that owns the run. */
-    override suspend fun accessToken(forAccount: String): GmailTokenResult =
-        ensureToken(context, forAccount)
+     *  scoped to the session that owns the run. */
+    override suspend fun accessToken(
+        forAccount: String,
+        forSession: String
+    ): GmailTokenResult = ensureToken(context, forAccount, forSession)
 
     /**
-     * Reflects a failure into durable state ONLY if [failedAccount]
-     * still owns the session — check and write under the session
-     * lock, so a session switch that landed while the failing call
-     * was in flight can never be marked.
+     * Reflects a failure into durable state ONLY if the captured
+     * (account, session) pair still owns the session — check and write
+     * under the session lock, so a session switch that landed while
+     * the failing call was in flight can never be marked.
      */
-    private suspend fun reflectFor(failedAccount: String, kind: GmailAuthFailure) {
+    private suspend fun reflectFor(
+        failedAccount: String,
+        failedSession: String?,
+        kind: GmailAuthFailure
+    ) {
         GmailSessionLock.mutex.withLock {
-            if (account != failedAccount) return@withLock
+            if (account != failedAccount || session != failedSession) {
+                return@withLock
+            }
             when (kind) {
                 GmailAuthFailure.NEEDS_INTERACTION ->
                     markAuthRequiredLocked(failedAccount)
@@ -366,11 +453,12 @@ class GmailConnectionManager @Inject constructor(
     /** [GmailConnectionSource] — the sync engine reports terminal REST
      *  failures here: a revoked grant goes durable DISCONNECTED (zero
      *  retries, §5.2), a consent demand goes AUTH_REQUIRED — only if
-     *  the reporting run's account still owns the session. */
+     *  the reporting run's session still owns the connection. */
     override suspend fun reflectAuthFailure(
         kind: GmailAuthFailure,
-        forAccount: String
-    ) = reflectFor(forAccount, kind)
+        forAccount: String,
+        forSession: String
+    ) = reflectFor(forAccount, forSession, kind)
 
     /**
      * Restart/panel-open recovery: re-checks a CONNECTED session
@@ -385,10 +473,7 @@ class GmailConnectionManager @Inject constructor(
         }
     }
 
-    private suspend fun markRevoked() =
-        GmailSessionLock.mutex.withLock { markRevokedLocked() }
-
-    /** [markRevoked] with the session lock already held. */
+    /** Session lock held by the caller. */
     private fun markRevokedLocked() {
         // Revocation is durable: clear the grant locally so the worker
         // cannot retry, but keep the account + identities and decisions
@@ -397,6 +482,7 @@ class GmailConnectionManager @Inject constructor(
         syncScheduler.cancel()
         prefs.edit()
             .putBoolean(KEY_CONNECTED, false)
+            .remove(KEY_SESSION_ID)
             .remove(KEY_HISTORY_CURSOR)
             .putString(KEY_LAST_ERROR, "revoked")
             .apply()
@@ -405,18 +491,17 @@ class GmailConnectionManager @Inject constructor(
         )
     }
 
-    private suspend fun markAuthRequired(email: String? = account) =
-        GmailSessionLock.mutex.withLock { markAuthRequiredLocked(email) }
-
-    /** [markAuthRequired] with the session lock already held. */
+    /** Session lock held by the caller. */
     private fun markAuthRequiredLocked(email: String?) {
         // AUTH_REQUIRED must survive restarts: clear `connected` so a
         // rebuilt manager cannot read CONNECTED, persist the marker
         // plus WHICH account needs re-authorization — including the
         // account attempted during a failed connect, so a restart
-        // still offers "Re-authorize" for the right identity.
+        // still offers "Re-authorize" for the right identity. The
+        // session id is dead with the grant that produced it.
         prefs.edit()
             .putBoolean(KEY_CONNECTED, false)
+            .remove(KEY_SESSION_ID)
             .putString(KEY_LAST_ERROR, "auth_required")
             .putString(KEY_ACCOUNT, email)
             .apply()
@@ -467,10 +552,15 @@ class GmailConnectionManager @Inject constructor(
     companion object {
         private const val PREFS = "gmail_connection"
         private const val KEY_ACCOUNT = "account"
+        private const val KEY_SESSION_ID = "session_id"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_LAST_ERROR = "last_error"
         private const val KEY_REVOCATION_PENDING = "revocation_pending"
         private const val KEY_HISTORY_CURSOR = "history_cursor"
         private const val KEY_NOTIF_RESUME = "notif_resume" // §4.5.1, reserved
+
+        /** Opaque, unique per connect — never derived from the email,
+         *  so reconnecting the same account yields a fresh identity. */
+        private fun newSessionId(): String = java.util.UUID.randomUUID().toString()
     }
 }

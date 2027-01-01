@@ -8,6 +8,8 @@ import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Status
 import com.spentia.app.data.local.SpentIADatabase
 import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,6 +55,10 @@ class GmailSyncTest {
         var authorizeCalls = 0
         var invalidateCalls = 0
         var onAuthorize: (suspend (String) -> Unit)? = null
+        var onRevoke: (suspend (String) -> Unit)? = null
+        /** Strict call order across authorize/revokeAccess — lets tests
+         *  assert grant operations are serialized. */
+        val callsLog = mutableListOf<String>()
 
         override suspend fun pickAccount(activity: Activity): String? =
             "user@example.com"
@@ -62,6 +68,7 @@ class GmailSyncTest {
             account: String
         ): GmailAuthorizeResult {
             authorizeCalls++
+            callsLog += "authorize"
             onAuthorize?.invoke(account)
             return authorizeError?.let { throw it } ?: authorizeResult
         }
@@ -72,7 +79,10 @@ class GmailSyncTest {
         ): GmailAuthorizeResult =
             GmailAuthorizeResult.Granted(setOf(GmailGateway.GMAIL_SCOPE), "tok")
 
-        override suspend fun revokeAccess(activity: Activity, account: String) = Unit
+        override suspend fun revokeAccess(activity: Activity, account: String) {
+            callsLog += "revoke"
+            onRevoke?.invoke(account)
+        }
 
         override suspend fun invalidateToken(context: Context, token: String) {
             invalidateCalls++
@@ -535,6 +545,7 @@ class GmailSyncTest {
                     "gmail_connection", Context.MODE_PRIVATE
                 ).edit()
                     .putString("account", "other@example.com")
+                    .putString("session_id", "sessB")
                     .putBoolean("connected", true)
                     .apply()
             }
@@ -551,10 +562,12 @@ class GmailSyncTest {
     fun `stale session cannot revoke or mark a replaced session`() =
         runBlocking {
             connect()
+            val sessA = manager.session!!
             // Session B is now the owner.
             context.getSharedPreferences("gmail_connection", Context.MODE_PRIVATE)
                 .edit()
                 .putString("account", "other@example.com")
+                .putString("session_id", "sessB")
                 .putBoolean("connected", true)
                 .apply()
             val authCalls = gateway.authorizeCalls
@@ -562,9 +575,9 @@ class GmailSyncTest {
 
             // A dead run reporting REVOKED for A must not touch B:
             // no revoke, no AUTH_REQUIRED, no cancel of B's work.
-            manager.reflectAuthFailure(GmailAuthFailure.REVOKED, account)
+            manager.reflectAuthFailure(GmailAuthFailure.REVOKED, account, sessA)
             manager.reflectAuthFailure(
-                GmailAuthFailure.NEEDS_INTERACTION, account
+                GmailAuthFailure.NEEDS_INTERACTION, account, sessA
             )
             // A freshly rebuilt manager reads B's session intact.
             val fresh = GmailConnectionManager(context, gateway, scheduler)
@@ -573,8 +586,8 @@ class GmailSyncTest {
             assertTrue(manager.connected)
             assertEquals(cancels, scheduler.cancelled)
 
-            // Nor may it even authorize: accessToken is scoped.
-            val r = manager.accessToken(account)
+            // Nor may it even authorize: accessToken is session-scoped.
+            val r = manager.accessToken(account, sessA)
             assertTrue(r is GmailTokenResult.Failure)
             assertEquals(authCalls, gateway.authorizeCalls)
             assertTrue(manager.connected)
@@ -608,6 +621,113 @@ class GmailSyncTest {
         }
 
     @Test
+    fun `reconnect of same account mints a new session id`() = runBlocking {
+        connect()
+        val sess1 = manager.session!!
+        manager.disconnect(activity)
+        assertNull(manager.session)
+        connect()
+        assertTrue(manager.session != null)
+        assertNotEquals(sess1, manager.session)
+    }
+
+    @Test
+    fun `same-account reconnect during in-flight fetch blocks the stale write`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.historyPages += historyPage(added("m1"))
+            api.onGet = {
+                // A → disconnect → A: the SAME account disconnects and
+                // reconnects while the fetch is in flight. A brand-new
+                // session now owns the account and this run is stale.
+                manager.disconnect(activity)
+                connect()
+            }
+
+            val r = sync().run()
+
+            assertEquals(GmailSync.Outcome.Aborted, r)
+            assertTrue(events().isEmpty()) // no post-reconnect write
+            // The stale run must not have re-created a cursor under
+            // the new session either.
+            assertNull(store.cursor(accKey))
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+        }
+
+    @Test
+    fun `stale authorize failure cannot mark the reconnected same-account session`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.historyPages += historyPage(added("m1"))
+            val signInRequired = ApiException(
+                Status(CommonStatusCodes.SIGN_IN_REQUIRED)
+            )
+            gateway.authorizeError = signInRequired
+            var flipped = false
+            gateway.onAuthorize = {
+                if (!flipped) {
+                    flipped = true
+                    // A → disconnect → A while the token call is still
+                    // in flight. The reconnect must succeed (clear the
+                    // error), then restore it so the ORIGINAL stale
+                    // call still fails.
+                    manager.disconnect(activity)
+                    gateway.authorizeError = null
+                    connect()
+                    gateway.authorizeError = signInRequired
+                }
+            }
+
+            val r = sync().run()
+
+            assertEquals(
+                GmailSync.Outcome.AuthFailed(
+                    GmailAuthFailure.NEEDS_INTERACTION
+                ), r
+            )
+            // The new session of the SAME account must be untouched:
+            // still CONNECTED, never AUTH_REQUIRED, never revoked.
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertTrue(manager.connected)
+        }
+
+    @Test
+    fun `in-flight revokeAccess is ordered before a re-authorize of the same account`() =
+        runBlocking {
+            connect()
+            val sess1 = manager.session!!
+            gateway.callsLog.clear()
+            var step: GmailConnectStep? = null
+            var job: Job? = null
+            val outer = this
+            gateway.onRevoke = {
+                // A re-authorization of the SAME account starts while
+                // the revoke is still in flight. Google revokes by
+                // (account, scopes) — not by grant — so unless the two
+                // operations are serialized, the revoke can land AFTER
+                // the new grant and silently kill it. The session lock
+                // must order the new authorize strictly after.
+                job = outer.launch { step = manager.startConnect(activity) }
+            }
+
+            manager.disconnect(activity)
+            job!!.join()
+
+            assertEquals(listOf("revoke", "authorize"), gateway.callsLog)
+            assertTrue(step is GmailConnectStep.Done)
+            assertTrue(
+                (step as GmailConnectStep.Done).result is
+                    GmailConnectResult.Connected
+            )
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertNotEquals(sess1, manager.session)
+        }
+
+    @Test
     fun `account change does not mix cursors`() = runBlocking {
         connect()
         api.profile = GmailProfile("1000")
@@ -624,6 +744,7 @@ class GmailSyncTest {
         assertNotEquals(keyA, keyB)
         context.getSharedPreferences("gmail_connection", Context.MODE_PRIVATE)
             .edit().putString("account", accountB)
+            .putString("session_id", "sessB")
             .putBoolean("connected", true).apply()
 
         api.profile = GmailProfile("5000")
