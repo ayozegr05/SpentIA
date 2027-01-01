@@ -32,6 +32,24 @@ class PaymentNotificationListener : NotificationListenerService() {
     @Inject
     lateinit var fxRates: com.spentia.app.data.repository.FxRateRepository
 
+    override fun onCreate() {
+        super.onCreate()
+        // GMAIL-01c §4.5/§4.5.1: coexistence probes against the real
+        // connection state. The API-active check reads the durable
+        // flag; the consent is the explicit user mode decision.
+        PaymentCapture.gmailApiConnectedProbe = {
+            applicationContext.getSharedPreferences(
+                "gmail_connection", MODE_PRIVATE
+            ).getBoolean("connected", false)
+        }
+        PaymentCapture.gmailAutoCaptureConsentedProbe = {
+            com.spentia.app.data.gmail.GmailNotifConsent.isConsented(applicationContext)
+        }
+        PaymentCapture.gmailApiEraProbe = {
+            com.spentia.app.data.gmail.GmailEra.wasEverConnected(applicationContext)
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (!settings.isPackageEnabled(sbn.packageName)) return
 

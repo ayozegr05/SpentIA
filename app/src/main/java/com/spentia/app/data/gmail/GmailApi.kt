@@ -66,7 +66,17 @@ data class GmailHistoryPage(
 
 data class GmailHeader(val name: String, val value: String)
 
-data class GmailPayload(val headers: List<GmailHeader>? = null)
+data class GmailPartBody(
+    val data: String? = null,
+    val size: Int? = null
+)
+
+data class GmailPayload(
+    val headers: List<GmailHeader>? = null,
+    val mimeType: String? = null,
+    val body: GmailPartBody? = null,
+    val parts: List<GmailPayload>? = null
+)
 
 /** METADATA-format message: identifiers, labels and headers only —
  *  no body, no snippet is ever requested in observation mode. */
@@ -120,6 +130,13 @@ interface GmailApi {
      *  and are neither fetched nor stored in observation mode). */
     suspend fun getMessage(accessToken: String, messageId: String): GmailMessage
 
+    /** GMAIL-01c: `messages.get` in FULL format — headers AND MIME
+     *  bodies. Restricted to candidate messages that already passed
+     *  the §4.5 sender-consistency heuristic; the parsed body is
+     *  never persisted raw (only the minimal snapshotJson evidence
+     *  of §4.1). */
+    suspend fun getMessageFull(accessToken: String, messageId: String): GmailMessage
+
     companion object {
         /** Headers fetched for sender validation (§4.5) — nothing else. */
         val METADATA_HEADERS = listOf("From", "Authentication-Results")
@@ -158,6 +175,13 @@ private interface GmailRestService {
         @Query("format") format: String,
         @Query("metadataHeaders") metadataHeaders: List<String>
     ): GmailMessage
+
+    @GET("v1/users/me/messages/{id}")
+    suspend fun getMessageFull(
+        @Header("Authorization") auth: String,
+        @Path("id") id: String,
+        @Query("format") format: String
+    ): GmailMessage
 }
 
 class RetrofitGmailApi private constructor(
@@ -193,6 +217,13 @@ class RetrofitGmailApi private constructor(
             bearer(accessToken), messageId, "METADATA",
             GmailApi.METADATA_HEADERS
         )
+    }
+
+    override suspend fun getMessageFull(
+        accessToken: String,
+        messageId: String
+    ): GmailMessage = wrap {
+        service.getMessageFull(bearer(accessToken), messageId, "FULL")
     }
 
     private fun bearer(token: String) = "Bearer $token"

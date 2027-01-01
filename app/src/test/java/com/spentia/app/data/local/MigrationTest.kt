@@ -151,7 +151,7 @@ class MigrationTest {
         // recon_links/recon_vetoes tables; 27→28 (DEDUP-04a) adds
         // dedup_links/dedup_vetoes/merchant_aliases — none of them
         // loses existing data.
-        assertEquals(28, migrated.openHelper.readableDatabase.version)
+        assertEquals(29, migrated.openHelper.readableDatabase.version)
         // FX-01 (24→25): type NULL legado se normaliza a EXPENSE y
         // fxDate se rellena desde el timestamp en la zona local —
         // la fila 2 del fixture v20 lleva ambos a NULL.
@@ -190,6 +190,10 @@ class MigrationTest {
         assertTrue(migrated.reconDao().allLinks().isEmpty())
         assertTrue(migrated.reconDao().allVetoes().isEmpty())
         assertTrue(migrated.captureEventDao().getAll().isEmpty())
+        // GMAIL-01c (28→29): the two mail tables exist, empty, purely
+        // additive — every pre-existing row above is preserved.
+        assertTrue(migrated.mailDao().allIdentities().isEmpty())
+        assertTrue(migrated.mailDao().allProposals().isEmpty())
         val newId = migrated.expenseDao().insert(
             expenses.first().copy(
                 id = 0,

@@ -7,6 +7,8 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Status
 import com.spentia.app.data.local.SpentIADatabase
+import com.spentia.app.data.local.entity.CaptureEventEntity
+import com.spentia.app.data.local.entity.CaptureOutcome
 import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -163,7 +165,30 @@ class GmailSyncTest {
             failGetOnce?.let { failGetOnce = null; throw it }
             return msgs.getValue(messageId)
         }
+
+        val getFullCalls = mutableListOf<String>()
+
+        override suspend fun getMessageFull(
+            accessToken: String,
+            messageId: String
+        ): GmailMessage {
+            getFullCalls += messageId
+            failGet[messageId]?.let { throw it }
+            failGetOnce?.let { failGetOnce = null; throw it }
+            return msgs.getValue(messageId)
+        }
     }
+
+    /** Base64url without padding — the Gmail REST encoding. */
+    internal fun b64url(text: String): String =
+        java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    /** Synthetic plain-text body part for FULL processing fixtures. */
+    internal fun plainPart(text: String) = GmailPayload(
+        mimeType = "text/plain",
+        body = GmailPartBody(data = b64url(text))
+    )
 
     // ---------- fixtures ----------
 
@@ -177,19 +202,31 @@ class GmailSyncTest {
         from: String = "service@paypal.com",
         ar: String? = goodAr,
         date: String = "1700000000000",
-        extraHeaders: List<GmailHeader> = emptyList()
+        extraHeaders: List<GmailHeader> = emptyList(),
+        body: String? = DEFAULT_BODY
     ) = GmailMessage(
         id = id,
         labelIds = labels,
         internalDate = date,
         payload = GmailPayload(
-            buildList {
+            headers = buildList {
                 add(GmailHeader("From", "PayPal <$from>"))
                 if (ar != null) add(GmailHeader("Authentication-Results", ar))
                 addAll(extraHeaders)
-            }
+            },
+            mimeType = if (body != null) "text/plain" else null,
+            body = body?.let { GmailPartBody(data = b64url(it)) }
         )
     )
+
+    companion object {
+        /** Synthetic direct-payment body (fixtures only — never a
+         *  real mail): consistent PERFORMED mails produce review
+         *  items in the 01c pipeline. */
+        const val DEFAULT_BODY =
+            "Has realizado un pago de 10,00 EUR a COMERCIO PRUEBA. " +
+                "ID de transacción: 8AB12345CD678901E"
+    }
 
     private fun historyPage(
         vararg records: GmailHistoryRecord,
@@ -260,7 +297,7 @@ class GmailSyncTest {
             assertEquals(2, api.listMessagesCalls)
             assertEquals(setOf("$accKey:m1", "$accKey:m2", "$accKey:m3"),
                 eventKeys())
-            assertTrue(events().all { it.outcome == "observed" })
+            assertTrue(events().all { it.outcome == "review" })
         }
 
     @Test
@@ -405,7 +442,7 @@ class GmailSyncTest {
             assertEquals(GmailCapture.REASON_FILTERED_LABEL,
                 byId["$accKey:m1"]?.reason)
             assertEquals("discarded", byId["$accKey:m3"]?.outcome)
-            assertEquals("observed", byId["$accKey:m2"]?.outcome)
+            assertEquals("review", byId["$accKey:m2"]?.outcome)
         }
 
     @Test
@@ -418,7 +455,7 @@ class GmailSyncTest {
         val r = sync().run()
 
         assertEquals(GmailSync.Outcome.Synced(1, 0), r)
-        assertEquals("observed", events().single().outcome)
+        assertEquals("review", events().single().outcome)
     }
 
     @Test
@@ -434,9 +471,10 @@ class GmailSyncTest {
 
         assertEquals(GmailSync.Outcome.Synced(1, 0), r)
         assertEquals(1, gateway.invalidateCalls)
-        // One fresh token per API call (listHistory, get) plus exactly
-        // one renewal for the retry — not a retry loop.
-        assertEquals(authBefore + 3, gateway.authorizeCalls)
+        // One fresh token per API call (listHistory, metadata get,
+        // FULL get) plus exactly one renewal for the retry — not a
+        // retry loop.
+        assertEquals(authBefore + 4, gateway.authorizeCalls)
         assertEquals(2, api.getCalls.size)
         assertTrue(manager.connected)
     }
@@ -929,8 +967,8 @@ class GmailSyncTest {
                 !it.contains("999") && !it.contains("payment of"))
         }
         assertEquals("$accKey:m1", e.sbnKey)
-        assertEquals("observed", e.outcome)
-        assertEquals(GmailCapture.REASON_CONSISTENT, e.reason)
+        assertEquals("review", e.outcome)
+        assertEquals(GmailCapture.REASON_REVIEW_ITEM, e.reason)
     }
 
     @Test
@@ -943,5 +981,76 @@ class GmailSyncTest {
             manager.disconnect(activity)
 
             assertEquals(1, scheduler.cancelled)
+        }
+
+    @Test
+    fun `observed rows from 01b are reprocessed once without duplicates`() =
+        runBlocking {
+            connect()
+            // 01b-era ledger exactly as observation mode wrote it.
+            db.captureEventDao().insert(
+                CaptureEventEntity(
+                    sourcePackage = GmailCapture.SOURCE_PACKAGE,
+                    sbnKey = "$accKey:m9",
+                    postTime = 1700000000000L,
+                    contentHash = 0L,
+                    outcome = CaptureOutcome.OBSERVED,
+                    reason = GmailCapture.REASON_CONSISTENT
+                )
+            )
+            api.msgs["m9"] = mail("m9")
+            // No new history at all — the reprocessing pass alone
+            // must pick the observed message up.
+            store.setCursor(accKey, "1000")
+            api.historyPages += historyPage()
+
+            val r = sync().run()
+
+            assertTrue(r is GmailSync.Outcome.Synced)
+            // The message is FULL-processed: exactly one durable
+            // identity, review outcome — the OBSERVED row never
+            // blocked it.
+            assertEquals(1, db.mailDao().allIdentities().size)
+            assertEquals(
+                "gmail:" + GmailSyncStore.accountKey(account) + ":m9",
+                db.mailDao().allIdentities().single().messageKey
+            )
+            // A second run is a proper replay: no second identity,
+            // no duplicate financial or review effects.
+            api.historyPages += historyPage()
+            sync().run()
+            assertEquals(1, db.mailDao().allIdentities().size)
+            assertTrue(db.expenseDao().getAll().isEmpty())
+        }
+
+    @Test
+    fun `stale session worker never writes during reprocessing`() =
+        runBlocking {
+            connect()
+            db.captureEventDao().insert(
+                CaptureEventEntity(
+                    sourcePackage = GmailCapture.SOURCE_PACKAGE,
+                    sbnKey = "$accKey:m8",
+                    postTime = 1700000000000L,
+                    contentHash = 0L,
+                    outcome = CaptureOutcome.OBSERVED,
+                    reason = GmailCapture.REASON_CONSISTENT
+                )
+            )
+            api.msgs["m8"] = mail("m8")
+            store.setCursor(accKey, "1000")
+            api.historyPages += historyPage()
+            // The connection is replaced mid-run: once the worker
+            // loses ownership it must abort without durable writes.
+            api.onGet = { manager.disconnect(activity) }
+
+            val r = sync().run()
+
+            assertTrue(
+                r is GmailSync.Outcome.Aborted ||
+                    r is GmailSync.Outcome.AuthFailed
+            )
+            assertTrue(db.mailDao().allIdentities().isEmpty())
+            assertTrue(db.expenseDao().getAll().isEmpty())
         }
 }

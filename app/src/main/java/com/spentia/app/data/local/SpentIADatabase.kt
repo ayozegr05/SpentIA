@@ -12,6 +12,7 @@ import com.spentia.app.data.local.dao.DedupDao
 import com.spentia.app.data.local.dao.ExpenseDao
 import com.spentia.app.data.local.dao.FxRateDao
 import com.spentia.app.data.local.dao.InstallmentDao
+import com.spentia.app.data.local.dao.MailDao
 import com.spentia.app.data.local.dao.MerchantRuleDao
 import com.spentia.app.data.local.dao.ReconDao
 import com.spentia.app.data.local.dao.TripDao
@@ -23,6 +24,9 @@ import com.spentia.app.data.local.entity.ExpenseEntity
 import com.spentia.app.data.local.entity.FxRateEntity
 import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantAliasEntity
+import com.spentia.app.data.local.entity.MailIdentityEntity
+import com.spentia.app.data.local.entity.MailPlanProposalEntity
+import com.spentia.app.data.local.entity.NotifReviewItemEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
@@ -39,9 +43,11 @@ import kotlinx.coroutines.launch
         InstallmentEntity::class, TripEntity::class, CaptureEventEntity::class,
         FxRateEntity::class, ReconLinkEntity::class, ReconVetoEntity::class,
         DedupLinkEntity::class, DedupVetoEntity::class,
-        MerchantAliasEntity::class
+        MerchantAliasEntity::class,
+        MailIdentityEntity::class, MailPlanProposalEntity::class,
+        NotifReviewItemEntity::class
     ],
-    version = 28,
+    version = 29,
     exportSchema = false
 )
 abstract class SpentIADatabase : RoomDatabase() {
@@ -55,6 +61,7 @@ abstract class SpentIADatabase : RoomDatabase() {
     abstract fun fxRateDao(): FxRateDao
     abstract fun reconDao(): ReconDao
     abstract fun dedupDao(): DedupDao
+    abstract fun mailDao(): MailDao
 
     companion object {
         @Volatile
@@ -498,6 +505,67 @@ abstract class SpentIADatabase : RoomDatabase() {
             }
         }
 
+
+        private val MIGRATION_28_29 = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // GMAIL-01c: durable mail identity and plan-proposal
+                // tables (design §4.1/§4.2.1). Purely additive — the
+                // only two new tables of the task; no existing table
+                // is touched and every row is preserved.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS mail_identities (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "messageKey TEXT NOT NULL, accountHash TEXT NOT NULL, " +
+                        "expenseId INTEGER, vetoedExpenseIds TEXT NOT NULL, " +
+                        "status TEXT NOT NULL, snapshotJson TEXT, " +
+                        "linkedAt INTEGER, decidedAt INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_mail_identities_messageKey " +
+                        "ON mail_identities (messageKey)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_mail_identities_expenseId " +
+                        "ON mail_identities (expenseId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS mail_plan_proposals (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "messageKey TEXT NOT NULL, totalCents INTEGER, " +
+                        "installmentsNo INTEGER, installmentCents INTEGER, " +
+                        "scheduleJson TEXT, candidateExpenseId INTEGER, " +
+                        "status TEXT NOT NULL, anchorEvidence TEXT, " +
+                        "createdAt INTEGER NOT NULL, decidedAt INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_mail_plan_proposals_messageKey " +
+                        "ON mail_plan_proposals (messageKey)"
+                )
+                // §4.5.1 audit: durable review inbox of transition-mode
+                // Gmail notifications — capture_events pruning can
+                // never lose a payment still pending review.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS notif_review_items (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "sbnKey TEXT, postTime INTEGER NOT NULL, " +
+                        "contentHash INTEGER NOT NULL, amountCents INTEGER, " +
+                        "currency TEXT, merchant TEXT, rawText TEXT, " +
+                        "overlapCount INTEGER NOT NULL, messageClass TEXT, " +
+                        "status TEXT NOT NULL, " +
+                        "expenseId INTEGER, createdAt INTEGER NOT NULL, " +
+                        "decidedAt INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_notif_review_items_sbnKey_postTime_contentHash " +
+                        "ON notif_review_items (sbnKey, postTime, contentHash)"
+                )
+            }
+        }
+
         /** All migrations, in order — exposed for migration tests. */
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
@@ -508,7 +576,8 @@ abstract class SpentIADatabase : RoomDatabase() {
             MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
             MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
             MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25,
-            MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28
+            MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28,
+            MIGRATION_28_29
         )
 
         fun get(context: Context): SpentIADatabase =

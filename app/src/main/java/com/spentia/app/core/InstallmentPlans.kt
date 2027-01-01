@@ -97,7 +97,12 @@ object InstallmentPlans {
         findMatch(
             db.installmentDao().getPending(),
             fresh.amountCents, fresh.currency, fresh.timestamp, no
-        )?.let { match ->
+        // GMAIL-01c §4.3.2: with a Gmail-provenance extreme the
+        // amount+date fit never marks PAID — a verifiable common
+        // reference is required.
+        )?.takeIf { match ->
+            MailReconciliation.mayAutoLinkInstallment(db, fresh, match)
+        }?.let { match ->
             val linked = fresh.copy(
                 installmentPlanId = match.planId,
                 installmentNo = match.number,
@@ -155,13 +160,24 @@ object InstallmentPlans {
                     it.installmentPlanId == null
             }
         pendings.forEach { item ->
-            val match = candidates.firstOrNull {
+            val fitting = candidates.filter {
                 it.id != item.expenseId &&
                     abs(it.amountCents - item.amountCents) <= CENTS_TOLERANCE &&
                     it.currency == item.currency &&
                     it.timestamp in
                         (item.dueDate - MATCH_BEFORE_MS)..(item.dueDate + MATCH_AFTER_MS)
-            } ?: return@forEach
+            }
+            // GMAIL-01c §4.3.2: a Gmail-provenance extreme (movement
+            // or mail-born plan) never links by amount+date alone —
+            // the charge stays its own movement, pair goes to review.
+            var match: com.spentia.app.data.local.entity.ExpenseEntity? = null
+            for (cand in fitting) {
+                if (MailReconciliation.mayAutoLinkInstallment(db, cand, item)) {
+                    match = cand
+                    break
+                }
+            }
+            if (match == null) return@forEach
             db.expenseDao().update(
                 match.copy(
                     installmentPlanId = planId,
@@ -206,12 +222,19 @@ object InstallmentPlans {
         // y fechas cercanas) no se elige el más cercano arbitrariamente
         // — la resolución completa es DEDUP-01c; el pendiente queda para
         // el aviso del día de cobro.
-        val pending = db.installmentDao().getPending().filter {
+        val fitting = db.installmentDao().getPending().filter {
             it.status == InstallmentStatus.PENDING &&
                 abs(it.amountCents - expense.amountCents) <= CENTS_TOLERANCE &&
                 it.currency == expense.currency &&
                 expense.timestamp in
                     (it.dueDate - MATCH_BEFORE_MS)..(it.dueDate + MATCH_AFTER_MS)
+        }
+        // GMAIL-01c §4.3.2: a movement with Gmail provenance — or a
+        // plan born from a mail — never links by amount+date alone
+        // (a same-amount independent purchase stays its own movement;
+        // the pair reaches review, the installment stays PENDING).
+        val pending = fitting.filter {
+            MailReconciliation.mayAutoLinkInstallment(db, expense, it)
         }
         val match = pending.singleOrNull() ?: return expense
         val linked = expense.copy(
@@ -252,6 +275,26 @@ object InstallmentPlans {
             // Solo con un único confirmado plausible: con varios no se
             // puede saber a cuál corresponde el cargo (guarda DEDUP-01a).
             .singleOrNull() ?: return null
+        // GMAIL-01c §4.3.2: a mail-born plan absorbs nothing by
+        // amount+date alone — the charge keeps its own movement.
+        confirmed.installmentPlanId?.let { planId ->
+            val probeItem = InstallmentEntity(
+                planId = planId, number = confirmed.installmentNo ?: 1,
+                total = confirmed.installmentTotal ?: DEFAULT_TOTAL,
+                amountCents = confirmed.amountCents,
+                currency = confirmed.currency, dueDate = confirmed.timestamp,
+                status = InstallmentStatus.PAID, expenseId = confirmed.id,
+                merchant = confirmed.merchant, categoryId = confirmed.categoryId
+            )
+            val incoming = ExpenseEntity(
+                amountCents = cents, currency = currency,
+                sourcePackage = packageName, rawText = content,
+                timestamp = now, merchant = null, categoryId = null
+            )
+            if (!MailReconciliation.mayAutoLinkInstallment(db, incoming, probeItem)) {
+                return null
+            }
+        }
         val merged = confirmed.copy(
             sourcePackage = packageName,
             rawText = content,

@@ -93,6 +93,7 @@ class GmailSync(
         return try {
             val cursor = store.cursor(accountKey)
             if (cursor == null) bootstrap() else incremental(cursor)
+            reprocessObserved()
             Outcome.Synced(processed, replayed)
         } catch (e: RetryExit) {
             Outcome.Retry
@@ -228,9 +229,50 @@ class GmailSync(
             MailSender.Verdict.UNVERIFIED ->
                 record(messageId, postTime, observed = false,
                     reason = GmailCapture.REASON_UNVERIFIED)
-            MailSender.Verdict.CONSISTENT ->
-                record(messageId, postTime, observed = true,
-                    reason = GmailCapture.REASON_CONSISTENT)
+            // GMAIL-01c: a consistent sender only authorises the FULL
+            // fetch and the review/proposal pipeline — never any
+            // financial effect (§4.5: the heuristic is not proof of
+            // transaction identity).
+            MailSender.Verdict.CONSISTENT -> processFull(messageId)
+        }
+    }
+
+    /** GMAIL-01c: FULL fetch + parse + durable review/proposal
+     *  persistence — zero financial effects, all writes inside the
+     *  session-ownership guard. */
+    private suspend fun processFull(messageId: String) {
+        ensureStillConnected()
+        val full = try {
+            call { api.getMessageFull(it, messageId) }
+        } catch (e: GmailApiException) {
+            if (e.httpCode == 404) return // deleted between list and get
+            throw e
+        }
+        var outcome: GmailCapture.Result? = null
+        owned {
+            outcome = capture.process(accountKey, full)
+        }
+        when (outcome) {
+            GmailCapture.Result.Replayed -> replayed++
+            else -> processed++
+        }
+        // §5.2 logging: outcome + opaque id only — never content.
+        Log.d(TAG, "event processed account=$accountKey msg=$messageId " +
+                "result=${outcome?.javaClass?.simpleName}")
+    }
+
+    /**
+     * GMAIL-01c upgrade path (§7): messages recorded in 01b
+     * observation mode (`outcome=observed`) were never parsed. On
+     * every sync they are re-evaluated through the FULL pipeline —
+     * dedupe inside `process` makes it idempotent, and keys that
+     * already carry a PROCESSED row are skipped here so the API cost
+     * is paid at most once per message.
+     */
+    private suspend fun reprocessObserved() {
+        capture.observedPendingReprocess(accountKey).forEach { messageId ->
+            ensureStillConnected()
+            observe(messageId)
         }
     }
 

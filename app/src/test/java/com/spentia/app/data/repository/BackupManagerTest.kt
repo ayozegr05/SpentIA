@@ -143,7 +143,7 @@ class BackupManagerTest {
             )
         )
         val json = exportJson()
-        assertEquals(7, JsonParser.parseString(json).asJsonObject.get("version").asInt)
+        assertEquals(8, JsonParser.parseString(json).asJsonObject.get("version").asInt)
         assertTrue(json.contains("\"externalId\":\"tx-abc\""))
         assertEquals(RestoreResult.Success, BackupManager.restore(db, json))
         db.expenseDao().getAll().first { it.externalId == "tx-abc" }.let {
@@ -153,14 +153,15 @@ class BackupManagerTest {
     }
 
     @Test
-    fun `export contains all arrays and format version 7`() = runBlocking {
+    fun `export contains all arrays and format version 8`() = runBlocking {
         seed()
         val obj = JsonParser.parseString(exportJson()).asJsonObject
-        assertEquals(7, obj.get("version").asInt)
+        assertEquals(8, obj.get("version").asInt)
         listOf(
             "categories", "rules", "expenses", "trips", "installments", "fxRates",
             "reconLinks", "reconVetoes",
-            "dedupLinks", "dedupVetoes", "merchantAliases"
+            "dedupLinks", "dedupVetoes", "merchantAliases",
+            "mailIdentities", "mailPlanProposals"
         ).forEach {
             assertTrue(obj.get(it).isJsonArray)
         }
@@ -312,7 +313,7 @@ class BackupManagerTest {
         seed()
         val before = snapshot()
         listOf(
-            """{"version":8}""" to 8, """{"version":0}""" to 0, """{"version":99}""" to 99
+            """{"version":9}""" to 9, """{"version":0}""" to 0, """{"version":99}""" to 99
         ).forEach { (json, v) ->
             val r = BackupManager.restore(db, json)
             assertTrue(r is RestoreResult.UnsupportedVersion && r.version == v)
@@ -323,6 +324,7 @@ class BackupManagerTest {
         assertTrue(BackupManager.restore(db, """{"version":5}""") is RestoreResult.Invalid)
         assertTrue(BackupManager.restore(db, """{"version":6}""") is RestoreResult.Invalid)
         assertTrue(BackupManager.restore(db, """{"version":7}""") is RestoreResult.Invalid)
+        assertTrue(BackupManager.restore(db, """{"version":8}""") is RestoreResult.Invalid)
         assertEquals(before, snapshot())
     }
 
@@ -335,7 +337,7 @@ class BackupManagerTest {
         // REJECTED outright, never restored with dedup links, pair
         // vetoes and merchant aliases silently dropped (undoing a
         // union or honouring a keep-separate decision would be lost).
-        assertEquals(7, BackupManager.VERSION)
+        assertEquals(8, BackupManager.VERSION)
         assertTrue(7 !in BackupManager.MIN_VERSION..6)
         assertTrue(7 in BackupManager.MIN_VERSION..BackupManager.VERSION)
     }

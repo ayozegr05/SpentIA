@@ -31,6 +31,12 @@ interface InstallmentDao {
     @Query("SELECT * FROM installments WHERE planId = :planId ORDER BY number")
     suspend fun getByPlan(planId: Long): List<InstallmentEntity>
 
+    /** Installment rows whose linked paying charge is [expenseId] —
+     *  GMAIL-01c audit: a materialised expense that pays any plan is
+     *  never silently absorbed by a re-anchor. */
+    @Query("SELECT * FROM installments WHERE expenseId = :expenseId")
+    suspend fun rowsPaidBy(expenseId: Long): List<com.spentia.app.data.local.entity.InstallmentEntity>
+
     @Query("DELETE FROM installments WHERE id = :id")
     suspend fun deleteById(id: Long)
 

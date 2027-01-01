@@ -32,6 +32,22 @@ class SpentIAApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // GMAIL-01c §4.5.1: backup v8 carries the notification
+        // auto-capture consent as non-sensitive mode metadata — wired
+        // once here so manual exports, auto backups and recovery
+        // snapshots all include it, and every restore applies it.
+        com.spentia.app.data.repository.BackupManager.gmailNotifConsentProvider = {
+            com.spentia.app.data.gmail.GmailNotifConsent.isConsented(this)
+        }
+        com.spentia.app.data.repository.BackupManager.gmailNotifConsentRestorer = { value ->
+            com.spentia.app.data.gmail.GmailNotifConsent.restore(this, value)
+        }
+        com.spentia.app.data.repository.BackupManager.gmailApiEraProvider = {
+            com.spentia.app.data.gmail.GmailEra.wasEverConnected(this)
+        }
+        com.spentia.app.data.repository.BackupManager.gmailApiEraRestorer = { value ->
+            com.spentia.app.data.gmail.GmailEra.restore(this, value)
+        }
         appScope.launch { database.expenseDao().clearLegacyScanNotes() }
         appScope.launch {
             com.spentia.app.core.InstallmentPlans.dedupePending(database)
