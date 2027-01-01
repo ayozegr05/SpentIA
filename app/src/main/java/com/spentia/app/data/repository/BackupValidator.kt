@@ -16,6 +16,7 @@ import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.InstallmentStatus
 import com.spentia.app.data.local.entity.MailIdentityEntity
 import com.spentia.app.data.local.entity.MailPlanProposalEntity
+import com.spentia.app.data.local.entity.NotifReviewItemEntity
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
@@ -110,6 +111,11 @@ object BackupValidator {
         val mailPlanProposals = table(
             obj, "mailPlanProposals", required = version >= 8
         ) ?: return Result.Invalid("missing or invalid mailPlanProposals array")
+        // v8 (audit): durable transition-mode notification inbox -
+        // payments pending review must survive backup/restore.
+        val notifReviewItems = table(
+            obj, "notifReviewItems", required = version >= 8
+        ) ?: return Result.Invalid("missing or invalid notifReviewItems array")
 
         return runCatching {
             val cats = parseElements(categories, ::category)
@@ -125,10 +131,12 @@ object BackupValidator {
             val aliases = parseElements(merchantAliases, ::merchantAlias)
             val mIds = parseElements(mailIdentities, ::mailIdentity)
             val mProps = parseElements(mailPlanProposals, ::mailPlanProposal)
+            val nItems = parseElements(notifReviewItems, ::notifReviewItem)
             checkSemantics(cats, rls, exps, trps, insts, rates, version)
             checkReconSemantics(links, vetoes)
             checkDedupSemantics(dLinks, dVetoes, aliases, exps)
             checkMailSemantics(mIds, mProps)
+            checkNotifReviewSemantics(nItems)
             Result.Ok(
                 BackupManager.BackupData(
                     version = version,
@@ -145,6 +153,14 @@ object BackupValidator {
                     merchantAliases = aliases,
                     mailIdentities = mIds,
                     mailPlanProposals = mProps,
+                    notifReviewItems = nItems,
+                    gmailApiEra = obj.field("gmailApiEra")
+                        ?.let {
+                            if (!it.isJsonPrimitive || !it.asJsonPrimitive.isBoolean) {
+                                fail("non-boolean gmailApiEra")
+                            }
+                            it.asBoolean
+                        },
                     gmailNotifAutoCapture = obj.field("gmailNotifAutoCapture")
                         ?.let {
                             it.takeIf { p -> p.isBoolean }?.asBoolean
@@ -327,6 +343,35 @@ object BackupValidator {
         return gson.fromJson(o, MailPlanProposalEntity::class.java)
     }
 
+    /** transition-inbox row - strict shape. */
+    private fun notifReviewItem(o: JsonObject): NotifReviewItemEntity {
+        o.reqNum("id"); o.reqNum("postTime"); o.reqNum("contentHash")
+        o.optStr("sbnKey")
+        o.optNum("amountCents"); o.optStr("currency"); o.optStr("merchant")
+        o.optStr("rawText"); o.reqNum("overlapCount"); o.reqStr("status")
+        o.optNum("expenseId"); o.reqNum("createdAt"); o.optNum("decidedAt")
+        return gson.fromJson(o, NotifReviewItemEntity::class.java)
+    }
+
+    private fun checkNotifReviewSemantics(items: List<NotifReviewItemEntity>) {
+        uniqueIds("notif review items", items.map { it.id })
+        items.forEach { r ->
+            checkIdBound("notif review item id", r.id)
+            if (r.status !in setOf(
+                    NotifReviewItemEntity.PENDING,
+                    NotifReviewItemEntity.CONFIRMED_SAME,
+                    NotifReviewItemEntity.CONFIRMED_DISTINCT
+                )
+            ) fail("notif review item ${r.id} has invalid status")
+            if (r.status != NotifReviewItemEntity.PENDING &&
+                r.expenseId == null
+            ) {
+                fail("notif review item ${r.id} confirmed without expense")
+            }
+            r.expenseId?.let { checkRefBound("notif review item expenseId", it) }
+        }
+    }
+
     /**
      * Mail-table invariants: UNIQUE(messageKey) on both tables, valid
      * status values, well-formed veto lists. Dangling expense
@@ -337,6 +382,7 @@ object BackupValidator {
         identities: List<MailIdentityEntity>,
         proposals: List<MailPlanProposalEntity>
     ) {
+        uniqueIds("mail identities", identities.map { it.id })
         val keys = mutableSetOf<String>()
         identities.forEach { r ->
             checkIdBound("mail identity id", r.id)
@@ -359,6 +405,7 @@ object BackupValidator {
             vetoes.forEach { checkRefBound("mail identity veto", it) }
             r.expenseId?.let { checkRefBound("mail identity expenseId", it) }
         }
+        uniqueIds("mail plan proposals", proposals.map { it.id })
         val propKeys = mutableSetOf<String>()
         proposals.forEach { r ->
             checkIdBound("mail plan proposal id", r.id)

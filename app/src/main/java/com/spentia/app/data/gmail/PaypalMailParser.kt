@@ -150,27 +150,71 @@ object PaypalMailParser {
     // ---------- Evidence extraction ----------
 
     /**
-     * Amount+currency pair: European/US formats with explicit currency
-     * token — "115,88 €", "38,63 EUR", "€38.63", "$12.00",
-     * "12,00 euros". Numbers without an explicit currency are never
-     * interpreted.
+     * Amount+currency pair extraction under the MON-01 discipline:
+     * the SAME token-boundary rule as the notification pipeline — a
+     * token never starts inside another number nor ends before one,
+     * so "1234,56" or "1’234,56" are validated WHOLE and never
+     * reinterpreted as a shorter suffix amount ("234,56"). Every token
+     * is parsed exactly by [MoneyParser] (no Double arithmetic); a
+     * malformed or ambiguous currency-adjacent token invalidates the
+     * whole extraction — the amount is unknown, never guessed.
      */
+    private val TOKEN =
+        """(?<![\d.,'’\t])\d(?:[\d., '’\t\u00A0\u202F\u2009]*\d)?(?![\d'’])"""
+
+    private val CURR =
+        """€|\bEUR\b|\beuros?\b|\$|\bUSD\b|£|\bGBP\b"""
+
     private val amountRegex = Regex(
-        """(?:(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s*(€|EUR|euros?|\$|USD|GBP|£))""" +
-            """|((?:€|\$|£|EUR|USD|GBP)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2}))""",
+        """($CURR)\s*($TOKEN)|($TOKEN)\s*($CURR)""",
         RegexOption.IGNORE_CASE
     )
 
     internal data class AmountHit(val cents: Long, val currency: String, val index: Int)
 
-    internal fun amountsIn(text: String): List<AmountHit> =
-        amountRegex.findAll(text).mapNotNull { m ->
-            val num = m.groupValues[1].ifEmpty { m.groupValues[4] }
-            val cents = parseAmountToCents(num) ?: return@mapNotNull null
-            val currency = normalizeCurrency(m.groupValues[2], m.groupValues[3])
-                ?: return@mapNotNull null
-            AmountHit(cents, currency, m.range.first)
-        }.toList()
+    internal fun amountsIn(text: String): List<AmountHit> {
+        val hits = mutableListOf<AmountHit>()
+        for (m in amountRegex.findAll(text)) {
+            val token: String
+            val curr: String
+            if (m.groupValues[1].isNotEmpty()) {
+                curr = m.groupValues[1]; token = m.groupValues[2]
+            } else {
+                token = m.groupValues[3]; curr = m.groupValues[4]
+            }
+            // MON-01 informational context: balances and parenthesised
+            // equivalents never compete nor invalidate (same line
+            // heuristic as the notification pipeline).
+            val lineStart = text.lastIndexOf('\n', m.range.first - 1) + 1
+            val ctx = text.substring(lineStart, m.range.first)
+            val informational =
+                ctx.lastIndexOf('(') > ctx.lastIndexOf(')') ||
+                    Regex(
+                        "\b(saldo|balance|disponible)\b",
+                        RegexOption.IGNORE_CASE
+                    ).containsMatchIn(ctx)
+            if (informational) continue
+            val currency = normalizeCurrency(curr, "")
+                ?: return emptyList()
+            val style = if (currency == "EUR") {
+                com.spentia.app.data.money.MoneyParser.AmountStyle.EUROPEAN
+            } else {
+                com.spentia.app.data.money.MoneyParser.AmountStyle.US
+            }
+            when (val r = com.spentia.app.data.money.MoneyParser.parse(token, style)) {
+                is com.spentia.app.data.money.MoneyParser.Result.Valid ->
+                    if (r.cents > 0) {
+                        hits += AmountHit(r.cents, currency, m.range.first)
+                    }
+                // An ambiguous/invalid/oversized token anywhere means
+                // the real amount could not be read safely — NO hit
+                // may stand in for it (MON-01: a valid secondary never
+                // substitutes the unreadable primary).
+                else -> return emptyList()
+            }
+        }
+        return hits
+    }
 
     private fun normalizeCurrency(sym1: String, sym2: String): String? {
         val raw = (sym1.ifEmpty { sym2 }).trim().lowercase()
@@ -184,22 +228,18 @@ object PaypalMailParser {
     }
 
     /**
-     * "1.234,56" / "1,234.56" / "38,63" / "38.63" → cents. The decimal
-     * separator is the LAST of ,/. — ambiguity ("1,234" alone) is
-     * resolved as decimal only when exactly 2 decimals follow,
-     * consistent with payment amounts.
+     * Exact whole-token parse through MON-01's [MoneyParser] —
+     * "1.234,56" / "1,234.56" / "38,63" / "38.63" → cents; malformed,
+     * partial or structurally ambiguous tokens yield null, never a
+     * shorter reinterpretation.
      */
-    internal fun parseAmountToCents(num: String): Long? {
-        val clean = num.trim()
-        val lastComma = clean.lastIndexOf(',')
-        val lastDot = clean.lastIndexOf('.')
-        val decSep = maxOf(lastComma, lastDot)
-        if (decSep < 0) return null
-        val decimals = clean.length - decSep - 1
-        if (decimals != 2) return null
-        val digits = clean.filter { it.isDigit() }
-        return digits.toLongOrNull()
-    }
+    internal fun parseAmountToCents(num: String): Long? =
+        when (val r = com.spentia.app.data.money.MoneyParser.parse(
+            num, com.spentia.app.data.money.MoneyParser.AmountStyle.UNSPECIFIED
+        )) {
+            is com.spentia.app.data.money.MoneyParser.Result.Valid -> r.cents
+            else -> null
+        }
 
     /** Merchant of a payment: "un pago de <importe> <moneda> a|en
      *  <comercio>" — same recognition as the notification pipeline,
@@ -248,7 +288,7 @@ object PaypalMailParser {
      *  carries number AND amount. */
     private val scheduleRowRegex = Regex(
         """(?:cuota|plazo|pago|installment|payment)\s*(\d+)\s*[:.)-]?\s*""" +
-            """(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s*(?:€|EUR|euros?|\$|USD|£|GBP)?""" +
+            """($TOKEN)\s*(?:€|EUR|euros?|\$|USD|£|GBP)?""" +
             """(?:\s*(?:el|on|vence|due)?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}))?""",
         RegexOption.IGNORE_CASE
     )

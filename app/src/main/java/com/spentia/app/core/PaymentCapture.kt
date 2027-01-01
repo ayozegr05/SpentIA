@@ -117,6 +117,7 @@ object PaymentCapture {
      */
     internal var gmailApiConnectedProbe: () -> Boolean = { false }
     internal var gmailAutoCaptureConsentedProbe: () -> Boolean = { false }
+    internal var gmailApiEraProbe: () -> Boolean = { false }
 
     suspend fun process(
         db: SpentIADatabase,
@@ -227,18 +228,21 @@ object PaymentCapture {
                     val policyReason = when {
                         gmailApiConnectedProbe() -> "gmail_api_active"
                         !gmailAutoCaptureConsentedProbe() &&
-                            db.mailDao().identityCount() > 0 ->
+                            (db.mailDao().identityCount() > 0 ||
+                                gmailApiEraProbe()) ->
                             "transition_review"
                         else -> null
                     }
                     if (policyReason != null) {
-                        val overlapNote = if (policyReason == "transition_review") {
+                        val overlaps = if (policyReason == "transition_review") {
                             parsed?.let {
-                                val n = MailReconciliation.countOverlapCandidates(
+                                MailReconciliation.countOverlapCandidates(
                                     db, it.cents, it.currency, eventTime
                                 )
-                                if (n > 0) " ($n overlap candidates)" else ""
-                            } ?: ""
+                            } ?: 0
+                        } else 0
+                        val overlapNote = if (overlaps > 0) {
+                            " ($overlaps overlap candidates)"
                         } else ""
                         db.captureEventDao().insert(
                             CaptureEventEntity(
@@ -251,6 +255,31 @@ object PaymentCapture {
                                 expenseId = null
                             )
                         )
+                        // §4.5.1 audit: the prunable event log cannot
+                        // be the ONLY record of a payment pending
+                        // review — the durable inbox carries the
+                        // minimal evidence for a later explicit
+                        // confirmation (same payment vs distinct).
+                        // Idempotent by (sbnKey, contentHash): a
+                        // republication never duplicates the item.
+                        if (policyReason == "transition_review") {
+                            db.mailDao().insertReviewItem(
+                                com.spentia.app.data.local.entity
+                                    .NotifReviewItemEntity(
+                                    sbnKey = sbnKey,
+                                    postTime = eventTime,
+                                    contentHash = hash,
+                                    amountCents = parsed?.cents,
+                                    currency = parsed?.currency,
+                                    merchant = paypalMerchantOf(content),
+                                    rawText = content,
+                                    overlapCount = overlaps,
+                                    status = com.spentia.app.data.local.entity
+                                        .NotifReviewItemEntity.PENDING,
+                                    createdAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
                         return@withTransaction CaptureResult.Discarded(
                             policyReason + overlapNote
                         )

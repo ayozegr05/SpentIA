@@ -42,6 +42,12 @@ class SpentIAApp : Application() {
         com.spentia.app.data.repository.BackupManager.gmailNotifConsentRestorer = { value ->
             com.spentia.app.data.gmail.GmailNotifConsent.restore(this, value)
         }
+        com.spentia.app.data.repository.BackupManager.gmailApiEraProvider = {
+            com.spentia.app.data.gmail.GmailEra.wasEverConnected(this)
+        }
+        com.spentia.app.data.repository.BackupManager.gmailApiEraRestorer = { value ->
+            com.spentia.app.data.gmail.GmailEra.restore(this, value)
+        }
         appScope.launch { database.expenseDao().clearLegacyScanNotes() }
         appScope.launch {
             com.spentia.app.core.InstallmentPlans.dedupePending(database)

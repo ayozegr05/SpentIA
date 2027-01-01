@@ -94,6 +94,10 @@ object BackupManager {
         val merchantAliases: List<MerchantAliasEntity>? = null,
         val mailIdentities: List<MailIdentityEntity>? = null,
         val mailPlanProposals: List<MailPlanProposalEntity>? = null,
+        val notifReviewItems: List<com.spentia.app.data.local.entity.NotifReviewItemEntity>? = null,
+        /** non-sensitive durable fact "the API channel was once
+         *  active" - sticky on restore (never cleared by a file). */
+        val gmailApiEra: Boolean? = null,
         /** §4.5.1 non-sensitive mode metadata — absent in v1–v7
          *  files and treated as no-consent on restore. */
         val gmailNotifAutoCapture: Boolean? = null
@@ -150,6 +154,8 @@ object BackupManager {
      *  backup, recovery snapshot). Defaults cover unit tests. */
     var gmailNotifConsentProvider: () -> Boolean = { false }
     var gmailNotifConsentRestorer: (Boolean?) -> Unit = {}
+    var gmailApiEraProvider: () -> Boolean = { false }
+    var gmailApiEraRestorer: (Boolean?) -> Unit = {}
 
     /**
      * Exports all five tables in one consistent snapshot. The output is
@@ -174,6 +180,8 @@ object BackupManager {
                 merchantAliases = db.dedupDao().allAliases(),
                 mailIdentities = db.mailDao().allIdentities(),
                 mailPlanProposals = db.mailDao().allProposals(),
+                notifReviewItems = db.mailDao().allReviewItems(),
+                gmailApiEra = gmailApiEraProvider(),
                 gmailNotifAutoCapture = gmailNotifConsentProvider()
             )
         }
@@ -342,10 +350,33 @@ object BackupManager {
                         )
                     }
                 )
+                // transition-review inbox: rows confirmed against
+                // expenses that did not survive in the file fall back
+                // to PENDING anchorless (the decision context is gone,
+                // the review must reopen); rows are never dropped.
+                db.mailDao().deleteAllReviewItems()
+                db.mailDao().insertReviewItems(
+                    parsed.notifReviewItems.orEmpty().map { row ->
+                        val anchorGone = row.expenseId != null &&
+                            row.expenseId !in restoredExpIds
+                        row.copy(
+                            expenseId = row.expenseId
+                                ?.takeIf { it in restoredExpIds },
+                            status = if (anchorGone) {
+                                com.spentia.app.data.local.entity
+                                    .NotifReviewItemEntity.PENDING
+                            } else row.status,
+                            decidedAt = if (anchorGone) null else row.decidedAt
+                        )
+                    }
+                )
                 // §4.5.1 mode metadata: applied through the seam AFTER
                 // the tables land — v1–v7 files carry no key and mean
-                // no consent recorded (review mode default).
+                // no consent recorded (review mode default). The era
+                // fact is sticky: a file can only ADD it, never erase
+                // the history of this device.
                 gmailNotifConsentRestorer(parsed.gmailNotifAutoCapture)
+                gmailApiEraRestorer(parsed.gmailApiEra)
                 // Event identity survives the restore so a replayed
                 // notification of an already-captured transaction stays a
                 // replay. Only the expenseId correlation is dropped: ids

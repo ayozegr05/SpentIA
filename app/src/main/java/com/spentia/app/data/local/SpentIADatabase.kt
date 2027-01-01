@@ -26,6 +26,7 @@ import com.spentia.app.data.local.entity.InstallmentEntity
 import com.spentia.app.data.local.entity.MerchantAliasEntity
 import com.spentia.app.data.local.entity.MailIdentityEntity
 import com.spentia.app.data.local.entity.MailPlanProposalEntity
+import com.spentia.app.data.local.entity.NotifReviewItemEntity
 import com.spentia.app.data.local.entity.MerchantRuleEntity
 import com.spentia.app.data.local.entity.ReconLinkEntity
 import com.spentia.app.data.local.entity.ReconVetoEntity
@@ -43,7 +44,8 @@ import kotlinx.coroutines.launch
         FxRateEntity::class, ReconLinkEntity::class, ReconVetoEntity::class,
         DedupLinkEntity::class, DedupVetoEntity::class,
         MerchantAliasEntity::class,
-        MailIdentityEntity::class, MailPlanProposalEntity::class
+        MailIdentityEntity::class, MailPlanProposalEntity::class,
+        NotifReviewItemEntity::class
     ],
     version = 29,
     exportSchema = false
@@ -541,6 +543,24 @@ abstract class SpentIADatabase : RoomDatabase() {
                     "CREATE UNIQUE INDEX IF NOT EXISTS " +
                         "index_mail_plan_proposals_messageKey " +
                         "ON mail_plan_proposals (messageKey)"
+                )
+                // §4.5.1 audit: durable review inbox of transition-mode
+                // Gmail notifications — capture_events pruning can
+                // never lose a payment still pending review.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS notif_review_items (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "sbnKey TEXT, postTime INTEGER NOT NULL, " +
+                        "contentHash INTEGER NOT NULL, amountCents INTEGER, " +
+                        "currency TEXT, merchant TEXT, rawText TEXT, " +
+                        "overlapCount INTEGER NOT NULL, status TEXT NOT NULL, " +
+                        "expenseId INTEGER, createdAt INTEGER NOT NULL, " +
+                        "decidedAt INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_notif_review_items_sbnKey_contentHash " +
+                        "ON notif_review_items (sbnKey, contentHash)"
                 )
             }
         }

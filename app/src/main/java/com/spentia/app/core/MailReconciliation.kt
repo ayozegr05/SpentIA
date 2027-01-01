@@ -156,6 +156,16 @@ object MailReconciliation {
                 ?: return@withTransaction OpResult.Rejected("unknown_mail")
             val snap = snapshotOf(identity)
                 ?: return@withTransaction OpResult.Rejected("no_snapshot")
+            // §4.2: an UPCOMING reminder is evidence of a plan, never
+            // of a charge — it can anchor as review evidence but it
+            // must NEVER materialise into a performed expense.
+            if (snap.kind == com.spentia.app.data.gmail
+                    .PaypalMailParser.MailKind.UPCOMING
+            ) {
+                return@withTransaction OpResult.Rejected(
+                    "upcoming_not_chargeable"
+                )
+            }
             if (identity.status == MailIdentityEntity.ATTACHED &&
                 identity.expenseId != null
             ) {
@@ -241,7 +251,27 @@ object MailReconciliation {
             }
             // Detach from a previous anchor first (same rules as
             // separate, but no veto): the mail moves its anchor.
-            identity.expenseId?.let { detachFromExpense(db, it, messageKey) }
+            // Audit finding: when the previous anchor is the mail's
+            // OWN materialisation, detaching would leave a duplicate
+            // orphan movement of the same payment — the materialised
+            // expense is absorbed in this same transaction when it is
+            // safe (no user edits, no links of any kind), and the
+            // operation refuses with an explicit conflict when it is
+            // not, changing nothing at all.
+            identity.expenseId?.let { prevId ->
+                val prev = db.expenseDao().getById(prevId)
+                if (prev != null && prev.externalId == messageKey &&
+                    prevId != expenseId
+                ) {
+                    if (!absorbMaterialized(db, prev)) {
+                        return@withTransaction OpResult.Rejected(
+                            "materialized_conflict"
+                        )
+                    }
+                } else {
+                    detachFromExpense(db, prevId, messageKey)
+                }
+            }
             val updated = expense.copy(
                 seenSources = PaymentCapture.appendSource(
                     expense, PaymentCapture.GMAIL_PKG
@@ -281,7 +311,21 @@ object MailReconciliation {
             val wasAnchor = identity.expenseId == expenseId
             if (alreadyVetoed && !wasAnchor) return@withTransaction OpResult.Done
             vetoes += expenseId
-            if (wasAnchor) detachFromExpense(db, expenseId, messageKey)
+            if (wasAnchor) {
+                val anchored = db.expenseDao().getById(expenseId)
+                if (anchored != null && anchored.externalId == messageKey) {
+                    // Vetoing the pair with the mail's OWN
+                    // materialisation repudiates the materialisation
+                    // itself — absorb it or refuse in conflict.
+                    if (!absorbMaterialized(db, anchored)) {
+                        return@withTransaction OpResult.Rejected(
+                            "materialized_conflict"
+                        )
+                    }
+                } else {
+                    detachFromExpense(db, expenseId, messageKey)
+                }
+            }
             db.mailDao().updateIdentity(
                 identity.copy(
                     expenseId = if (wasAnchor) null else identity.expenseId,
@@ -294,6 +338,55 @@ object MailReconciliation {
             )
             OpResult.Done
         }
+    }
+
+    /**
+     * Absorbs a mail's own materialised expense as part of an explicit
+     * re-anchor/veto transition (audit): the row existed solely as the
+     * mail's movement, so once the mail anchors elsewhere — or the
+     * pair is vetoed — keeping it would duplicate the payment.
+     *
+     * Returns false (explicit conflict, caller changes nothing) when
+     * ANY user data would be lost: manual edits, trip assignment,
+     * installment linkage in either direction, holds, recon or dedup
+     * links/vetoes, or another mail still anchored to it. When clean,
+     * the absorption deletes the expense inside the caller's
+     * transaction and unlinks its capture-event correlations (event
+     * rows are prunable metadata; their identity role is unaffected).
+     */
+    private suspend fun absorbMaterialized(
+        db: SpentIADatabase,
+        expense: ExpenseEntity
+    ): Boolean {
+        val dirty = expense.userEdited ||
+            expense.tripId != null ||
+            expense.installmentPlanId != null ||
+            expense.chargeState != null ||
+            expense.note != null ||
+            db.reconDao().linkForExpense(expense.id) != null ||
+            db.reconDao().vetoesForExpense(expense.id).isNotEmpty() ||
+            db.dedupDao().linksForCanonical(expense.id).isNotEmpty() ||
+            db.dedupDao().linkForAbsorbed(expense.id) != null ||
+            db.dedupDao().allVetoes().any {
+                it.expenseIdA == expense.id || it.expenseIdB == expense.id
+            } ||
+            db.installmentDao().rowsPaidBy(expense.id).isNotEmpty() ||
+            db.installmentDao().getByPlan(expense.id).isNotEmpty() ||
+            db.mailDao().identitiesForExpense(expense.id).any {
+                it.messageKey != expense.externalId &&
+                    it.status == MailIdentityEntity.ATTACHED
+            } ||
+            db.mailDao().allReviewItems().any {
+                it.expenseId == expense.id &&
+                    it.status != com.spentia.app.data.local.entity
+                        .NotifReviewItemEntity.PENDING
+            }
+        if (dirty) return false
+        db.captureEventDao().eventsForExpense(expense.id).forEach {
+            db.captureEventDao().repointTo(it.id, null)
+        }
+        db.expenseDao().deleteById(expense.id)
+        return true
     }
 
     /** Removes the gmail provenance token from an expense when no

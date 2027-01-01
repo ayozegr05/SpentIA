@@ -218,6 +218,24 @@ class GmailConnectionTest {
         }
 
     @Test
+    fun `connect mints the durable api era flag and disconnect keeps it`() =
+        kotlinx.coroutines.runBlocking {
+            assertFalse(
+                prefs().getBoolean(GmailConnectionManager.KEY_API_ERA, false)
+            )
+            connect()
+            assertTrue(
+                prefs().getBoolean(GmailConnectionManager.KEY_API_ERA, false)
+            )
+            manager.disconnect(activity)
+            // The era fact is history — disconnect NEVER erases it:
+            // transition review must survive even with zero mail rows.
+            assertTrue(
+                prefs().getBoolean(GmailConnectionManager.KEY_API_ERA, false)
+            )
+        }
+
+    @Test
     fun `cancelled consent keeps disconnected without persisting`() =
         kotlinx.coroutines.runBlocking {
             gateway.authorizeResult =

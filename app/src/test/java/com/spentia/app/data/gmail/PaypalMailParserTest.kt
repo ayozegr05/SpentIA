@@ -174,7 +174,9 @@ class PaypalMailParserTest {
         assertEquals(11588L, PaypalMailParser.parseAmountToCents("115.88"))
         assertEquals(123456L, PaypalMailParser.parseAmountToCents("1.234,56"))
         assertEquals(123456L, PaypalMailParser.parseAmountToCents("1,234.56"))
-        assertNull(PaypalMailParser.parseAmountToCents("115"))
+        // MON-01 semantics: a bare integer is valid whole units (same
+        // as the notification pipeline); malformed tokens are unknown.
+        assertEquals(11500L, PaypalMailParser.parseAmountToCents("115"))
         assertNull(PaypalMailParser.parseAmountToCents("abc"))
     }
 

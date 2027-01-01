@@ -369,6 +369,7 @@ class GmailConnectionManager @Inject constructor(
             .putString(KEY_ACCOUNT, email)
             .putString(KEY_SESSION_ID, newSessionId())
             .putBoolean(KEY_CONNECTED, true)
+            .putBoolean(KEY_API_ERA, true)
             .remove(KEY_LAST_ERROR)
             .apply()
         _state.value =
@@ -703,6 +704,11 @@ class GmailConnectionManager @Inject constructor(
         private const val KEY_REVOCATION_PENDING = "revocation_pending"
         private const val KEY_HISTORY_CURSOR = "history_cursor"
         private const val KEY_NOTIF_RESUME = "notif_resume" // §4.5.1, reserved
+        /** §4.5.1 audit: durable proof the API channel was once
+         *  active — minted at connect, NEVER cleared by disconnect,
+         *  so the mandatory transition review survives even when no
+         *  mail was ever processed (empty mail_identities). */
+        const val KEY_API_ERA = "api_era"
 
         /** Request-code band reserved for Gmail consent launches. */
         private const val CONSENT_REQUEST_BASE = 0x5000

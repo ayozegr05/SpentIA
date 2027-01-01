@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Update
 import com.spentia.app.data.local.entity.MailIdentityEntity
 import com.spentia.app.data.local.entity.MailPlanProposalEntity
+import com.spentia.app.data.local.entity.NotifReviewItemEntity
 
 /** GMAIL-01c: durable mail identities and plan proposals (§4.1/§4.2.1). */
 @Dao
@@ -72,6 +73,28 @@ interface MailDao {
             "AND status IN ('CONFIRMED', 'ANCHORED')"
     )
     suspend fun proposalsAnchoredOn(planId: Long): List<MailPlanProposalEntity>
+
+    // ---------- notif_review_items (§4.5.1 transition inbox) ----------
+
+    /** Idempotent insert: UNIQUE(sbnKey, contentHash) — a republication
+     *  of the same notification never duplicates the review item. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertReviewItem(item: NotifReviewItemEntity): Long
+
+    @Query("SELECT * FROM notif_review_items WHERE id = :id")
+    suspend fun reviewItemById(id: Long): NotifReviewItemEntity?
+
+    @Query("SELECT * FROM notif_review_items")
+    suspend fun allReviewItems(): List<NotifReviewItemEntity>
+
+    @Update
+    suspend fun updateReviewItem(item: NotifReviewItemEntity)
+
+    @Query("DELETE FROM notif_review_items")
+    suspend fun deleteAllReviewItems()
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertReviewItems(rows: List<NotifReviewItemEntity>)
 
     // ---------- backup v8 ----------
 

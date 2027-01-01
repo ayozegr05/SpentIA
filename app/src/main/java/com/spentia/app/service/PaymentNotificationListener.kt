@@ -45,6 +45,9 @@ class PaymentNotificationListener : NotificationListenerService() {
         PaymentCapture.gmailAutoCaptureConsentedProbe = {
             com.spentia.app.data.gmail.GmailNotifConsent.isConsented(applicationContext)
         }
+        PaymentCapture.gmailApiEraProbe = {
+            com.spentia.app.data.gmail.GmailEra.wasEverConnected(applicationContext)
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
