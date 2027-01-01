@@ -289,6 +289,10 @@ class GmailSync(
 
     private suspend fun tokenResult(): GmailTokenResult = try {
         connection.accessToken(account, session)
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        // Never swallowed: the worker's cancellation must propagate so
+        // the run actually stops instead of retrying a dead coroutine.
+        throw ce
     } catch (e: Exception) {
         GmailTokenResult.Failure(GmailAuthFailure.TRANSIENT)
     }

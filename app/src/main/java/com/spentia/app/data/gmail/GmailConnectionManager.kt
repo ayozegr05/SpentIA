@@ -86,6 +86,21 @@ class GmailConnectionManager @Inject constructor(
      *  loses an incomplete flow, never grants anything. */
     private var pendingAccount: String? = null
 
+    /** Session id captured when the pending consent was launched. A
+     *  late consent response is only honoured while the session is
+     *  unchanged — a disconnect or a newer connection in between must
+     *  never be overwritten by a stale answer. */
+    private var pendingBaseline: String? = null
+
+    /** Drops any pending interactive consent — called whenever the
+     *  session is disconnected, revoked or replaced, so a late
+     *  response cannot resurrect or overwrite it. Caller holds the
+     *  session lock. */
+    private fun dropPendingConsentLocked() {
+        pendingAccount = null
+        pendingBaseline = null
+    }
+
     // ---------- Connect ----------
 
     /**
@@ -125,8 +140,19 @@ class GmailConnectionManager @Inject constructor(
         // an in-flight revokeAccess — otherwise a stale revoke could
         // land AFTER the new grant and silently kill it.
         return GmailSessionLock.mutex.withLock {
+            // Re-validated INSIDE the lock: the picker step is slow and
+            // interactive — a revocation retry may have failed while we
+            // waited, and its retained identity must never be
+            // overwritten by this connect.
+            if (prefs.getBoolean(KEY_REVOCATION_PENDING, false)) {
+                return@withLock GmailConnectStep.Done(
+                    GmailConnectResult.Failed("revocation_pending")
+                )
+            }
             val result = try {
                 gateway.authorize(activity, email)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 // Classify through the same §5.2 taxonomy the token path
                 // uses — an ApiException from Play Services is NOT a
@@ -140,6 +166,7 @@ class GmailConnectionManager @Inject constructor(
             when (result) {
                 is GmailAuthorizeResult.NeedsConsent -> {
                     pendingAccount = email
+                    pendingBaseline = session
                     GmailConnectStep.LaunchConsent(result.intentSender)
                 }
                 else -> GmailConnectStep.Done(
@@ -151,17 +178,24 @@ class GmailConnectionManager @Inject constructor(
 
     /** Handles the consent PendingIntent's result using the account
      *  captured before it was launched. consentResult() finalizes the
-     *  grant — same lock discipline as authorize(). */
+     *  grant — same lock discipline as authorize(). A late answer is
+     *  discarded when the pending consent was dropped (disconnect) or
+     *  the session moved on since it was launched — it must never
+     *  reconnect an account nor overwrite a newer session. */
     suspend fun onConsentResult(activity: Activity, data: Intent?) =
         GmailSessionLock.mutex.withLock {
             val email = pendingAccount
+            val baseline = pendingBaseline
             pendingAccount = null
-            if (email == null) {
+            pendingBaseline = null
+            if (email == null || session != baseline) {
                 _state.value = loadState()
                 return@withLock
             }
             val result = try {
                 gateway.consentResult(activity, data)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 GmailAuthorizeResult.Failed(
                     failureCode(gateway.classifyFailure(e))
@@ -287,9 +321,23 @@ class GmailConnectionManager @Inject constructor(
             // revoke that lands AFTER a newer grant would silently kill
             // it — Google revokes by (account, scopes), not by grant —
             // so serialization is the only deterministic guarantee.
-            val remoteOk = runCatching {
+            //
+            // Cancellation is NEVER swallowed: it propagates after the
+            // local mutation. A cancelled revoke has an UNKNOWN outcome
+            // — the grant may be dead or alive server-side — so it is
+            // treated exactly like a failed one: the identity is
+            // retained and `revocation_pending` set (a later retry of
+            // an already-dead grant is harmless).
+            var cancel: kotlinx.coroutines.CancellationException? = null
+            val remoteOk = try {
                 gateway.revokeAccess(activity, acc)
-            }.isSuccess
+                true
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancel = ce
+                false
+            } catch (e: Exception) {
+                false
+            }
             // Session ownership is checked by the captured (account,
             // session) pair — never by email alone: disconnect →
             // reconnect of the SAME account mints a new session_id, so
@@ -332,9 +380,14 @@ class GmailConnectionManager @Inject constructor(
                 edit.remove(KEY_REVOCATION_PENDING)
             }
             edit.apply()
+            // Any interactive consent still in flight belonged to the
+            // session being torn down — its late answer must never
+            // resurrect or replace what comes after.
+            dropPendingConsentLocked()
             _state.value = GmailConnectionState(
                 GmailStatus.DISCONNECTED, revocationPending = !remoteOk
             )
+            cancel?.let { throw it }
             if (remoteOk) {
                 GmailDisconnectOutcome.DONE
             } else {
@@ -387,6 +440,10 @@ class GmailConnectionManager @Inject constructor(
         val ownerSession = forSession ?: session
         val r = try {
             gateway.authorize(context, acc)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            // Cancellation is not an auth failure — it must propagate
+            // so the worker/connect coroutine actually stops.
+            throw ce
         } catch (e: Exception) {
             val kind = gateway.classifyFailure(e)
             reflectFor(acc, ownerSession, kind)

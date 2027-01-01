@@ -56,12 +56,16 @@ class GmailSyncTest {
         var invalidateCalls = 0
         var onAuthorize: (suspend (String) -> Unit)? = null
         var onRevoke: (suspend (String) -> Unit)? = null
+        var onPickAccount: (suspend () -> Unit)? = null
+        var revokeError: Exception? = null
         /** Strict call order across authorize/revokeAccess — lets tests
          *  assert grant operations are serialized. */
         val callsLog = mutableListOf<String>()
 
-        override suspend fun pickAccount(activity: Activity): String? =
-            "user@example.com"
+        override suspend fun pickAccount(activity: Activity): String? {
+            onPickAccount?.invoke()
+            return "user@example.com"
+        }
 
         override suspend fun authorize(
             context: Context,
@@ -82,6 +86,7 @@ class GmailSyncTest {
         override suspend fun revokeAccess(activity: Activity, account: String) {
             callsLog += "revoke"
             onRevoke?.invoke(account)
+            revokeError?.let { throw it }
         }
 
         override suspend fun invalidateToken(context: Context, token: String) {
@@ -725,6 +730,128 @@ class GmailSyncTest {
             )
             assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
             assertNotEquals(sess1, manager.session)
+        }
+
+    @Test
+    fun `late consent result after disconnect does not reconnect`() =
+        runBlocking {
+            connect()
+            // A re-auth consent is pending (baseline = live session).
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            assertTrue(
+                manager.startConnect(activity) is GmailConnectStep.LaunchConsent
+            )
+            // The user disconnects before the consent answer arrives.
+            manager.disconnect(activity)
+
+            // Late positive answer — must be discarded, not persisted.
+            manager.onConsentResult(activity, android.content.Intent())
+
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertNull(manager.session)
+            assertTrue(!manager.connected)
+            assertNull(manager.account)
+        }
+
+    @Test
+    fun `late consent result after session replacement does not overwrite`() =
+        runBlocking {
+            connect()
+            gateway.authorizeResult = GmailAuthorizeResult.NeedsConsent(null)
+            assertTrue(
+                manager.startConnect(activity) is GmailConnectStep.LaunchConsent
+            )
+            // The session is replaced while the consent UI is in flight
+            // (a newer connection of the same account).
+            context.getSharedPreferences("gmail_connection", Context.MODE_PRIVATE)
+                .edit().putString("session_id", "sessX").apply()
+            val scheduledBefore = scheduler.scheduled
+
+            manager.onConsentResult(activity, android.content.Intent())
+
+            // Discarded: the replacing session is never overwritten —
+            // no new session minted, no extra schedule, account intact.
+            assertEquals("sessX", manager.session)
+            assertEquals(scheduledBefore, scheduler.scheduled)
+            assertEquals(account, manager.account)
+        }
+
+    @Test
+    fun `revocation pending set during picker blocks the connect`() =
+        runBlocking {
+            connect()
+            val authBefore = gateway.authorizeCalls
+            gateway.onPickAccount = {
+                // While the picker is interactive, a disconnect runs
+                // and its remote revoke FAILS — revocation_pending is
+                // now set with the identity retained. The connect must
+                // not steamroll it once it finally gets the lock.
+                gateway.revokeError = IOException("net")
+                manager.disconnect(activity)
+            }
+
+            val step = manager.startConnect(activity)
+
+            assertEquals(
+                GmailConnectStep.Done(
+                    GmailConnectResult.Failed("revocation_pending")
+                ), step
+            )
+            // authorize never ran, no session minted, pending intact.
+            assertEquals(authBefore, gateway.authorizeCalls)
+            assertNull(manager.session)
+            assertTrue(
+                context.getSharedPreferences(
+                    "gmail_connection", Context.MODE_PRIVATE
+                ).getBoolean("revocation_pending", false)
+            )
+            assertTrue(manager.state.value.revocationPending)
+        }
+
+    @Test
+    fun `cancellation during revokeAccess propagates and leaves pending state`() =
+        runBlocking {
+            connect()
+            gateway.revokeError = kotlinx.coroutines.CancellationException("test")
+
+            var thrown = false
+            try {
+                manager.disconnect(activity)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                thrown = true
+            }
+
+            assertTrue(thrown) // never swallowed as a plain failure
+            // Unknown revoke outcome → safest state: identity retained,
+            // pending set, local session cleared.
+            assertNull(manager.session)
+            assertTrue(!manager.connected)
+            assertEquals(account, manager.account)
+            assertTrue(manager.state.value.revocationPending)
+        }
+
+    @Test
+    fun `cancellation during token fetch propagates out of the sync run`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.historyPages += historyPage(added("m1"))
+            gateway.authorizeError =
+                kotlinx.coroutines.CancellationException("test")
+
+            var thrown = false
+            try {
+                sync().run()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                thrown = true
+            }
+
+            assertTrue(thrown) // never degraded to a Retry loop
+            // No mis-reflection: the connection was never touched.
+            assertTrue(manager.connected)
+            assertEquals(GmailStatus.CONNECTED, manager.state.value.status)
+            assertTrue(events().isEmpty())
         }
 
     @Test
