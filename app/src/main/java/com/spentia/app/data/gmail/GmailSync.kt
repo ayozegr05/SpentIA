@@ -7,6 +7,8 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * GMAIL-01b: incremental Gmail sync engine in OBSERVATION MODE.
@@ -94,9 +96,22 @@ class GmailSync(
         } catch (e: AuthExit) {
             // REST-level failures (e.g. persistent 401 after renewal)
             // never reached ensureToken — move the connection state
-            // here (§5.2: revoked → disconnected, zero retries).
-            connection.reflectAuthFailure(e.kind)
+            // here (§5.2: revoked → disconnected, zero retries). The
+            // manager only honours it while THIS run's account still
+            // owns the session — a replaced session is never touched.
+            connection.reflectAuthFailure(e.kind, account)
             Outcome.AuthFailed(e.kind)
+        }
+    }
+
+    /** Ownership check paired with a durable write under the session
+     *  lock: between an in-flight HTTP response and the write, a
+     *  disconnect or account switch may have landed — the write only
+     *  happens if this run still owns the connection. */
+    private suspend fun owned(block: suspend () -> Unit) {
+        GmailSessionLock.mutex.withLock {
+            ensureStillConnected()
+            block()
         }
     }
 
@@ -123,9 +138,10 @@ class GmailSync(
             store.setBootstrapPage(accountKey, pageToken)
         } while (pageToken != null && ++pages < MAX_PAGES_PER_RUN)
         if (pageToken == null) {
-            ensureStillConnected()
-            store.clearBootstrap(accountKey)
-            store.setCursor(accountKey, h0)
+            owned {
+                store.clearBootstrap(accountKey)
+                store.setCursor(accountKey, h0)
+            }
             Log.i(TAG, "bootstrap done account=$accountKey cursor=H0")
         }
     }
@@ -174,8 +190,7 @@ class GmailSync(
 
         // Conservative cursor: only after durable processing, and only
         // if this run still owns the connection (§5.1.5 + race guard).
-        ensureStillConnected()
-        store.setCursor(accountKey, newCursor)
+        owned { store.setCursor(accountKey, newCursor) }
     }
 
     // ---------- Per-message observation ----------
@@ -219,10 +234,15 @@ class GmailSync(
         observed: Boolean,
         reason: String
     ) {
-        when (capture.record(accountKey, messageId, postTime, observed, reason)) {
-            GmailCapture.Result.Replayed -> replayed++
-            else -> processed++
+        var replay = false
+        // Session-lock: a disconnect/switch landing during the in-flight
+        // fetch must not let this stale run write afterwards.
+        owned {
+            replay = capture.record(
+                accountKey, messageId, postTime, observed, reason
+            ) == GmailCapture.Result.Replayed
         }
+        if (replay) replayed++ else processed++
         // §5.2 logging: outcome + opaque id only — never content.
         Log.d(TAG, "event ${if (observed) "observed" else "discarded"} " +
                 "account=$accountKey msg=$messageId reason=$reason")
@@ -238,9 +258,13 @@ class GmailSync(
 
     /** Fresh access token via Play Services (renews transparently).
      *  State transitions for revoked/needs-consent already happened
-     *  inside `accessToken()`. */
-    private suspend fun token(): String =
-        when (val r = tokenResult()) {
+     *  inside `accessToken()` — scoped to this run's account. */
+    private suspend fun token(): String {
+        // Cheap pre-check before touching Play Services: a stale run
+        // must not even authorize for — let alone mark — a session
+        // that replaced it.
+        ensureStillConnected()
+        return when (val r = tokenResult()) {
             is GmailTokenResult.Ok -> r.token
             is GmailTokenResult.Failure -> when (r.kind) {
                 GmailAuthFailure.TRANSIENT,
@@ -250,9 +274,10 @@ class GmailSync(
                 GmailAuthFailure.UNKNOWN -> throw AuthExit(r.kind)
             }
         }
+    }
 
     private suspend fun tokenResult(): GmailTokenResult = try {
-        connection.accessToken()
+        connection.accessToken(account)
     } catch (e: Exception) {
         GmailTokenResult.Failure(GmailAuthFailure.TRANSIENT)
     }
@@ -296,18 +321,35 @@ class GmailSync(
     }
 }
 
+/**
+ * Process-wide session lock: pairs an ownership check with its durable
+ * write so a disconnect or account switch can never interleave between
+ * them. Lock order is always `GmailSessionLock` → `captureMutex`;
+ * the connection manager takes it for local disconnect/revoke/auth
+ * mutations, the sync engine around every record and cursor write.
+ */
+internal object GmailSessionLock {
+    val mutex = Mutex()
+}
+
 /** What the sync engine needs from the connection owner — implemented
  *  by [GmailConnectionManager], trivially fakeable in tests. */
 interface GmailConnectionSource {
     val account: String?
     val connected: Boolean
-    suspend fun accessToken(): GmailTokenResult
+
+    /** Token for the session owned by [forAccount]. Implementations
+     *  must refuse state moves when the stored account no longer
+     *  matches — a stale run can never mark AUTH_REQUIRED or revoked
+     *  for a session that replaced it. */
+    suspend fun accessToken(forAccount: String): GmailTokenResult
     suspend fun invalidateToken(token: String)
 
     /** Reflects a terminal auth failure detected by the REST layer
      *  (persistent 401 → REVOKED, consent required → NEEDS_INTERACTION)
-     *  into the durable connection state. Idempotent. */
-    fun reflectAuthFailure(kind: GmailAuthFailure)
+     *  into the durable connection state — only while [forAccount]
+     *  still owns the session. Idempotent. */
+    suspend fun reflectAuthFailure(kind: GmailAuthFailure, forAccount: String)
 }
 
 /**

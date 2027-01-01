@@ -52,6 +52,7 @@ class GmailSyncTest {
         var authorizeError: Exception? = null
         var authorizeCalls = 0
         var invalidateCalls = 0
+        var onAuthorize: (suspend (String) -> Unit)? = null
 
         override suspend fun pickAccount(activity: Activity): String? =
             "user@example.com"
@@ -61,6 +62,7 @@ class GmailSyncTest {
             account: String
         ): GmailAuthorizeResult {
             authorizeCalls++
+            onAuthorize?.invoke(account)
             return authorizeError?.let { throw it } ?: authorizeResult
         }
 
@@ -104,6 +106,7 @@ class GmailSyncTest {
         val failGet = mutableMapOf<String, GmailApiException>()
         var failGetOnce: GmailApiException? = null
         var onGet: (suspend (String) -> Unit)? = null
+        var onListHistory: (suspend () -> Unit)? = null
 
         private fun <T> failWith(e: GmailApiException?): T? =
             if (e != null) throw e else null
@@ -130,6 +133,7 @@ class GmailSyncTest {
             pageToken: String?
         ): GmailHistoryPage {
             listHistoryCalls++
+            onListHistory?.invoke()
             failWith<GmailHistoryPage>(failHistory)
             return historyPages.removeFirst()
         }
@@ -485,7 +489,8 @@ class GmailSyncTest {
             api.historyPages += historyPage(added("m1"), added("m2"))
             api.onGet = { id ->
                 if (id == "m1") {
-                    // Disconnect lands while the run is in flight.
+                    // Disconnect lands while the fetch is in flight —
+                    // the pending record for m1 must NOT be written.
                     manager.disconnect(activity)
                 }
             }
@@ -493,10 +498,113 @@ class GmailSyncTest {
             val r = sync().run()
 
             assertEquals(GmailSync.Outcome.Aborted, r)
-            // The in-flight run could not advance the old account's
-            // cursor; already-recorded events stay (metadata history).
             assertNull(store.cursor(accKey))
+            assertTrue(events().isEmpty()) // no post-disconnect write
+        }
+
+    @Test
+    fun `disconnect during in-flight fetch blocks the pending write`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.msgs["m2"] = mail("m2")
+            // First message processed normally; the disconnect lands
+            // INSIDE m2's HTTP window — its record must be refused.
+            api.historyPages += historyPage(added("m1"), added("m2"))
+            api.onGet = { id ->
+                if (id == "m2") manager.disconnect(activity)
+            }
+
+            val r = sync().run()
+
+            assertEquals(GmailSync.Outcome.Aborted, r)
             assertEquals(setOf("$accKey:m1"), eventKeys())
+        }
+
+    @Test
+    fun `account switch during in-flight list aborts cleanly`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.historyPages += historyPage(added("m1"), historyId = "1500")
+            api.onListHistory = {
+                // Session B replaces A while the list call is in flight.
+                context.getSharedPreferences(
+                    "gmail_connection", Context.MODE_PRIVATE
+                ).edit()
+                    .putString("account", "other@example.com")
+                    .putBoolean("connected", true)
+                    .apply()
+            }
+
+            val r = sync().run()
+
+            assertEquals(GmailSync.Outcome.Aborted, r)
+            // A's cursor untouched, no events written for the stale run.
+            assertEquals("1000", store.cursor(accKey))
+            assertTrue(events().isEmpty())
+        }
+
+    @Test
+    fun `stale session cannot revoke or mark a replaced session`() =
+        runBlocking {
+            connect()
+            // Session B is now the owner.
+            context.getSharedPreferences("gmail_connection", Context.MODE_PRIVATE)
+                .edit()
+                .putString("account", "other@example.com")
+                .putBoolean("connected", true)
+                .apply()
+            val authCalls = gateway.authorizeCalls
+            val cancels = scheduler.cancelled
+
+            // A dead run reporting REVOKED for A must not touch B:
+            // no revoke, no AUTH_REQUIRED, no cancel of B's work.
+            manager.reflectAuthFailure(GmailAuthFailure.REVOKED, account)
+            manager.reflectAuthFailure(
+                GmailAuthFailure.NEEDS_INTERACTION, account
+            )
+            // A freshly rebuilt manager reads B's session intact.
+            val fresh = GmailConnectionManager(context, gateway, scheduler)
+            assertEquals(GmailStatus.CONNECTED, fresh.state.value.status)
+            assertEquals("other@example.com", fresh.state.value.account)
+            assertTrue(manager.connected)
+            assertEquals(cancels, scheduler.cancelled)
+
+            // Nor may it even authorize: accessToken is scoped.
+            val r = manager.accessToken(account)
+            assertTrue(r is GmailTokenResult.Failure)
+            assertEquals(authCalls, gateway.authorizeCalls)
+            assertTrue(manager.connected)
+        }
+
+    @Test
+    fun `disconnect during authorize cannot resurrect the session`() =
+        runBlocking {
+            connect()
+            store.setCursor(accKey, "1000")
+            api.msgs["m1"] = mail("m1")
+            api.historyPages += historyPage(added("m1"))
+            gateway.authorizeError = ApiException(
+                Status(CommonStatusCodes.SIGN_IN_REQUIRED)
+            )
+            gateway.onAuthorize = {
+                // Disconnect lands while the token call is in flight;
+                // the failure must not resurrect A as AUTH_REQUIRED.
+                manager.disconnect(activity)
+            }
+
+            val r = sync().run()
+
+            assertEquals(
+                GmailSync.Outcome.AuthFailed(
+                    GmailAuthFailure.NEEDS_INTERACTION
+                ), r
+            )
+            assertEquals(GmailStatus.DISCONNECTED, manager.state.value.status)
+            assertNull(manager.state.value.account)
         }
 
     @Test
