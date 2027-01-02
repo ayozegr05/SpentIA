@@ -304,6 +304,20 @@ object MailReconciliation {
             ) {
                 return@withTransaction OpResult.Done
             }
+            // The financial class is part of the association's
+            // identity: a REFUND mail must never anchor an EXPENSE
+            // movement (or vice versa), and a mail without a valid
+            // persisted class has no reliable evidence to attach.
+            // Checked BEFORE any write — a mismatch changes nothing.
+            val attachClass = snapshotOf(identity)?.movementClass
+            if (attachClass == null ||
+                attachClass !in VALID_MOVEMENT_TYPES ||
+                attachClass != expense.type
+            ) {
+                return@withTransaction OpResult.Rejected(
+                    "movement_class_mismatch"
+                )
+            }
             // Detach from a previous anchor first (same rules as
             // separate, but no veto): the mail moves its anchor.
             // Audit finding: when the previous anchor is the mail's
@@ -814,20 +828,33 @@ object MailReconciliation {
                 val currency = snap.currency ?: return@forEach
                 val whenMs = snap.internalDate ?: return@forEach
                 val vetoes = vetoedIds(identity)
+                val mailClass = snap.movementClass
                 val candidates = expenses.filter { e ->
                     e.id !in vetoes &&
                         e.amountCents == cents &&
                         e.currency == currency &&
-                        e.type == ExpenseType.EXPENSE &&
-                        // Materialised gmail movements are never
-                        // attachment candidates (they ARE a mail's own
-                        // movement); CSV rows carry tx externalIds and
-                        // stay eligible — recon and mail identities
-                        // coexist on the same expense (design 4.1).
-                        e.externalId?.startsWith("gmail:") != true &&
-                        abs(e.timestamp - whenMs) <= SUGGEST_WINDOW_MS &&
-                        PaymentCapture.GMAIL_PKG !in
-                            PaymentCapture.seenSourcesOf(e)
+                        // The financial class is identity, not a
+                        // detail: a REFUND mail can only ever belong
+                        // to a REFUND movement, an EXPENSE mail to an
+                        // EXPENSE one. Mails without a valid persisted
+                        // class propose nothing — there is no reliable
+                        // evidence to compare.
+                        mailClass != null &&
+                        mailClass in VALID_MOVEMENT_TYPES &&
+                        e.type == mailClass &&
+                        // A mail's OWN materialised movement is never
+                        // its own candidate (a detach+resuggest loop
+                        // is impossible anyway, but the guard is
+                        // free). Any OTHER expense stays eligible even
+                        // when it already carries Gmail provenance or
+                        // was materialised from another mail: the
+                        // design's N-mails-one-payment case (plan mail
+                        // + charge mail + reminder) REQUIRES repeated
+                        // explicit attachment onto the same movement,
+                        // and the pair veto — not the channel — is the
+                        // only durable exclusion (design 4.1).
+                        e.externalId != identity.messageKey &&
+                        abs(e.timestamp - whenMs) <= SUGGEST_WINDOW_MS
                 }
                 candidates.forEach { e ->
                     val ref = hasCommonReference(snap.references, e)

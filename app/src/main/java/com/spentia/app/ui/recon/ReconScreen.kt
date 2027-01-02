@@ -50,10 +50,11 @@ import java.util.Locale
 @Composable
 fun ReconScreen(
     onBack: () -> Unit,
-    viewModel: ReconViewModel = hiltViewModel()
+    viewModel: ReconViewModel = hiltViewModel(),
+    gmailViewModel: GmailReviewViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    LaunchedEffect(Unit) { viewModel.refresh(); gmailViewModel.refresh() }
     // Keyed on the notice id: consecutive identical texts still
     // deliver — an equal string would never restart the effect and
     // the queue would stall on its head.
@@ -61,6 +62,12 @@ fun ReconScreen(
         viewModel.message?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
             viewModel.consumeMessage()
+        }
+    }
+    LaunchedEffect(gmailViewModel.messageId) {
+        gmailViewModel.message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            gmailViewModel.consumeMessage()
         }
     }
 
@@ -94,13 +101,19 @@ fun ReconScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
         ) {
-            if (viewModel.loading || viewModel.busy) {
+            if (viewModel.loading || viewModel.busy ||
+                gmailViewModel.loading || gmailViewModel.busy
+            ) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             LazyColumn(
                 Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item(key = "gmail-review") {
+                    GmailReviewBlock(gmailViewModel)
+                }
+
                 item { SectionHeader("Sugerencias") }
                 if (viewModel.suggestions.isEmpty()) {
                     item { EmptyText("No hay posibles duplicados pendientes") }
