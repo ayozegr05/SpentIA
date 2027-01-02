@@ -8,6 +8,7 @@ import androidx.room.Update
 import com.spentia.app.data.local.entity.MailIdentityEntity
 import com.spentia.app.data.local.entity.MailPlanProposalEntity
 import com.spentia.app.data.local.entity.NotifReviewItemEntity
+import kotlinx.coroutines.flow.Flow
 
 /** GMAIL-01c: durable mail identities and plan proposals (§4.1/§4.2.1). */
 @Dao
@@ -31,6 +32,12 @@ interface MailDao {
 
     @Query("SELECT * FROM mail_identities")
     suspend fun allIdentities(): List<MailIdentityEntity>
+
+    /** GMAIL-01d audit: invalidation-driven stream for the open
+     *  review surface — Room re-emits only when the table actually
+     *  changes, so worker writes arrive without polling. */
+    @Query("SELECT * FROM mail_identities")
+    fun observeIdentities(): Flow<List<MailIdentityEntity>>
 
     /** Rows currently anchoring an expense — the transition-mode
      *  overlap search reads these (§4.5.1). */
@@ -58,6 +65,9 @@ interface MailDao {
 
     @Query("SELECT * FROM mail_plan_proposals")
     suspend fun allProposals(): List<MailPlanProposalEntity>
+
+    @Query("SELECT * FROM mail_plan_proposals")
+    fun observeProposals(): Flow<List<MailPlanProposalEntity>>
 
     @Query(
         "SELECT * FROM mail_plan_proposals WHERE status IN " +
@@ -87,6 +97,9 @@ interface MailDao {
 
     @Query("SELECT * FROM notif_review_items")
     suspend fun allReviewItems(): List<NotifReviewItemEntity>
+
+    @Query("SELECT * FROM notif_review_items")
+    fun observeReviewItems(): Flow<List<NotifReviewItemEntity>>
 
     @Update
     suspend fun updateReviewItem(item: NotifReviewItemEntity)

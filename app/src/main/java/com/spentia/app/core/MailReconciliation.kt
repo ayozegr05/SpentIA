@@ -819,15 +819,19 @@ object MailReconciliation {
                         e.amountCents == cents &&
                         e.currency == currency &&
                         e.type == ExpenseType.EXPENSE &&
-                        // Materialised gmail movements are never
-                        // attachment candidates (they ARE a mail's own
-                        // movement); CSV rows carry tx externalIds and
-                        // stay eligible — recon and mail identities
-                        // coexist on the same expense (design 4.1).
-                        e.externalId?.startsWith("gmail:") != true &&
-                        abs(e.timestamp - whenMs) <= SUGGEST_WINDOW_MS &&
-                        PaymentCapture.GMAIL_PKG !in
-                            PaymentCapture.seenSourcesOf(e)
+                        // A mail's OWN materialised movement is never
+                        // its own candidate (a detach+resuggest loop
+                        // is impossible anyway, but the guard is
+                        // free). Any OTHER expense stays eligible even
+                        // when it already carries Gmail provenance or
+                        // was materialised from another mail: the
+                        // design's N-mails-one-payment case (plan mail
+                        // + charge mail + reminder) REQUIRES repeated
+                        // explicit attachment onto the same movement,
+                        // and the pair veto — not the channel — is the
+                        // only durable exclusion (design 4.1).
+                        e.externalId != identity.messageKey &&
+                        abs(e.timestamp - whenMs) <= SUGGEST_WINDOW_MS
                 }
                 candidates.forEach { e ->
                     val ref = hasCommonReference(snap.references, e)

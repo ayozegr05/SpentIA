@@ -17,6 +17,8 @@ import com.spentia.app.data.local.entity.MailIdentityEntity
 import com.spentia.app.data.local.entity.MailPlanProposalEntity
 import com.spentia.app.data.local.entity.NotifReviewItemEntity
 import java.util.Base64
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -492,6 +494,125 @@ class GmailReviewViewModelTest {
             assertFalse(vm.confirmSamePayment(row.item.id, target.id))
             assertNotEquals(firstId, vm.messageId)
             assertEquals(firstText, vm.message)
+        }
+
+    // ---------- audit round 1: multi-mail attachment onto one movement ----------
+
+    @Test
+    fun `two different mails can attach explicitly to the same movement`() =
+        runBlocking {
+            // M1 materialises into its own movement; M2 is later
+            // evidence of the SAME payment (same amount/date/
+            // reference). The movement already carries full Gmail
+            // provenance — the exclusion that hid it is gone.
+            capture.process(acct, fullMail("mm1", directPayment))
+            capture.process(acct, fullMail("mm2", directPayment))
+            settle()
+            assertTrue(vm.materializeMail(key("mm1")))
+            settle()
+            val movement = db.expenseDao().getAll().single()
+            assertTrue(movement.externalId?.startsWith("gmail:") == true)
+
+            // The materialised movement IS a candidate for the second
+            // mail — and the picker path offers it.
+            val sug = vm.attachCandidatesFor(key("mm2")).singleOrNull()
+                ?: vm.attachSuggestions.firstOrNull {
+                    it.messageKey == key("mm2") && it.expense.id == movement.id
+                }
+            assertTrue("materialised movement must be suggested", sug != null)
+
+            assertTrue(vm.attachMail(key("mm2"), movement.id))
+            settle()
+            // One single expense, both identities anchored to it.
+            assertEquals(1, db.expenseDao().getAll().size)
+            assertEquals(movement.id, db.mailDao().identityByKey(key("mm1"))?.expenseId)
+            assertEquals(movement.id, db.mailDao().identityByKey(key("mm2"))?.expenseId)
+            assertTrue(vm.mailItems.none { it.identity.messageKey == key("mm2") })
+        }
+
+    @Test
+    fun `pair veto still wins over the relaxed candidacy`() = runBlocking {
+        capture.process(acct, fullMail("mv1", directPayment))
+        capture.process(acct, fullMail("mv2", directPayment))
+        settle()
+        assertTrue(vm.materializeMail(key("mv1")))
+        settle()
+        val movement = db.expenseDao().getAll().single()
+        // Veto the pair — the suggestion disappears even though the
+        // movement is eligible in principle.
+        assertTrue(vm.separateMail(key("mv2"), movement.id))
+        settle()
+        assertTrue(vm.attachSuggestions.none {
+            it.messageKey == key("mv2") && it.expense.id == movement.id
+        })
+        // And the engine refuses the forced attach — vetoes are
+        // durable decisions, not display hints.
+        assertFalse(vm.attachMail(key("mv2"), movement.id))
+    }
+
+    // ---------- audit finding 2: live updates while the screen is open ----------
+
+    @Test
+    fun `worker writes reach the open surface without manual refresh`() =
+        runBlocking {
+            settle()
+            assertTrue(vm.notifItems.isEmpty())
+            // A worker-side write: no refresh() call from the UI.
+            transitionNotification(
+                "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+                "sbn-live", t0 + 1000
+            )
+            await { vm.notifItems.size == 1 }
+            // A second write updates again — the stream stays alive.
+            transitionNotification(
+                "Has enviado un pago de 30,00 EUR a OTRO COMERCIO",
+                "sbn-live2", t0 + 2000
+            )
+            await { vm.notifItems.size == 2 }
+        }
+
+    @Test
+    fun `user actions still resolve against the live stream`() = runBlocking {
+        settle()
+        transitionNotification(
+            "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+            "sbn-live3", t0 + 1000
+        )
+        await { vm.notifItems.size == 1 }
+        val row = vm.notifItems.single()
+        assertTrue(vm.confirmDistinctPayment(row.item.id))
+        // The decision invalidates the table — the row disappears
+        // through the stream, never showing resolved as pending.
+        await { vm.notifItems.isEmpty() }
+        assertEquals(1, db.expenseDao().getAll().size)
+    }
+
+    // ---------- audit finding 3: notice queue concurrency ----------
+
+    @Test
+    fun `concurrent posts never lose a notice and identical texts all deliver`() =
+        runBlocking {
+            settle()
+            drain()
+            // 20 concurrent actions on an unknown key: exactly one
+            // notice per call, whichever path (engine refusal or
+            // busy-refusal) — the race the lock now serialises.
+            val n = 20
+            (1..n).map {
+                async(kotlinx.coroutines.Dispatchers.Default) {
+                    vm.materializeMail(key("nope"))
+                }
+            }.awaitAll()
+            var delivered = 0
+            val ids = mutableListOf<Long>()
+            while (vm.message != null) {
+                delivered++
+                ids += vm.messageId
+                vm.consumeMessage()
+            }
+            assertEquals(n, delivered)
+            // Every id unique — no lost or collapsed notices.
+            assertEquals(n, ids.distinct().size)
         }
 
     @Test

@@ -87,6 +87,7 @@ fun GmailReviewBlock(
     var attachPair by remember {
         mutableStateOf<GmailReviewViewModel.AttachSuggestionUi?>(null)
     }
+    var attachPickerFor by remember { mutableStateOf<String?>(null) }
     var vetoPair by remember {
         mutableStateOf<GmailReviewViewModel.AttachSuggestionUi?>(null)
     }
@@ -154,13 +155,12 @@ fun GmailReviewBlock(
                                         m.identity.messageKey
                                     ).isNotEmpty()
                                 ) {
-                                    Text(
-                                        "Tiene candidatos de anexión abajo",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 10.dp)
-                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            attachPickerFor = m.identity.messageKey
+                                        },
+                                        enabled = !viewModel.busy
+                                    ) { Text("Anexar a…") }
                                 }
                             }
                         }
@@ -388,6 +388,43 @@ fun GmailReviewBlock(
             dismissButton = {
                 TextButton(onClick = { confirmMaterialize = null }) { Text("Cancelar") }
             }
+        )
+    }
+
+    attachPickerFor?.let { key ->
+        val candidates = viewModel.attachCandidatesFor(key)
+        AlertDialog(
+            onDismissRequest = { attachPickerFor = null },
+            title = { Text("¿A qué movimiento pertenece el correo?") },
+            text = {
+                Column {
+                    Text(
+                        "Candidatos en la ventana temporal del correo. " +
+                            "Compara antes de decidir — tu confirmación " +
+                            "explícita es la evidencia."
+                    )
+                    LazyColumn(Modifier.heightIn(max = 280.dp).padding(top = 6.dp)) {
+                        items(candidates, key = { it.expense.id }) { c ->
+                            TextButton(
+                                onClick = {
+                                    attachPickerFor = null
+                                    attachPair = c
+                                },
+                                enabled = !viewModel.busy
+                            ) {
+                                Text(
+                                    (if (c.highConfidence) "● " else "○ ") +
+                                        expenseLine(c.expense)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { attachPickerFor = null }) { Text("Cancelar") }
+            },
+            dismissButton = {}
         )
     }
 

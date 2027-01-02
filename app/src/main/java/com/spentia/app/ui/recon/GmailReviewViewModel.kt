@@ -20,6 +20,9 @@ import java.time.ZoneId
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,9 +116,14 @@ class GmailReviewViewModel @Inject constructor(
 
     /** Queued notices — same pattern as ReconViewModel: a refusal
      *  must survive until consumed, even when consecutive texts are
-     *  identical. */
+     *  identical. ALL queue state is confined to [noticeLock]:
+     *  post() runs on whatever dispatcher the engine work used
+     *  (including the un-gated busy-refusal path, which races by
+     *  design) while consumeMessage() runs on Main — the deque, the
+     *  id counter and the head publication are one atomic unit. */
     private data class Notice(val id: Long, val text: String)
 
+    private val noticeLock = Any()
     private val pendingMessages = ArrayDeque<Notice>()
     private var nextNoticeId = 0L
 
@@ -123,19 +131,23 @@ class GmailReviewViewModel @Inject constructor(
     var messageId by mutableStateOf(0L); private set
 
     private fun post(msg: String) {
-        pendingMessages.addLast(Notice(++nextNoticeId, msg))
-        if (message == null) {
-            val n = pendingMessages.first()
-            message = n.text
-            messageId = n.id
+        synchronized(noticeLock) {
+            pendingMessages.addLast(Notice(++nextNoticeId, msg))
+            if (message == null) {
+                val n = pendingMessages.first()
+                message = n.text
+                messageId = n.id
+            }
         }
     }
 
     fun consumeMessage() {
-        if (pendingMessages.isNotEmpty()) pendingMessages.removeFirst()
-        val n = pendingMessages.firstOrNull()
-        message = n?.text
-        if (n != null) messageId = n.id
+        synchronized(noticeLock) {
+            if (pendingMessages.isNotEmpty()) pendingMessages.removeFirst()
+            val n = pendingMessages.firstOrNull()
+            message = n?.text
+            if (n != null) messageId = n.id
+        }
     }
 
     /** Serialises writes+reloads — a refresh during an action never
@@ -143,7 +155,28 @@ class GmailReviewViewModel @Inject constructor(
     private val gate = Mutex()
     private var loadGen = 0
 
-    init { refresh() }
+    init {
+        refresh()
+        // GMAIL-01d audit: while Conciliaciones is open the surface
+        // follows worker writes live. combine() re-emits when ANY of
+        // the three review tables invalidates (Room emits once per
+        // committed transaction — no burst loop); every reload is
+        // serialised through the SAME gate as user actions, so a
+        // worker-driven reload can never interleave a write or
+        // observe pre-commit state, and it never writes anything
+        // itself — duplicate writes are impossible by construction.
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                db.mailDao().observeIdentities().map { },
+                db.mailDao().observeProposals().map { },
+                db.mailDao().observeReviewItems().map { }
+            ) { _, _, _ -> }.collectLatest {
+                // A newer invalidation supersedes an in-flight reload
+                // — obsolete reads never queue up behind user actions.
+                gate.withLock { reload() }
+            }
+        }
+    }
 
     fun refresh() {
         val g = ++loadGen
@@ -266,13 +299,13 @@ class GmailReviewViewModel @Inject constructor(
 
     /** Runs an action and posts its outcome — the dialog contract:
      *  true = applied (may close), false = refused (stays open, the
-     *  review is preserved). Re-entrance while busy is an honest
-     *  refusal, never a silent drop. */
+     *  review is preserved). Concurrent actions SERIALISE on the
+     *  gate instead of failing: a background observer reload or a
+     *  double tap must never make a legitimate decision falsely
+     *  refuse — the engine's own idempotency decides the outcome of
+     *  what runs second. */
     private suspend fun runAndReport(block: suspend () -> Pair<Boolean, String>): Boolean {
-        if (!gate.tryLock()) {
-            post("Ya hay una operación en curso — espera a que termine")
-            return false
-        }
+        gate.lock()
         busy = true
         val (ok, msg) = try {
             withContext(Dispatchers.IO) {
