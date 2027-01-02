@@ -241,7 +241,19 @@ class GmailReviewViewModel @Inject constructor(
         }
     }
 
+    /** Test seam: counts every reload pass actually started — the
+     *  cancellation regressions assert none runs after a propagated
+     *  CancellationException. Never read in production logic. */
+    internal var reloadPasses = 0
+
+    /** Test seam: when set, replaces the action body inside
+     *  runAndReport — lets a regression throw CancellationException
+     *  from the engine position while the caller context stays
+     *  ACTIVE (a job.cancel() cannot discriminate swallowing). */
+    internal var actionBlockProbe: (suspend () -> Pair<Boolean, String>)? = null
+
     private suspend fun reload() {
+        reloadPasses++
         try {
             val identities = db.mailDao().allIdentities()
                 .filter { it.expenseId == null }
@@ -319,7 +331,7 @@ class GmailReviewViewModel @Inject constructor(
         val (ok, msg) = try {
             withContext(Dispatchers.IO) {
                 val r = try {
-                    block()
+                    (actionBlockProbe ?: block)()
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     // Cancellation is control flow, never a failure:
                     // it must reach the caller untouched — no error

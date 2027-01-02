@@ -750,6 +750,44 @@ class GmailReviewViewModelTest {
 
 
     @Test
+    fun `block-thrown cancellation propagates with the caller context active`() =
+        runBlocking {
+            settle()
+            drain()
+            // No further writes happen in this test — the reload
+            // counter is quiescent unless the action itself reloads.
+            val reloadsBefore = vm.reloadPasses
+            // The block throws CancellationException DIRECTLY — the
+            // calling coroutine stays active, so only faithful
+            // propagation can deliver it to the caller (a job-level
+            // cancel would discriminate nothing).
+            vm.actionBlockProbe = {
+                throw kotlinx.coroutines.CancellationException(
+                    "engine-position cancellation"
+                )
+            }
+            val outcome = runCatching { vm.materializeMail(key("ctx-active")) }
+            // 1. The exception reaches the caller untouched.
+            assertTrue(
+                "expected CancellationException, got ${outcome.exceptionOrNull()}",
+                outcome.exceptionOrNull() is
+                    kotlinx.coroutines.CancellationException
+            )
+            // 2. No reload ran after the exception.
+            assertEquals(reloadsBefore, vm.reloadPasses)
+            // 3. Nothing was published — no error conversion.
+            assertNull(vm.message)
+            assertFalse(vm.loadError)
+            assertFalse(vm.busy)
+            vm.actionBlockProbe = null
+            // 4. The gate is free — a posterior action completes and
+            //    reports its honest engine refusal.
+            assertFalse(vm.materializeMail(key("ctx-active")))
+            assertTrue(vm.message?.contains("ya no existe") == true)
+        }
+
+
+    @Test
     fun `rejected action never clears the review from the list`() = runBlocking {
         capture.process(acct, fullMail("m10", planNoBreakdown))
         settle()
