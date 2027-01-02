@@ -615,6 +615,97 @@ class GmailReviewViewModelTest {
             assertEquals(n, ids.distinct().size)
         }
 
+    // ---------- audit round 2: expenses observed, cancellation, class respect ----------
+
+    @Test
+    fun `bank charge arriving after the mail recomputes candidacies live`() =
+        runBlocking {
+            capture.process(acct, fullMail("late1", directPayment))
+            settle()
+            // No bank charge yet — no candidacy exists.
+            assertTrue(vm.attachCandidatesFor(key("late1")).isEmpty())
+            // The worker-side capture lands AFTER the mail — the
+            // surface must pick it up without any manual refresh.
+            bankExpense(11588, t0 + 30_000)
+            await { vm.attachCandidatesFor(key("late1")).size == 1 }
+        }
+
+    @Test
+    fun `superseded reloads never surface as errors`() = runBlocking {
+        settle()
+        drain()
+        // A burst of invalidations: each supersedes the in-flight
+        // reload through collectLatest — normal control flow that
+        // must never publish the error state or a spurious notice.
+        repeat(10) { i ->
+            db.mailDao().insertReviewItem(
+                NotifReviewItemEntity(
+                    sbnKey = "burst-$i", postTime = t0 + i,
+                    contentHash = i.toLong(), amountCents = 100, currency = "EUR",
+                    merchant = "X", rawText = "x", overlapCount = 0,
+                    messageClass = "PERFORMED",
+                    status = NotifReviewItemEntity.PENDING,
+                    createdAt = t0
+                )
+            )
+        }
+        await { vm.notifItems.size == 10 && !vm.busy }
+        assertFalse(vm.loadError)
+        assertTrue(
+            "no error notice may surface, got: ${vm.message}",
+            vm.message?.contains("No se pudo cargar") != true
+        )
+    }
+
+    @Test
+    fun `refund mail never suggests nor attaches to an expense movement`() =
+        runBlocking {
+            capture.process(acct, fullMail("rc1", creditedRefund))
+            bankExpense(5500, t0 + 30_000, merchant = "TIENDA DOS")
+            settle()
+            // Same amount, same window — and still ZERO candidacy:
+            // the financial class is identity.
+            assertTrue(vm.attachCandidatesFor(key("rc1")).isEmpty())
+            assertTrue(vm.attachSuggestions.none { it.messageKey == key("rc1") })
+            // Forced through the surface the engine refuses BEFORE
+            // writing anything, with the honest reason.
+            drain()
+            val exp = db.expenseDao().getAll().single()
+            assertFalse(vm.attachMail(key("rc1"), exp.id))
+            assertTrue(vm.message?.contains("Clase incompatible") == true)
+            assertNull(db.mailDao().identityByKey(key("rc1"))?.expenseId)
+            assertFalse(
+                com.spentia.app.core.PaymentCapture.seenSourcesOf(
+                    db.expenseDao().getById(exp.id)!!
+                ).contains(com.spentia.app.core.PaymentCapture.GMAIL_PKG)
+            )
+        }
+
+    @Test
+    fun `refund mail does suggest and attach to a refund movement`() =
+        runBlocking {
+            capture.process(acct, fullMail("rc2", creditedRefund))
+            val refundMovement = run {
+                val e = ExpenseEntity(
+                    amountCents = 5500, currency = "EUR",
+                    merchant = "TIENDA DOS", categoryId = null,
+                    sourcePackage = "com.bank", rawText = null,
+                    timestamp = t0 + 30_000, type = ExpenseType.REFUND,
+                    seenSources = "com.bank"
+                )
+                e.copy(id = db.expenseDao().insert(e))
+            }
+            settle()
+            val sug = vm.attachCandidatesFor(key("rc2")).single()
+            assertEquals(refundMovement.id, sug.expense.id)
+            assertTrue(vm.attachMail(key("rc2"), refundMovement.id))
+            assertEquals(
+                refundMovement.id,
+                db.mailDao().identityByKey(key("rc2"))?.expenseId
+            )
+        }
+
+
     @Test
     fun `rejected action never clears the review from the list`() = runBlocking {
         capture.process(acct, fullMail("m10", planNoBreakdown))

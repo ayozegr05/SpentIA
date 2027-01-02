@@ -169,8 +169,12 @@ class GmailReviewViewModel @Inject constructor(
             combine(
                 db.mailDao().observeIdentities().map { },
                 db.mailDao().observeProposals().map { },
-                db.mailDao().observeReviewItems().map { }
-            ) { _, _, _ -> }.collectLatest {
+                db.mailDao().observeReviewItems().map { },
+                // Expense writes matter as much as review rows: a
+                // bank charge landing AFTER the mail is exactly when
+                // an attach candidacy appears.
+                db.expenseDao().observeAll().map { }
+            ) { _, _, _, _ -> }.collectLatest {
                 // A newer invalidation supersedes an in-flight reload
                 // — obsolete reads never queue up behind user actions.
                 gate.withLock { reload() }
@@ -238,7 +242,7 @@ class GmailReviewViewModel @Inject constructor(
     }
 
     private suspend fun reload() {
-        runCatching {
+        try {
             val identities = db.mailDao().allIdentities()
                 .filter { it.expenseId == null }
             val snaps = identities.associate {
@@ -291,7 +295,12 @@ class GmailReviewViewModel @Inject constructor(
             proposals = props
             notifItems = notifs
             loadError = false
-        }.onFailure {
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            // A superseded collectLatest reload is NORMAL control
+            // flow, never an error — propagate without touching the
+            // error state or the notice queue.
+            throw ce
+        } catch (t: Throwable) {
             loadError = true
             post("No se pudo cargar la revisión Gmail")
         }
@@ -340,6 +349,8 @@ class GmailReviewViewModel @Inject constructor(
         "unknown_movement_class" ->
             "Clasificación desconocida — revisa la evidencia antes"
         "pair_vetoed" -> "Esa pareja está vetada por una decisión anterior"
+        "movement_class_mismatch" ->
+            "Clase incompatible — una devolución no es un gasto ni viceversa"
         "materialized_conflict" ->
             "El movimiento materializado tiene datos tuyos — nada se tocó"
         "already_confirmed_same" ->

@@ -304,6 +304,20 @@ object MailReconciliation {
             ) {
                 return@withTransaction OpResult.Done
             }
+            // The financial class is part of the association's
+            // identity: a REFUND mail must never anchor an EXPENSE
+            // movement (or vice versa), and a mail without a valid
+            // persisted class has no reliable evidence to attach.
+            // Checked BEFORE any write — a mismatch changes nothing.
+            val attachClass = snapshotOf(identity)?.movementClass
+            if (attachClass == null ||
+                attachClass !in VALID_MOVEMENT_TYPES ||
+                attachClass != expense.type
+            ) {
+                return@withTransaction OpResult.Rejected(
+                    "movement_class_mismatch"
+                )
+            }
             // Detach from a previous anchor first (same rules as
             // separate, but no veto): the mail moves its anchor.
             // Audit finding: when the previous anchor is the mail's
@@ -814,11 +828,20 @@ object MailReconciliation {
                 val currency = snap.currency ?: return@forEach
                 val whenMs = snap.internalDate ?: return@forEach
                 val vetoes = vetoedIds(identity)
+                val mailClass = snap.movementClass
                 val candidates = expenses.filter { e ->
                     e.id !in vetoes &&
                         e.amountCents == cents &&
                         e.currency == currency &&
-                        e.type == ExpenseType.EXPENSE &&
+                        // The financial class is identity, not a
+                        // detail: a REFUND mail can only ever belong
+                        // to a REFUND movement, an EXPENSE mail to an
+                        // EXPENSE one. Mails without a valid persisted
+                        // class propose nothing — there is no reliable
+                        // evidence to compare.
+                        mailClass != null &&
+                        mailClass in VALID_MOVEMENT_TYPES &&
+                        e.type == mailClass &&
                         // A mail's OWN materialised movement is never
                         // its own candidate (a detach+resuggest loop
                         // is impossible anyway, but the guard is
