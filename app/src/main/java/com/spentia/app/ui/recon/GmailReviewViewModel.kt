@@ -207,6 +207,17 @@ class GmailReviewViewModel @Inject constructor(
                     anchorPickerState = PickerLoadState.Ready(t, c)
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
+                // A cancellation reaching a STILL-CURRENT opening means
+                // the load died abnormally while the picker is open —
+                // leaving Loading forever would reproduce DEFECT-01's
+                // silent eternal spinner, so the opening must end in a
+                // recoverable state instead (the dialog offers retry).
+                // A stale token means close or supersede: normal control
+                // flow, never a visible error. Either way the
+                // cancellation itself propagates untouched.
+                if (t == anchorPickerGen) {
+                    anchorPickerState = PickerLoadState.LoadError(t)
+                }
                 throw ce
             } catch (e: Exception) {
                 if (t == anchorPickerGen) {
@@ -234,6 +245,12 @@ class GmailReviewViewModel @Inject constructor(
                     samePaymentPickerState = PickerLoadState.Ready(t, c)
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
+                // Same contract as the anchor picker: a cancellation of
+                // the CURRENT opening ends recoverable — never eternal
+                // Loading; close/supersede stays invisible.
+                if (t == samePaymentPickerGen) {
+                    samePaymentPickerState = PickerLoadState.LoadError(t)
+                }
                 throw ce
             } catch (e: Exception) {
                 if (t == samePaymentPickerGen) {

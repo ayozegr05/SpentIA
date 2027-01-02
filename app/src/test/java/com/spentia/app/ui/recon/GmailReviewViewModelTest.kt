@@ -983,4 +983,223 @@ class GmailReviewViewModelTest {
         // review itself is still listed.
         assertTrue(vm.proposals.any { it.proposal.messageKey == key("m10") })
     }
+
+    // ============ DEFECT-01 closure: cancellation of a CURRENT opening ============
+    // A load dying by CancellationException while its opening is still
+    // current must NOT leave the picker in Loading forever — that is
+    // the exact silent shape of the original defect. The opening must
+    // end recoverable (LoadError, retryable); close/supersede
+    // cancellations must never surface as errors.
+
+    @Test
+    fun `anchor cancellation of a current opening is recoverable with retry`() = runBlocking {
+        capture.process(acct, fullMail("pc1", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pc1")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pc1") }
+        var cancel = true
+        vm.anchorCandidatesProbe = { pp ->
+            if (cancel) {
+                throw kotlinx.coroutines.CancellationException("died mid-load")
+            }
+            vm.anchorCandidates(pp)
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.LoadError
+            }
+            // The decisive assertion: the opening TERMINATED — never
+            // an eternal Loading.
+            assertTrue(
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.LoadError
+            )
+            // Retry of the SAME opening reaches Ready.
+            cancel = false
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `anchor cancellation after close never becomes a visible error`() = runBlocking {
+        capture.process(acct, fullMail("pc2", planWithBreakdown))
+        settle()
+        assertTrue(vm.confirmPlan(key("pc2")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pc2") }
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.anchorCandidatesProbe = { _ ->
+            latch.await()
+            throw kotlinx.coroutines.CancellationException("died after close")
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            Thread.sleep(150)
+            vm.closeAnchorPicker()
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            assertNull(vm.anchorPickerState)
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `anchor cancellation of a superseded opening never touches the newer`() = runBlocking {
+        capture.process(acct, fullMail("pc3", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        val charge = bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pc3")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pc3") }
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var mode = 0
+        vm.anchorCandidatesProbe = { _ ->
+            if (mode == 0) {
+                latch.await()
+                throw kotlinx.coroutines.CancellationException("stale load died")
+            }
+            listOf(
+                GmailReviewViewModel.CandidateUi(expense = charge, closeMatch = true)
+            )
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            Thread.sleep(150)
+            mode = 1
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            val after = vm.anchorPickerState as
+                GmailReviewViewModel.PickerLoadState.Ready
+            assertEquals(charge.id, after.candidates.single().expense.id)
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `same payment cancellation of a current opening is recoverable with retry`() = runBlocking {
+        bankExpense(2500, t0 + 60_000, merchant = "CAFETERIA SOL")
+        PaymentCapture.process(
+            db, PaymentCapture.GMAIL_PKG, "PayPal",
+            "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+            sbnKey = "spc1", postTime = t0 + 120_000
+        )
+        settle()
+        val item = vm.notifItems.single().item
+        var cancel = true
+        vm.samePaymentCandidatesProbe = { it ->
+            if (cancel) {
+                throw kotlinx.coroutines.CancellationException("died mid-load")
+            }
+            vm.samePaymentCandidates(it)
+        }
+        try {
+            vm.openSamePaymentPicker(item)
+            await {
+                vm.samePaymentPickerState is
+                    GmailReviewViewModel.PickerLoadState.LoadError
+            }
+            cancel = false
+            vm.openSamePaymentPicker(item)
+            await {
+                vm.samePaymentPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+        } finally {
+            vm.samePaymentCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `same payment cancellation after close never becomes a visible error`() = runBlocking {
+        bankExpense(2500, t0 + 60_000, merchant = "CAFETERIA SOL")
+        PaymentCapture.process(
+            db, PaymentCapture.GMAIL_PKG, "PayPal",
+            "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+            sbnKey = "spc2", postTime = t0 + 120_000
+        )
+        settle()
+        val item = vm.notifItems.single().item
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.samePaymentCandidatesProbe = { _ ->
+            latch.await()
+            throw kotlinx.coroutines.CancellationException("died after close")
+        }
+        try {
+            vm.openSamePaymentPicker(item)
+            Thread.sleep(150)
+            vm.closeSamePaymentPicker()
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            assertNull(vm.samePaymentPickerState)
+        } finally {
+            vm.samePaymentCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `same payment cancellation of a superseded opening never touches the newer`() = runBlocking {
+        val e = bankExpense(2500, t0 + 60_000, merchant = "CAFETERIA SOL")
+        PaymentCapture.process(
+            db, PaymentCapture.GMAIL_PKG, "PayPal",
+            "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+            sbnKey = "spc3", postTime = t0 + 120_000
+        )
+        settle()
+        val item = vm.notifItems.single().item
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var mode = 0
+        vm.samePaymentCandidatesProbe = { _ ->
+            if (mode == 0) {
+                latch.await()
+                throw kotlinx.coroutines.CancellationException("stale load died")
+            }
+            listOf(
+                GmailReviewViewModel.CandidateUi(expense = e, closeMatch = true)
+            )
+        }
+        try {
+            vm.openSamePaymentPicker(item)
+            Thread.sleep(150)
+            mode = 1
+            vm.openSamePaymentPicker(item)
+            await {
+                vm.samePaymentPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            val after = vm.samePaymentPickerState as
+                GmailReviewViewModel.PickerLoadState.Ready
+            assertEquals(e.id, after.candidates.single().expense.id)
+        } finally {
+            vm.samePaymentCandidatesProbe = null
+        }
+    }
 }
