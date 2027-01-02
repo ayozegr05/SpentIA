@@ -155,6 +155,99 @@ class GmailReviewViewModel @Inject constructor(
     private val gate = Mutex()
     private var loadGen = 0
 
+    // ---------- picker loading state machines (DEFECT-01) ----------
+
+    /** DEFECT-01 fix: candidate loading is owned HERE, never by
+     *  composition. The physical acceptance proved the failure mode of
+     *  composition ownership: the loading coroutine COMPLETED with
+     *  correct data (instrumented reproduction: anchorCandidates DONE
+     *  size=1, effect END ok=true) yet the result never became visible
+     *  — the write landed in composition memory the visible tree no
+     *  longer reads, permanently, silently. Owned by the ViewModel:
+     *  - every opening terminates in Ready or LoadError — never a
+     *    silent eternal "loading";
+     *  - cancellation is control flow, never a visible error;
+     *  - a stale completion can never overwrite a newer opening
+     *    (token guard) nor populate a closed picker. */
+    sealed interface PickerLoadState {
+        val token: Int
+
+        data class Loading(override val token: Int) : PickerLoadState
+
+        data class Ready(
+            override val token: Int,
+            val candidates: List<CandidateUi>
+        ) : PickerLoadState
+
+        data class LoadError(override val token: Int) : PickerLoadState
+    }
+
+    var anchorPickerState by mutableStateOf<PickerLoadState?>(null)
+        private set
+    var samePaymentPickerState by mutableStateOf<PickerLoadState?>(null)
+        private set
+    private var anchorPickerGen = 0
+    private var samePaymentPickerGen = 0
+
+    /** Test seams: replace the candidate computation so regressions
+     *  hold a load in flight deterministically. Inert in production. */
+    internal var anchorCandidatesProbe:
+        (suspend (ProposalUi) -> List<CandidateUi>)? = null
+    internal var samePaymentCandidatesProbe:
+        (suspend (NotifReviewItemEntity) -> List<CandidateUi>)? = null
+
+    fun openAnchorPicker(p: ProposalUi) {
+        val t = ++anchorPickerGen
+        anchorPickerState = PickerLoadState.Loading(t)
+        viewModelScope.launch {
+            try {
+                val probe = anchorCandidatesProbe
+                val c = if (probe != null) probe(p) else anchorCandidates(p)
+                if (t == anchorPickerGen) {
+                    anchorPickerState = PickerLoadState.Ready(t, c)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                if (t == anchorPickerGen) {
+                    anchorPickerState = PickerLoadState.LoadError(t)
+                }
+            }
+        }
+    }
+
+    fun closeAnchorPicker() {
+        // Invalidate any in-flight completion — a load whose picker
+        // was closed must never populate state again.
+        anchorPickerGen++
+        anchorPickerState = null
+    }
+
+    fun openSamePaymentPicker(item: NotifReviewItemEntity) {
+        val t = ++samePaymentPickerGen
+        samePaymentPickerState = PickerLoadState.Loading(t)
+        viewModelScope.launch {
+            try {
+                val probe = samePaymentCandidatesProbe
+                val c = if (probe != null) probe(item) else samePaymentCandidates(item)
+                if (t == samePaymentPickerGen) {
+                    samePaymentPickerState = PickerLoadState.Ready(t, c)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                if (t == samePaymentPickerGen) {
+                    samePaymentPickerState = PickerLoadState.LoadError(t)
+                }
+            }
+        }
+    }
+
+    fun closeSamePaymentPicker() {
+        samePaymentPickerGen++
+        samePaymentPickerState = null
+    }
+
     init {
         refresh()
         // GMAIL-01d audit: while Conciliaciones is open the surface

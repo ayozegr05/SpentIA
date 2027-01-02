@@ -281,7 +281,10 @@ fun GmailReviewBlock(
                                 ) { Text("Confirmar plan") }
                             } else {
                                 OutlinedButton(
-                                    onClick = { anchorProposal = p },
+                                    onClick = {
+                                        anchorProposal = p
+                                        viewModel.openAnchorPicker(p)
+                                    },
                                     enabled = !viewModel.busy
                                 ) { Text("Anclar a un cargo…") }
                             }
@@ -340,7 +343,10 @@ fun GmailReviewBlock(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { samePaymentItem = n },
+                                onClick = {
+                                    samePaymentItem = n
+                                    viewModel.openSamePaymentPicker(n.item)
+                                },
                                 enabled = !viewModel.busy
                             ) { Text("Es este movimiento…") }
                             if (n.chargeable) {
@@ -505,42 +511,52 @@ fun GmailReviewBlock(
     }
 
     anchorProposal?.let { p ->
-        var candidates by remember {
-            mutableStateOf<List<GmailReviewViewModel.CandidateUi>?>(null)
-        }
-        androidx.compose.runtime.LaunchedEffect(p.proposal.messageKey) {
-            candidates = viewModel.anchorCandidates(p)
-        }
+        // DEFECT-01: loading state is owned by the ViewModel — the
+        // dialog only renders it. No composition lifecycle event can
+        // lose a completed load or its result ever again.
+        val loadState = viewModel.anchorPickerState
         var picked by remember { mutableStateOf<ExpenseEntity?>(null) }
         AlertDialog(
-            onDismissRequest = { anchorProposal = null },
+            onDismissRequest = {
+                anchorProposal = null
+                viewModel.closeAnchorPicker()
+            },
             title = { Text("Anclar plan a un cargo real") },
             text = {
                 Column {
                     if (picked == null) {
-                        val list = candidates
-                        if (list == null) {
-                            Text("Buscando candidatos…")
-                        } else if (list.isEmpty()) {
-                            Text(
-                                "No hay cargos en la ventana del plan. " +
-                                    "Sin cargo real no hay anclaje."
-                            )
-                        } else {
-                            Text("Elige el cargo real de la primera cuota:")
-                            LazyColumn(Modifier.heightIn(max = 280.dp).padding(top = 6.dp)) {
-                                items(list, key = { it.expense.id }) { c ->
-                                    TextButton(
-                                        onClick = { picked = c.expense },
-                                        enabled = !viewModel.busy
-                                    ) {
-                                        Text(
-                                            (if (c.closeMatch) "● " else "○ ") +
-                                                expenseLine(c.expense)
-                                        )
+                        when (val st = loadState) {
+                            is GmailReviewViewModel.PickerLoadState.Ready -> {
+                                val list = st.candidates
+                                if (list.isEmpty()) {
+                                    Text(
+                                        "No hay cargos en la ventana del plan. " +
+                                            "Sin cargo real no hay anclaje."
+                                    )
+                                } else {
+                                    Text("Elige el cargo real de la primera cuota:")
+                                    LazyColumn(Modifier.heightIn(max = 280.dp).padding(top = 6.dp)) {
+                                        items(list, key = { it.expense.id }) { c ->
+                                            TextButton(
+                                                onClick = { picked = c.expense },
+                                                enabled = !viewModel.busy
+                                            ) {
+                                                Text(
+                                                    (if (c.closeMatch) "● " else "○ ") +
+                                                        expenseLine(c.expense)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            is GmailReviewViewModel.PickerLoadState.LoadError -> {
+                                Text("No se pudieron cargar los candidatos.")
+                                TextButton(
+                                    onClick = { viewModel.openAnchorPicker(p) }
+                                ) { Text("Reintentar") }
+                            }
+                            else -> Text("Buscando candidatos…")
                         }
                     } else {
                         Text(
@@ -561,6 +577,7 @@ fun GmailReviewBlock(
                                     )
                                 ) {
                                     anchorProposal = null
+                                    viewModel.closeAnchorPicker()
                                 }
                             }
                         },
@@ -572,50 +589,65 @@ fun GmailReviewBlock(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    if (picked != null) picked = null else anchorProposal = null
+                    if (picked != null) {
+                        picked = null
+                    } else {
+                        anchorProposal = null
+                        viewModel.closeAnchorPicker()
+                    }
                 }) { Text(if (picked != null) "Atrás" else "Cancelar") }
             }
         )
     }
 
     samePaymentItem?.let { n ->
-        var candidates by remember {
-            mutableStateOf<List<GmailReviewViewModel.CandidateUi>?>(null)
-        }
-        androidx.compose.runtime.LaunchedEffect(n.item.id) {
-            candidates = viewModel.samePaymentCandidates(n.item)
-        }
+        // DEFECT-01: same ViewModel-owned loading architecture as the
+        // anchor picker — the shared composition-owned pattern carried
+        // the same risk here.
+        val loadState = viewModel.samePaymentPickerState
         var picked by remember { mutableStateOf<ExpenseEntity?>(null) }
         AlertDialog(
-            onDismissRequest = { samePaymentItem = null },
+            onDismissRequest = {
+                samePaymentItem = null
+                viewModel.closeSamePaymentPicker()
+            },
             title = { Text("¿A qué movimiento pertenece?") },
             text = {
                 Column {
                     if (picked == null) {
-                        val list = candidates
-                        if (list == null) {
-                            Text("Buscando movimientos…")
-                        } else if (list.isEmpty()) {
-                            Text(
-                                "No hay movimientos en la ventana temporal. " +
-                                    "Si es un pago no registrado, usa " +
-                                    "«Es un pago distinto»."
-                            )
-                        } else {
-                            Text("La notificación quedará vinculada — nunca crea un duplicado:")
-                            LazyColumn(Modifier.heightIn(max = 280.dp).padding(top = 6.dp)) {
-                                items(list, key = { it.expense.id }) { c ->
-                                    TextButton(
-                                        onClick = { picked = c.expense },
-                                        enabled = !viewModel.busy
-                                    ) {
-                                        Text(
-                                            (if (c.closeMatch) "● " else "○ ") +
-                                                expenseLine(c.expense)
-                                        )
+                        when (val st = loadState) {
+                            is GmailReviewViewModel.PickerLoadState.Ready -> {
+                                val list = st.candidates
+                                if (list.isEmpty()) {
+                                    Text(
+                                        "No hay movimientos en la ventana temporal. " +
+                                            "Si es un pago no registrado, usa " +
+                                            "«Es un pago distinto»."
+                                    )
+                                } else {
+                                    Text("La notificación quedará vinculada — nunca crea un duplicado:")
+                                    LazyColumn(Modifier.heightIn(max = 280.dp).padding(top = 6.dp)) {
+                                        items(list, key = { it.expense.id }) { c ->
+                                            TextButton(
+                                                onClick = { picked = c.expense },
+                                                enabled = !viewModel.busy
+                                            ) {
+                                                Text(
+                                                    (if (c.closeMatch) "● " else "○ ") +
+                                                        expenseLine(c.expense)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            is GmailReviewViewModel.PickerLoadState.LoadError -> {
+                                Text("No se pudieron cargar los movimientos.")
+                                TextButton(
+                                    onClick = { viewModel.openSamePaymentPicker(n.item) }
+                                ) { Text("Reintentar") }
+                            }
+                            else -> Text("Buscando movimientos…")
                         }
                     } else {
                         Text(
@@ -636,6 +668,7 @@ fun GmailReviewBlock(
                             scope.launch {
                                 if (viewModel.confirmSamePayment(n.item.id, picked!!.id)) {
                                     samePaymentItem = null
+                                    viewModel.closeSamePaymentPicker()
                                 }
                             }
                         },
@@ -647,7 +680,12 @@ fun GmailReviewBlock(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    if (picked != null) picked = null else samePaymentItem = null
+                    if (picked != null) {
+                        picked = null
+                    } else {
+                        samePaymentItem = null
+                        viewModel.closeSamePaymentPicker()
+                    }
                 }) { Text(if (picked != null) "Atrás" else "Cancelar") }
             }
         )

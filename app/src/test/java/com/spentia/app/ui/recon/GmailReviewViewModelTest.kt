@@ -787,6 +787,189 @@ class GmailReviewViewModelTest {
         }
 
 
+    // ================= DEFECT-01 picker loading state machines =================
+
+    @Test
+    fun `anchor picker opening always terminates in Ready`() = runBlocking {
+        capture.process(acct, fullMail("pk1", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        val charge = bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pk1")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pk1") }
+        vm.openAnchorPicker(ui)
+        assertTrue(
+            vm.anchorPickerState is
+                GmailReviewViewModel.PickerLoadState.Loading ||
+                vm.anchorPickerState is
+                GmailReviewViewModel.PickerLoadState.Ready
+        )
+        await {
+            vm.anchorPickerState is
+                GmailReviewViewModel.PickerLoadState.Ready
+        }
+        val st = vm.anchorPickerState as
+            GmailReviewViewModel.PickerLoadState.Ready
+        assertTrue(st.candidates.any { it.expense.id == charge.id })
+    }
+
+    @Test
+    fun `anchor picker completes while a reload is in flight`() = runBlocking {
+        capture.process(acct, fullMail("pk2", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pk2")))
+        settle()
+        PaymentCapture.captureMutex.lock()
+        try {
+            vm.refresh()
+            Thread.sleep(150)
+            val ui = vm.proposals.single { it.proposal.messageKey == key("pk2") }
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+        } finally {
+            PaymentCapture.captureMutex.unlock()
+        }
+    }
+
+    @Test
+    fun `stale completion never overwrites a newer opening`() = runBlocking {
+        capture.process(acct, fullMail("pk3", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        val charge = bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pk3")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pk3") }
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var mode = 0
+        vm.anchorCandidatesProbe = { _ ->
+            if (mode == 0) {
+                latch.await()
+                emptyList()
+            } else {
+                listOf(
+                    GmailReviewViewModel.CandidateUi(
+                        expense = charge, closeMatch = true
+                    )
+                )
+            }
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            Thread.sleep(150)
+            vm.closeAnchorPicker()
+            assertNull(vm.anchorPickerState)
+            mode = 1
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+            val ready = vm.anchorPickerState as
+                GmailReviewViewModel.PickerLoadState.Ready
+            assertEquals(1, ready.candidates.size)
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            val after = vm.anchorPickerState as
+                GmailReviewViewModel.PickerLoadState.Ready
+            assertEquals(1, after.candidates.size)
+            assertEquals(charge.id, after.candidates.single().expense.id)
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `close during flight publishes nothing and never errors`() = runBlocking {
+        capture.process(acct, fullMail("pk4", planWithBreakdown))
+        settle()
+        assertTrue(vm.confirmPlan(key("pk4")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pk4") }
+        val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.anchorCandidatesProbe = { _ ->
+            latch.await()
+            emptyList()
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            Thread.sleep(150)
+            vm.closeAnchorPicker()
+            latch.complete(Unit)
+            Thread.sleep(300)
+            settle()
+            assertNull(vm.anchorPickerState)
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `load failure is a recoverable error and retry reaches Ready`() = runBlocking {
+        capture.process(acct, fullMail("pk5", planWithBreakdown))
+        val firstQuotaTs = java.time.LocalDate.of(2027, 2, 15)
+            .atTime(12, 0).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        bankExpense(3863, firstQuotaTs, merchant = "COMERCIO PLAN")
+        settle()
+        assertTrue(vm.confirmPlan(key("pk5")))
+        settle()
+        val ui = vm.proposals.single { it.proposal.messageKey == key("pk5") }
+        var fail = true
+        vm.anchorCandidatesProbe = { pp ->
+            if (fail) throw java.io.IOException("boom")
+            vm.anchorCandidates(pp)
+        }
+        try {
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.LoadError
+            }
+            fail = false
+            vm.openAnchorPicker(ui)
+            await {
+                vm.anchorPickerState is
+                    GmailReviewViewModel.PickerLoadState.Ready
+            }
+        } finally {
+            vm.anchorCandidatesProbe = null
+        }
+    }
+
+    @Test
+    fun `same payment picker opening terminates in Ready`() = runBlocking {
+        val e = bankExpense(2500, t0 + 60_000, merchant = "CAFETERIA SOL")
+        com.spentia.app.core.PaymentCapture.process(
+            db, com.spentia.app.core.PaymentCapture.GMAIL_PKG, "PayPal",
+            "Has enviado un pago de 25,00 EUR a CAFETERIA SOL",
+            sbnKey = "sp1", postTime = t0 + 120_000
+        )
+        settle()
+        val item = vm.notifItems.single().item
+        vm.openSamePaymentPicker(item)
+        await {
+            vm.samePaymentPickerState is
+                GmailReviewViewModel.PickerLoadState.Ready
+        }
+        val st = vm.samePaymentPickerState as
+            GmailReviewViewModel.PickerLoadState.Ready
+        assertTrue(st.candidates.any { it.expense.id == e.id })
+    }
+
     @Test
     fun `rejected action never clears the review from the list`() = runBlocking {
         capture.process(acct, fullMail("m10", planNoBreakdown))
