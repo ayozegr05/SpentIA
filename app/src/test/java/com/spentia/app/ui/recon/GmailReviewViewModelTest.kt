@@ -706,6 +706,49 @@ class GmailReviewViewModelTest {
         }
 
 
+    // ---------- audit round 3: cancellation propagation in runAndReport ----------
+
+    @Test
+    fun `cancellation propagates untouched, posts nothing and frees the gate`() =
+        runBlocking {
+            settle()
+            drain()
+            // Hold the engine mutex: the action suspends INSIDE the
+            // engine call deterministically — the cancellation hits
+            // mid-block, never before it starts nor after it ends.
+            PaymentCapture.captureMutex.lock()
+            val job = async(kotlinx.coroutines.Dispatchers.Default) {
+                vm.materializeMail(key("cancel-target"))
+            }
+            try {
+                await { vm.busy }
+                job.cancel()
+                val outcome = runCatching { job.await() }
+                // 1. The cancellation reaches the caller untouched —
+                //    never converted into an error result.
+                assertTrue(
+                    "expected CancellationException, got ${outcome.exceptionOrNull()}",
+                    outcome.exceptionOrNull() is
+                        kotlinx.coroutines.CancellationException
+                )
+                // 2. No error notice and no outcome publication at
+                //    all — a cancelled action reports nothing.
+                assertNull(vm.message)
+                assertFalse(vm.loadError)
+                // 3. No post-cancellation reload rewrote the state:
+                //    the lists are exactly the pre-action ones.
+                assertTrue(vm.mailItems.isEmpty())
+                assertTrue(vm.notifItems.isEmpty())
+            } finally {
+                PaymentCapture.captureMutex.unlock()
+            }
+            // 4. The gate is free — a later action completes normally
+            //    and reports its honest engine refusal.
+            assertFalse(vm.materializeMail(key("cancel-target")))
+            assertTrue(vm.message?.contains("ya no existe") == true)
+        }
+
+
     @Test
     fun `rejected action never clears the review from the list`() = runBlocking {
         capture.process(acct, fullMail("m10", planNoBreakdown))

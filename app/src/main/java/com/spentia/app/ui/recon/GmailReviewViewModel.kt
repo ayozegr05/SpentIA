@@ -318,8 +318,16 @@ class GmailReviewViewModel @Inject constructor(
         busy = true
         val (ok, msg) = try {
             withContext(Dispatchers.IO) {
-                val r = runCatching { block() }.getOrElse {
-                    false to "No se escribió nada (${it.javaClass.simpleName})"
+                val r = try {
+                    block()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    // Cancellation is control flow, never a failure:
+                    // it must reach the caller untouched — no error
+                    // conversion, no post-cancellation reload — and
+                    // the finally below still frees the gate.
+                    throw ce
+                } catch (t: Throwable) {
+                    false to "No se escribió nada (${t.javaClass.simpleName})"
                 }
                 reload()
                 r
